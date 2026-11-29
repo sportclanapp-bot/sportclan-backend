@@ -1761,10 +1761,13 @@ async function changeEntry(id: string, entryId: string, userId: string, body: Re
   }
 
   // Notify the team's managers when the organiser approves/rejects the entry
-  // (block-respecting, best-effort). Withdrawals are self-initiated → no notify.
+  // (block-respecting, best-effort). E64: a withdrawal is told too, to the managers who didn't make it.
   // E-080 (Round 6): the captain only, so a co-captain who entered the team (SC-267)
   // was never told; a pair's partner neither. Now the captain and every co-captain.
-  if (status === 'approved' || status === 'rejected') {
+  // E64 (found while fixing E64-009): a team withdrawn by an organiser was never told — its managers hear it now
+  // (never the person who withdrew it; a captain withdrawing tells their co-captains).
+  const withdrawnNow = status === 'withdrawn' && entry.status !== 'withdrawn';
+  if (status === 'approved' || status === 'rejected' || withdrawnNow) {
     try {
       const { data: managers } = await supabase
         .from('team_members').select('user_id')
@@ -1776,9 +1779,11 @@ async function changeEntry(id: string, entryId: string, userId: string, body: Re
         for (const managerId of to) {
           await notifyUnlessBlocked(userId, {
             userId: managerId,
-            type: approved ? 'entry_approved' : 'entry_rejected',
-            title: approved ? 'Tournament entry approved' : 'Tournament entry rejected',
-            body: `${team?.name ?? 'Your team'} was ${approved ? 'approved for' : 'rejected from'} ${tournament?.name ?? 'the tournament'}.`,
+            type: withdrawnNow ? 'entry_withdrawn' : approved ? 'entry_approved' : 'entry_rejected',
+            title: withdrawnNow ? 'Withdrawn from a tournament' : approved ? 'Tournament entry approved' : 'Tournament entry rejected',
+            body: withdrawnNow
+              ? `${team?.name ?? 'Your team'} was withdrawn from ${tournament?.name ?? 'the tournament'}. Ask the organiser if this is a mistake.`
+              : `${team?.name ?? 'Your team'} was ${approved ? 'approved for' : 'rejected from'} ${tournament?.name ?? 'the tournament'}.`,
             data: { tournamentId: id, teamId: entry.team_id, entryId },
           });
         }

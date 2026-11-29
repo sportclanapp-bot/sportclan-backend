@@ -98,7 +98,23 @@ describe('E64-009 · entry news reaches every organiser', () => {
     const e = await enter(0);
     told.length = 0;
     await run(updateEntry, ORG, { id: CUP, entryId: e.id }, { status: 'withdrawn' });
-    expect(to('entry_withdrawn')).toEqual([CO1, CO2].sort());
+    expect(of('entry_withdrawn').filter((t) => t.title !== 'Withdrawn from a tournament').map((t) => t.userId).sort()).toEqual([CO1, CO2].sort());
+  });
+
+  test('(found while fixing) the organiser withdraws a team: its captain is told too', async () => {
+    const e = await enter(0);
+    told.length = 0;
+    await run(updateEntry, ORG, { id: CUP, entryId: e.id }, { status: 'withdrawn' });
+    const cap = of('entry_withdrawn').filter((t) => t.userId === CAP(0));
+    expect(cap).toHaveLength(1);
+    expect(cap[0]).toMatchObject({ title: 'Withdrawn from a tournament', body: 'Ambegaon Aces was withdrawn from Pune Cup. Ask the organiser if this is a mistake.', actor: ORG });
+  });
+
+  test('the captain withdraws his own team: he isn’t told of his own action', async () => {
+    const e = await enter(0);
+    told.length = 0;
+    await run(updateEntry, CAP(0), { id: CUP, entryId: e.id }, { status: 'withdrawn' });
+    expect(of('entry_withdrawn').some((t) => t.userId === CAP(0))).toBe(false);
   });
 
   test('withdrawing again tells nobody again', async () => {

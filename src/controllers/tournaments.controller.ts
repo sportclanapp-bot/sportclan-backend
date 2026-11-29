@@ -2927,6 +2927,7 @@ export async function updateFixtures(req: Request, res: Response) {
     const warnings: string[] = []; // SC-scheduling: soft team-double-book warnings (never block)
     // E64-014: a fixture put on a ground another fixture holds at that time (saved, and said).
     const clashes: GroundClash[] = [];
+    let family: string[] | null = null; // L3 review: the events sharing these grounds
     let lengthMin: number | null = null;
     const matchMinutes = async (): Promise<number> => {
       if (lengthMin == null) lengthMin = tournamentMatchMinutes(tournament, normSportSlug((await getSport(String((tournament as { sport_id?: string }).sport_id)))?.slug));
@@ -3108,10 +3109,13 @@ export async function updateFixtures(req: Request, res: Response) {
         try {
           const len = await matchMinutes();
           const t0 = Date.parse(String(data.scheduled_at));
+          // L3 review: a tournament made of events shares its grounds — every event of the family is checked.
+          family ??= await familyIds(id);
+          const fam = family;
           const near = await allRows(() => supabase
             .from('matches')
             .select('id, scheduled_at, ground_label, status, voided_at, team_a_name, team_b_name')
-            .eq('tournament_id', id)
+            .in('tournament_id', fam)
             .neq('id', fixtureId)
             .gt('scheduled_at', new Date(t0 - len * 60_000).toISOString())
             .lt('scheduled_at', new Date(t0 + len * 60_000).toISOString()));

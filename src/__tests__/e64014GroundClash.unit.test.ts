@@ -56,6 +56,16 @@ describe('PATCH /tournaments/:id/fixtures', () => {
     expect(r.body.warnings).toEqual([MSG]);
     expect(r.body.clashes).toEqual([{ id: KASBA, with_id: PIMPRI, ground: 'Baner 2', at: EIGHT, with_names: 'Pimpri Pirates v FC Road Flyers', message: MSG }]);
   });
+  test('(L3 review) events of one tournament share its grounds: a sibling event\'s fixture there clashes', async () => {
+    const PARENT = '55555555-5555-4555-8555-555555555555';
+    const SIB = '66666666-6666-4666-8666-666666666666';
+    seed({ parent_id: PARENT });
+    db.t('tournaments').push({ id: PARENT, is_parent: true, parent_id: null, settings: {} }, { id: SIB, parent_id: PARENT, settings: {} });
+    db.t('matches').push({ id: '77777777-7777-4777-8777-777777777777', tournament_id: SIB, status: 'scheduled', scheduled_at: EIGHT, ground_label: 'Kothrud B', team_a_name: 'Asha', team_b_name: 'Priya', voided_at: null });
+    const r = await call({ ground_label: 'Kothrud B' });
+    expect(r.statusCode).toBe(200);
+    expect(r.body.warnings).toEqual(['Kothrud B already has Asha v Priya at 8:00 am']);
+  });
   test('an overlapping slot on the same ground (any case) clashes; one a match length later doesn\'t', async () => {
     seed();
     expect((await call({ ground_label: 'baner 2 ', scheduled_at: at(30) })).body.clashes.map((c: any) => c.with_id)).toEqual([PIMPRI, LATER]);

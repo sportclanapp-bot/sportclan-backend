@@ -56,7 +56,7 @@ export async function promoteWaitlist(tournamentId: string, actorId: string | nu
   }
   if (moved.length) {
     // E64-009 (side fix): every member of every team that moved up, a chunk / page at a time (was one unpaged read).
-    const members = await selectAllIn(moved.map((m) => m.team_id), (c, f, to) => supabase.from('team_members').select('team_id, user_id').in('team_id', c).order('user_id').range(f, to));
+    const members = await selectAllIn(moved.map((m) => m.team_id), (c, f, to) => supabase.from('team_members').select('team_id, user_id').in('team_id', c).order('id').range(f, to));
     const people = [...new Set(((members ?? []) as Array<{ user_id: string | null }>).map((m) => m.user_id).filter((x): x is string => !!x))];
     const name = (t as { name?: string }).name ?? 'the tournament';
     void notifyUsers(people, {

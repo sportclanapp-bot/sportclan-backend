@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { clientVersionOf, compareVersions, versionNumber } from '../utils/clientVersion';
+import { isUuid } from '../utils/uuid';
 
 const router = Router();
 
@@ -43,9 +44,19 @@ export function appVersionBody(env: NodeJS.ProcessEnv = process.env, opts: { cli
     forceUpdate: env.APP_FORCE_UPDATE === 'true',
     storeUrl,
     storeLive,
+    // E64-006: the https address a share's tappable link starts with (SHARE_WEB_BASE, e.g. the website once its
+    // domain is bought). Not sent when unset: the app falls back to this server's own opener (/app/open/team/<id>).
+    ...(httpsBase(env.SHARE_WEB_BASE) ? { shareBase: httpsBase(env.SHARE_WEB_BASE) } : {}),
     // Item 34: set once scripts/small-images-backfill has run (older photos have a small copy too).
     ...(env.SMALL_IMAGES_ALL === '1' ? { smallImages: true } : {}),
   };
+}
+
+/** E64-006: an https base with no trailing slash, or null (blank, "none", http or junk). */
+export function httpsBase(raw: string | undefined | null): string | null {
+  const v = (raw ?? '').trim().replace(/\/+$/, '');
+  if (!v || v.toLowerCase() === 'none') return null;
+  try { return new URL(v).protocol === 'https:' ? v : null; } catch { return null; }
 }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -87,6 +98,54 @@ router.get('/get-update', (_req: Request, res: Response) => {
   // A download link or the live listing, once there is one.
   if (v.storeUrl) return res.redirect(302, v.storeUrl);
   res.type('html').send(getUpdateHtml());
+});
+
+/**
+ * E64-006 (E2E cricket 64): a team share's link was sportclan://team/<id>, which a messenger doesn't make
+ * tappable and opens nothing without the app. The share now carries an https link to this small page: it
+ * opens the team in the app (Android's intent link falls back to the store or the get-update page), and
+ * says how to get SportClan. It shows nothing about the team (no public page, Dipak 7 Oct 2026).
+ */
+export function openTeamHtml(teamId: string, getAppUrl: string | null): string {
+  const deep = `sportclan://team/${teamId}`;
+  const fallback = getAppUrl ?? GET_UPDATE_PATH;
+  const intent = `intent://team/${teamId}#Intent;scheme=sportclan;package=com.sportclan.app;S.browser_fallback_url=${encodeURIComponent(fallback)};end`;
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex">
+<title>Open in SportClan</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0A1628; color: #fff; line-height: 1.6; margin: 0; padding: 48px 20px; text-align: center; }
+  h1 { font-size: 24px; margin: 0 0 16px; }
+  a.btn { display: inline-block; background: #00FFB2; color: #04130D; font-weight: 700; text-decoration: none; padding: 14px 28px; border-radius: 999px; margin: 8px 0 20px; }
+  p { font-size: 16px; opacity: 0.85; max-width: 480px; margin: 0 auto 12px; }
+  a { color: #00FFB2; }
+</style>
+</head>
+<body>
+  <h1>Join the team on SportClan</h1>
+  <a class="btn" href="${esc(deep)}" data-intent="${esc(intent)}" id="open">Open in SportClan</a>
+  <p>Don't have SportClan yet? ${getAppUrl ? `<a href="${esc(getAppUrl)}">Get SportClan</a>, then come back to this link.` : `${esc(TEAM_UPDATE_TEXT)}, then come back to this link.`}</p>
+  <script>
+    (function () {
+      var a = document.getElementById('open');
+      if (/Android/i.test(navigator.userAgent)) a.href = a.getAttribute('data-intent');
+    })();
+  </script>
+</body>
+</html>`;
+}
+
+// GET /app/open/team/:id — E64-006: the tappable link in a team share.
+router.get('/open/team/:id', (req: Request, res: Response) => {
+  const id = String(req.params.id ?? '');
+  if (!isUuid(id)) return res.status(404).type('text').send('Not found');
+  const v = appVersionBody(process.env);
+  res.set('Cache-Control', 'public, max-age=3600');
+  res.type('html').send(openTeamHtml(id, v.storeUrl));
 });
 
 export default router;

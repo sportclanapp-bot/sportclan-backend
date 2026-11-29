@@ -424,6 +424,19 @@ export async function addTeamMember(req: Request, res: Response) {
     }
     if (error) return res.status(500).json({ error: sanitizeError(error) });
 
+    // E64-004: added by the captain — a request of theirs (waiting, or declined by mistake) is settled
+    // as approved, so it doesn't sit in the queue or keep its cooldown. Best-effort.
+    try {
+      const { data: open } = await supabase.from('team_join_requests').select('id, status')
+        .eq('team_id', id).eq('user_id', user_id).maybeSingle();
+      if (open && (open.status === 'pending' || open.status === 'rejected')) {
+        await supabase.from('team_join_requests')
+          .update({ status: 'approved', decided_by: userId, decided_at: new Date().toISOString() })
+          .eq('id', open.id);
+        await clearJoinRequestNotifications(id, user_id);
+      }
+    } catch { /* best-effort */ }
+
     // Notify the added user (consent-by-notification; they can self-leave).
     // Block-respecting, best-effort — never fail the add.
     try {
@@ -761,7 +774,8 @@ async function createJoinRequest(
       const since = Date.now() - new Date(prior.decided_at).getTime();
       if (since < REREQUEST_COOLDOWN_MS) {
         const hrs = Math.ceil((REREQUEST_COOLDOWN_MS - since) / 3600000);
-        return { status: 429, body: { error: `Your last request was declined. You can request again in about ${hrs}h.`, code: 'REQUEST_COOLDOWN' } };
+        // E64-004: the captain can undo a decline or add them straight away — say so.
+        return { status: 429, body: { error: `Your last request was declined. You can request again in about ${hrs}h, or ask the captain to add you.`, code: 'REQUEST_COOLDOWN' } };
       }
     }
     const { error } = await supabase.from('team_join_requests')
@@ -1035,7 +1049,11 @@ export async function listJoinRequests(req: Request, res: Response) {
     if (!isUuid(id)) return res.status(400).json({ error: 'Invalid team id' });
     // The manager check and the read together; nothing is returned unless the
     // check passes.
-    const [isManager, { data }] = await Promise.all([
+    // E64-004 (E2E cricket 64): ?include=declined also lists the requests declined in the last day (the
+    // re-request cooldown), so a captain who declined by mistake can approve instead. Without it (an older
+    // app), pending only, as before.
+    const withDeclined = req.query?.include === 'declined';
+    const [isManager, { data }, declined] = await Promise.all([
       isTeamManager(id, userId),
       excludeDeletedEmbed(supabase
         .from('team_join_requests')
@@ -1043,11 +1061,20 @@ export async function listJoinRequests(req: Request, res: Response) {
         .eq('team_id', id)
         .eq('status', 'pending')
         .order('requested_at', { ascending: true }), 'user'),
+      withDeclined
+        ? excludeDeletedEmbed(supabase
+          .from('team_join_requests')
+          .select('id, user_id, status, requested_at, decided_at, user:user_id!inner (id, name, username, profile_picture_url)')
+          .eq('team_id', id)
+          .eq('status', 'rejected')
+          .gte('decided_at', new Date(Date.now() - REREQUEST_COOLDOWN_MS).toISOString())
+          .order('decided_at', { ascending: false }), 'user')
+        : Promise.resolve({ data: null }),
     ]);
     if (!isManager) {
       return res.status(403).json({ error: 'Only the captain or a co-captain can view join requests' });
     }
-    return res.json({ requests: data ?? [] });
+    return res.json({ requests: data ?? [], ...(withDeclined ? { declined: (declined as { data?: unknown[] | null }).data ?? [] } : {}) });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }
@@ -1074,7 +1101,10 @@ export async function decideJoinRequest(req: Request, res: Response) {
     const { data: reqRow } = await supabase
       .from('team_join_requests').select('id, status')
       .eq('team_id', id).eq('user_id', targetUserId).maybeSingle();
-    if (!reqRow || reqRow.status !== 'pending') {
+    // E64-004: a request declined by mistake can be approved after all (the undo). Nothing else
+    // changes a decided request.
+    const undoDecline = !!reqRow && reqRow.status === 'rejected' && status === 'approved';
+    if (!reqRow || (reqRow.status !== 'pending' && !undoDecline)) {
       return res.status(404).json({ error: 'No pending request from this user' });
     }
 

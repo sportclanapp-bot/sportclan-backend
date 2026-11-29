@@ -881,10 +881,21 @@ export async function getTournament(req: Request, res: Response) {
 // Bounded to 3 queries regardless of pool size (no N² roster cross-product):
 // entering roster → other entered team ids → one overlap probe. Distinct teams
 // that share NO players are allowed.
+/**
+ * E64-010 (E2E cricket 64): the refusal names the player, so the captain knows whom to ask about
+ * ("Reyansh Shaikh is already registered with Aundh Avengers…"); it said "A player on this team…".
+ */
+export function rosterOverlapWords(playerName: string | null | undefined, teamName: string | null | undefined): string {
+  const team = teamName || 'another team';
+  return playerName
+    ? `${playerName} is already registered with ${team} in this tournament — a player can play for one team only. Ask ${possessive(team)} captain, or take them off this team.`
+    : `A player on this team is already registered with ${team} in this tournament.`;
+}
+
 async function rosterOverlapConflict(
   tournamentId: string,
   teamId: string,
-): Promise<{ teamName: string } | null> {
+): Promise<{ teamName: string; playerName: string | null; playerId: string | null } | null> {
   const { data: roster } = await supabase
     .from('team_members')
     .select('user_id')
@@ -902,24 +913,24 @@ async function rosterOverlapConflict(
   if (otherTeamIds.length === 0) return null;
 
   // Oct 2026: any number of entered teams — checked a chunk at a time.
-  let clash: { team_id: string } | null = null;
+  let clash: { team_id: string; user_id?: string } | null = null;
   for (let i = 0; i < otherTeamIds.length && !clash; i += IN_CHUNK) {
     const { data } = await supabase
       .from('team_members')
-      .select('team_id')
+      .select('team_id, user_id') // E64-010: who
       .in('team_id', otherTeamIds.slice(i, i + IN_CHUNK))
       .in('user_id', userIds)
       .limit(1)
       .maybeSingle();
-    clash = (data as { team_id: string } | null) ?? null;
+    clash = (data as { team_id: string; user_id?: string } | null) ?? null;
   }
   if (!clash) return null;
-  const { data: clashTeam } = await supabase
-    .from('teams')
-    .select('name')
-    .eq('id', clash.team_id)
-    .maybeSingle();
-  return { teamName: clashTeam?.name ?? 'another team' };
+  const [{ data: clashTeam }, { data: player }] = await Promise.all([
+    supabase.from('teams').select('name').eq('id', clash.team_id).maybeSingle(),
+    clash.user_id ? supabase.from('users').select('name, username').eq('id', clash.user_id).maybeSingle() : Promise.resolve({ data: null }),
+  ]);
+  const p = player as { name?: string | null; username?: string | null } | null;
+  return { teamName: clashTeam?.name ?? 'another team', playerName: p?.name || p?.username || null, playerId: clash.user_id ?? null };
 }
 
 // SC-316: when a team is approved into a tournament, re-evaluate the Tournament
@@ -1067,8 +1078,9 @@ async function entryRefusal(
       return {
         status: 409,
         body: {
-          error: `A player on this team is already registered with ${overlap.teamName} in this tournament.`,
+          error: rosterOverlapWords(overlap.playerName, overlap.teamName), // E64-010
           code: 'ROSTER_OVERLAP',
+          ...(overlap.playerId ? { user_id: overlap.playerId } : {}),
         },
       };
     }
@@ -1259,6 +1271,7 @@ async function entryVerdicts(tournament: EntryTournament, ids: string[], asOrgan
   const sportName = typeof (sport as { name?: unknown } | null)?.name === 'string' ? (sport as { name: string }).name.toLowerCase() : null;
   const on = t.start_date && Number.isFinite(Date.parse(t.start_date)) ? new Date(t.start_date) : new Date();
   const clashIdOf = new Map<string, string>();
+  const clashUserOf = new Map<string, string>(); // E64-010: the player on two teams
   const no = (teamId: string, code: string, reason: string) => ({ team_id: teamId, ok: false, code, reason });
   const verdicts = ids.map((teamId) => {
     if (t.is_parent) return no(teamId, ENTER_AN_EVENT.code, ENTER_AN_EVENT.error);
@@ -1294,17 +1307,25 @@ async function entryVerdicts(tournament: EntryTournament, ids: string[], asOrgan
       const why = categoryProblem(category, players, on);
       if (why) return no(teamId, 'CATEGORY', why);
     }
-    const clash = roster.flatMap((u) => teamsOfPlayer.get(u) ?? []).find((other) => other !== teamId);
-    if (clash) { clashIdOf.set(teamId, clash); return no(teamId, 'ROSTER_OVERLAP', '…'); }
+    // E64-010: the player too, so the reason can name them.
+    const clashU = roster.find((u) => (teamsOfPlayer.get(u) ?? []).some((other) => other !== teamId));
+    const clash = clashU ? (teamsOfPlayer.get(clashU) ?? []).find((other) => other !== teamId) : undefined;
+    if (clash) { clashIdOf.set(teamId, clash); if (clashU) clashUserOf.set(teamId, clashU); return no(teamId, 'ROSTER_OVERLAP', '…'); }
     return { team_id: teamId, ok: true, code: null, reason: null };
   });
   const clashIds = [...new Set(clashIdOf.values())];
   if (clashIds.length) {
-    const { data: names } = await supabase.from('teams').select('id, name').in('id', clashIds);
+    const clashUsers = [...new Set(clashUserOf.values())];
+    const [{ data: names }, { data: people }] = await Promise.all([
+      supabase.from('teams').select('id, name').in('id', clashIds),
+      clashUsers.length ? supabase.from('users').select('id, name, username').in('id', clashUsers) : Promise.resolve({ data: [] }),
+    ]);
     const nameOf = new Map(((names ?? []) as Array<{ id: string; name: string | null }>).map((r) => [r.id, r.name]));
+    const personOf = new Map(((people ?? []) as Array<{ id: string; name?: string | null; username?: string | null }>).map((u) => [u.id, u.name || u.username || null]));
     for (const v of verdicts) {
       const c = clashIdOf.get(v.team_id);
-      if (c) v.reason = `A player on this team is already registered with ${nameOf.get(c) ?? 'another team'} in this tournament.`;
+      const u = clashUserOf.get(v.team_id);
+      if (c) v.reason = rosterOverlapWords(u ? personOf.get(u) : null, nameOf.get(c)); // E64-010
     }
   }
   return verdicts;
@@ -1378,8 +1399,9 @@ export async function directAddTeam(req: Request, res: Response) {
     const overlap = await rosterOverlapConflict(id, team_id);
     if (overlap) {
       return res.status(409).json({
-        error: `A player on this team is already registered with ${overlap.teamName} in this tournament.`,
+        error: rosterOverlapWords(overlap.playerName, overlap.teamName), // E64-010
         code: 'ROSTER_OVERLAP',
+        ...(overlap.playerId ? { user_id: overlap.playerId } : {}),
       });
     }
 

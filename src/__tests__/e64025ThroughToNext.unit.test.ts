@@ -63,7 +63,7 @@ const win = async (k: string, winner: number) => {
   Object.assign(m, { status: 'completed', winner_team_id: team(winner) });
   await advanceTournamentWinner(id(k));
 };
-const next = () => fanned.filter((f) => f.type === 'knockout_next');
+const next = () => fanned.filter((f) => f.type === 'match_next_round');
 
 describe('E64-025 · through to the next round', () => {
   test('the first through: its players and captain hear the round, whose winner they meet, when and where', async () => {

@@ -4227,12 +4227,12 @@ async function tellThroughToNext(m: NextNoticeFrom, winnerId: string, winnerName
   const data = { tournamentId: m.tournament_id, matchId: next.id as string };
   if (otherId) {
     await notifyUsers(await membersOf(meId), {
-      type: 'knockout_next', title: `Through to the ${stage} · ${tName}`,
+      type: 'match_next_round', title: `Through to the ${stage} · ${tName}`,
       body: `${meName} v ${otherName ?? 'your opponent'}${where}.`, data,
     });
     // The team that was waiting now knows its opponent.
     await notifyUsers(await membersOf(otherId), {
-      type: 'knockout_next', title: `Your ${stage} opponent · ${tName}`,
+      type: 'match_next_round', title: `Your ${stage} opponent · ${tName}`,
       body: `${otherName ?? 'Your team'} v ${meName}${where}.`, data,
     });
     return;
@@ -4245,7 +4245,7 @@ async function tellThroughToNext(m: NextNoticeFrom, winnerId: string, winnerName
   const known = (x: string | null | undefined) => !!x && x !== 'TBD' && x !== 'BYE';
   const opp = known(fa) && known(fb) ? `the winner of ${fa} v ${fb}` : 'an opponent still to be decided';
   await notifyUsers(await membersOf(meId), {
-    type: 'knockout_next', title: `Through to the ${stage} · ${tName}`,
+    type: 'match_next_round', title: `Through to the ${stage} · ${tName}`,
     body: `${meName} v ${opp}${where}. We’ll tell you when your opponent is decided.`, data,
   });
 }

@@ -17,6 +17,14 @@ import { limitReply } from './limitReply';
 
 export const PER_USER_MAX = 600;
 export const PER_IP_MAX = 200;
+/**
+ * E64-003 (E2E cricket 64, 29 Nov 2026): sign-in tries (login, code check, register) from ONE
+ * connection in 15 minutes. It was 20: a ground's Wi-Fi, one hotspot or a mobile carrier's shared
+ * address (most Indian mobile data is carrier-grade NAT) refused the 21st player on match morning.
+ * Guessing stays stopped per ACCOUNT, which this limit never did: 10 wrong passwords from one
+ * requester / 100 from anywhere (auth.controller, audit #20) and 5 wrong codes (utils/otpCheck).
+ */
+export const AUTH_PER_IP_15MIN = 300;
 /** Abuse ceiling for AUTHENTICATED traffic from one address, so per-user keying
  *  cannot be farmed by minting many accounts behind one IP. Generous enough that
  *  a full team on one Wi-Fi never reaches it. */

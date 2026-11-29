@@ -61,7 +61,8 @@ describe('every public discovery read applies it', () => {
     ['controllers/search.controller.ts', /async function searchTournaments[\s\S]*?await noTest\(query, hide\)/],
     ['controllers/search.controller.ts', /if \(hide\) query = excludeTestEmbed\(excludeTest\(query\), 'author'\);/], // posts
     ['controllers/users.controller.ts', /if \(await hideTestFor\(userId\)\) usersQ = excludeTest\(usersQ\);/], // discover
-    ['controllers/features.controller.ts', /if \(await hideTestFor\(userId\)\) nearbyQ = excludeTest\(nearbyQ\);/],
+    // E64-002: nearby reads its live and scheduled matches through one filtered query (inCity).
+    ['controllers/features.controller.ts', /const hideTest = await hideTestFor\(userId\);[\s\S]*?const inCity = [\s\S]*?return hideTest \? excludeTest\(q\) : q;/],
     ['controllers/features.controller.ts', /profiles\.filter\(\(p\) => !testIds\.has\(p\.user_id as string\)/], // player of week
     ['controllers/community.controller.ts', /if \(!viewingOwn && \(await hideTestFor\(req\.userId\)\)\) q = excludeTestEmbed\(excludeTest\(q\), 'author'\);/],
     ['controllers/community.controller.ts', /const hide = await hideTestFor\(req\.userId\);[\s\S]*if \(hide\) query = excludeTestEmbed\(excludeTest\(query\), 'author'\);/], // story counts (every page, Oct 2026)

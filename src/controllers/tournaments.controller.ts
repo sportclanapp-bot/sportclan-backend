@@ -73,6 +73,7 @@ import { withWalkoverScore, walkoverScoreless } from '../utils/walkoverScore';
 import { DEFAULT_OVERS } from '../utils/cricketRules';
 import { legacyFromRules, rulesOf, stageRules, tournamentRulesRefusal, normalizeRules, STAGE_KEYS, SPORT_SLOT_MINUTES, slotMinutes, type MatchRules, type Stage } from '../utils/matchRules';
 import { lengthKey } from '../utils/matchLength';
+import { groundClashes, type GroundClash } from '../utils/groundClash';
 import { groupsDrawRefusal, planGroups } from '../utils/groupsPlan';
 import {
   buildSchedule, timeToMinutes, keyOf, formatSlotIst,
@@ -188,6 +189,26 @@ function groupsEditRefusal(
 
 type RowBuild = { refusal: Record<string, unknown> } | { row: Record<string, unknown> };
 
+/** E64-002: a tournament's (and its events') unplayed matches take its city. */
+export async function moveUnplayedMatchesToCity(tournamentId: string, isParent: boolean, cityId: string | null): Promise<void> {
+  const ids = [tournamentId];
+  if (isParent) {
+    const evs = await allRows<{ id: string }>(() => supabase.from('tournaments').select('id').eq('parent_id', tournamentId));
+    ids.push(...evs.map((e) => e.id));
+  }
+  for (let i = 0; i < ids.length; i += IN_CHUNK) {
+    await supabase.from('matches').update({ city_id: cityId }).in('tournament_id', ids.slice(i, i + IN_CHUNK))
+      .in('status', ['scheduled', 'live']).is('voided_at', null);
+  }
+}
+
+/** E64-002: a city of the list by its id (null for one that isn't there). */
+async function cityById(cityId: unknown): Promise<{ id: string; name: string } | null> {
+  if (typeof cityId !== 'string' || !isUuid(cityId)) return null;
+  const { data } = await supabase.from('cities').select('id, name').eq('id', cityId).maybeSingle();
+  return (data as { id: string; name: string } | null) ?? null;
+}
+
 /**
  * A create body's checks and the row it inserts (everything but the entry code
  * and the creator). Badminton gap 1: the same checks make a tournament, the
@@ -247,6 +268,14 @@ async function tournamentRowFrom(body: Record<string, any>, kind: 'single' | 'pa
   // Validate format (SC-37) — unknown enum previously 500'd on insert.
   if (!isValidTournamentFormat(format)) {
     return bad({ error: `Invalid format. Must be one of: ${TOURNAMENT_FORMATS.join(', ')}` });
+  }
+  // E64-002: the city is one from the list, stored with its name (a bad id failed the insert: a 500).
+  // An event takes its tournament's, already checked.
+  let cityName: string | null = city || null;
+  if (kind !== 'event' && city_id != null && city_id !== '') {
+    const found = await cityById(city_id);
+    if (!found) return bad({ error: 'That city isn’t on the list. Pick it from the list.', code: 'INVALID_CITY' });
+    cityName = found.name;
   }
   const parent = kind === 'parent';
   const haBad = parent ? null : homeAwayRefusal(format, home_away);
@@ -361,7 +390,7 @@ async function tournamentRowFrom(body: Record<string, any>, kind: 'single' | 'pa
       description: description || null,
       format,
       city_id: city_id || null,
-      city: city || null,
+      city: cityName,
       venue: venue || null,
       start_date: start_date || null,
       end_date: end_date || null,
@@ -1870,7 +1899,7 @@ export async function updateTournament(req: Request, res: Response) {
     const { id } = req.params;
     const { data: tournament } = await supabase
       .from('tournaments')
-      .select('created_by, status, name, start_date, end_date, venue, format, fixtures_generated, sport_id, settings, tiebreaker_rules, sport_metadata, num_groups, group_size, qualifiers_per_group, max_teams, registration_deadline, parent_id, is_parent, event_label, entry_kind, daily_start_time, daily_end_time, match_duration_minutes, buffer_minutes, ground_count, ground_names, updated_at')
+      .select('created_by, status, name, start_date, end_date, venue, city_id, format, fixtures_generated, sport_id, settings, tiebreaker_rules, sport_metadata, num_groups, group_size, qualifiers_per_group, max_teams, registration_deadline, parent_id, is_parent, event_label, entry_kind, daily_start_time, daily_end_time, match_duration_minutes, buffer_minutes, ground_count, ground_names, updated_at')
       .eq('id', id)
       .maybeSingle();
     if (!tournament) return res.status(404).json({ error: 'Tournament not found' });
@@ -2209,6 +2238,16 @@ export async function updateTournament(req: Request, res: Response) {
     for (const k of ['start_date', 'end_date', 'registration_deadline', 'city_id', 'daily_start_time', 'daily_end_time', 'prize_pool']) {
       if (update[k] === '') update[k] = null; // BUILD 1.15: a cleared prize is no prize, not a cast error
     }
+    // E64-002: a city from the list, with its name; cleared, the name goes too. (An event's was taken
+    // out above — it's its tournament's.)
+    if ('city_id' in update) {
+      if (update.city_id == null) update.city = null;
+      else {
+        const found = await cityById(update.city_id);
+        if (!found) return res.status(400).json({ error: 'That city isn’t on the list. Pick it from the list.', code: 'INVALID_CITY' });
+        update.city = found.name;
+      }
+    }
     // SC-86: don't let a tournament be marked completed while matches are still
     // scheduled/live — that crowns a champion with an unplayed bracket.
     if (update.status === 'completed' && (await hasUnplayedFixtures(id))) {
@@ -2239,6 +2278,11 @@ export async function updateTournament(req: Request, res: Response) {
     }
     if (crownedChampion) {
       inBackground(notifyTournamentChampion(id, crownedChampion.id, crownedChampion.name, tournament.name ?? null), 'notifyTournamentChampion'); // audit #99
+    }
+    // E64-002: a new city goes to the matches still to be played (and its events' too), so they're
+    // its nearby matches; a played one keeps the city it was played in.
+    if ('city_id' in update && (update.city_id ?? null) !== ((tournament as { city_id?: string | null }).city_id ?? null)) {
+      try { await moveUnplayedMatchesToCity(String(id), !!fam.is_parent, update.city_id ?? null); } catch { /* the tournament's own city is saved */ }
     }
 
     // Attribution: this cancel/complete was authorized ONLY by is_admin (not the
@@ -2862,7 +2906,7 @@ export async function updateFixtures(req: Request, res: Response) {
 
     const { data: tournament } = await supabase
       .from('tournaments')
-      .select('created_by')
+      .select('created_by, sport_id, match_duration_minutes, match_rules')
       .eq('id', id)
       .maybeSingle();
     if (!tournament) return res.status(404).json({ error: 'Tournament not found' });
@@ -2874,6 +2918,13 @@ export async function updateFixtures(req: Request, res: Response) {
     const results: any[] = [];
     const blocked: string[] = [];
     const warnings: string[] = []; // SC-scheduling: soft team-double-book warnings (never block)
+    // E64-014: a fixture put on a ground another fixture holds at that time (saved, and said).
+    const clashes: GroundClash[] = [];
+    let lengthMin: number | null = null;
+    const matchMinutes = async (): Promise<number> => {
+      if (lengthMin == null) lengthMin = tournamentMatchMinutes(tournament, normSportSlug((await getSport(String((tournament as { sport_id?: string }).sport_id)))?.slug));
+      return lengthMin;
+    };
     // B08-F10: an item the server did not apply says why. It used to be dropped
     // silently — the modal closed as if it had saved.
     const skipped: Array<{ id: string | null; reason: string }> = [];
@@ -3042,6 +3093,24 @@ export async function updateFixtures(req: Request, res: Response) {
           }
         }
       }
+      // E64-014: a move onto a ground another fixture of this tournament holds at that time (their
+      // slots overlap: they start less than a match length apart). SOFT, like the team double-book:
+      // saved — an older app's save works as before — and said in `warnings` (every app shows them)
+      // and `clashes` (the new editor asked "Save anyway?" first, so it doesn't say it twice).
+      if (('scheduled_at' in patch || 'ground_label' in patch) && data.scheduled_at && data.ground_label) {
+        try {
+          const len = await matchMinutes();
+          const t0 = Date.parse(String(data.scheduled_at));
+          const near = await allRows(() => supabase
+            .from('matches')
+            .select('id, scheduled_at, ground_label, status, voided_at, team_a_name, team_b_name')
+            .eq('tournament_id', id)
+            .neq('id', fixtureId)
+            .gt('scheduled_at', new Date(t0 - len * 60_000).toISOString())
+            .lt('scheduled_at', new Date(t0 + len * 60_000).toISOString()));
+          for (const c of groundClashes(data, near, len)) { clashes.push(c); warnings.push(c.message); }
+        } catch { /* a warning only — the move is saved */ }
+      }
       if (clearing) {
         // B08-F10: take the old winner back out of the next round while that
         // match hasn't started (SC-23 above refused it otherwise).
@@ -3092,6 +3161,7 @@ export async function updateFixtures(req: Request, res: Response) {
       fixtures: results,
       blocked: blocked.length ? blocked : undefined,
       warnings: warnings.length ? warnings : undefined,
+      clashes: clashes.length ? clashes : undefined, // E64-014
       skipped: skipped.length ? skipped : undefined,
     });
   } catch {
@@ -4632,6 +4702,12 @@ export function withNewPoints(slug: string | null | undefined, format: string | 
   if (sportKeyOf(slug) !== 'football' || settings?.points) return settings;
   if (!['league', 'round_robin', 'groups_knockout', 'swiss'].includes(String(format ?? ''))) return settings;
   return { ...(settings ?? { v: 1 }), points: storedPoints(pointsPresetFor('football')) };
+}
+
+/** E64-014: a tournament's match length, as the scheduler reads it — its own, else its format's, else its sport's standard, else an hour. */
+export function tournamentMatchMinutes(t: { match_duration_minutes?: unknown; match_rules?: unknown }, sportSlug: string | null | undefined): number {
+  const fromFormat = sportSlug ? slotMinutes(sportSlug, (t.match_rules as { default?: Partial<MatchRules> } | null)?.default ?? null) : null;
+  return Number(t.match_duration_minutes) || fromFormat || (sportSlug ? SPORT_SLOT_MINUTES[lengthKey(sportSlug)] : null) || 60;
 }
 
 export function buildTournamentScheduleConfig(

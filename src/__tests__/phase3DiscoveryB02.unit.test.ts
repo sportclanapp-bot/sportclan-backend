@@ -73,9 +73,10 @@ describe('F1 · account-type tabs filter in the query', () => {
     ['businesses', 'eq:["acct.account_type","business"]'],
     ['umpires', 'in:["acct.account_type",'],
   ])('%s', async (tab, filter) => {
-    results = [{ data: Array.from({ length: 20 }, (_, i) => ({ id: `u${i}`, name: 'an', acct: [{ account_type: 'x' }] })), error: null }];
+    // E64-026: the tab first asks whether the search is a city's name (none here), then reads the people.
+    results = [{ data: [], error: null }, { data: Array.from({ length: 20 }, (_, i) => ({ id: `u${i}`, name: 'an', acct: [{ account_type: 'x' }] })), error: null }];
     const r = await call(search, { query: { q: 'an', tab } });
-    const log = queries[0].join(' ');
+    const log = queries.find((q) => q.includes('from:users'))!.join(' ');
     expect(log).toContain('user_account_types!inner(account_type)');
     expect(log).toContain(filter);
     expect(log.indexOf(filter)).toBeLessThan(log.indexOf('range:'));

@@ -74,7 +74,7 @@ describe('every public discovery read applies it', () => {
     // N-RWG1-14: the browse branch also keeps to public teams.
     ['controllers/teams.controller.ts', /else \{[\s\S]*?if \(await hideTestFor\(userId\)\) query = excludeTest\(query\);/],
     // Profile & Settings tidy-up: one filter scope for the list and the "All" buckets.
-    ['controllers/tournaments.controller.ts', /const hide = mine === '1' \? false : await hideTestFor\(userId\);[\s\S]*else if \(hide\) q = excludeTest\(q\);/],
+    ['controllers/tournaments.controller.ts', /const hide = mine === '1' \? false : await hideTestFor\(userId\);[\s\S]*if \(mine !== '1' && hide\) q = excludeTest\(q\);/ /* E64-029: also on someone's organised list */],
     ['controllers/leaderboard.controller.ts', /if \(hideTest\) qb = qb\.eq\('tu\.is_test_seed', false\);/],
     ['controllers/leaderboard.controller.ts', /const testMonthly = await testUserIdSet/],
     ['controllers/insights.controller.ts', /testScorers\.has\(m\.created_by as string\)/],

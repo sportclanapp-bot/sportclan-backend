@@ -16,6 +16,7 @@ import {
   createEntry,
   directAddTeam,
   updateEntry,
+  approveEntries,
   getLuckyLosers,
   getLadder,
   createLadderChallenge,
@@ -85,6 +86,7 @@ router.post('/:id/organisers', authenticateToken, addTournamentOrganiser);
 router.delete('/:id/organisers/:userId', authenticateToken, removeTournamentOrganiser);
 router.post('/:id/reassign-organiser', authenticateToken, reassignTournamentOrganiser);
 router.post('/:id/entries/direct', authenticateToken, directAddTeam);
+router.post('/:id/entries/approve', authenticateToken, approveEntries); // E64-007: approve many at once
 router.post('/:id/entries', authenticateToken, createEntry);
 router.patch('/:id/entries/:entryId', authenticateToken, updateEntry);
 // Stage 9 · T7: lucky losers from the qualifying draws.

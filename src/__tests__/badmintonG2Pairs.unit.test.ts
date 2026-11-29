@@ -72,6 +72,8 @@ describe('singles: enter as yourself', () => {
     const team = db.t('teams').find((x) => x.id === e.team_id)!;
     expect(team).toMatchObject({ kind: 'entry', name: 'Ravi K', sport_id: SID, created_by: RAVI });
     expect(rosterOf(team.id)).toEqual([`${RAVI}:captain`]);
+    // E64-009: the notice (sent after the reply) looks the organisers up first — let it land.
+    await new Promise((r) => setTimeout(r, 0));
     expect(notified.find((n) => n.userId === ORG)!.body).toBe('Ravi K asked to enter Open · MS.');
   });
   test('twice, a woman in a men’s event, a full event, and a team are refused', async () => {

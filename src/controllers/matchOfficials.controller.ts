@@ -20,6 +20,7 @@ import { supabase } from '../utils/supabase';
 import { isUuid } from '../utils/uuid';
 import { isTournamentOrganiser, canOfficiateMatch } from '../utils/tournamentAuth';
 import { notifyUser } from '../utils/notify';
+import { fixtureSlotWords } from '../utils/fixtureSlot';
 import { sportSlugOf } from '../utils/sportSlug';
 import { sportTerms, isAssistantRole } from '../utils/sportTerms';
 
@@ -28,9 +29,10 @@ export const REPORT_MAX = 2000;
 type MatchRow = {
   id: string; sport_id: string | null; tournament_id: string | null; created_by: string | null; status: string;
   umpire_id: string | null; scorer_id: string | null; is_ranked: boolean | null; team_a_name: string | null; team_b_name: string | null;
+  scheduled_at?: string | null; ground_label?: string | null;
   official_report: { text?: string; by?: string; at?: string } | null;
 };
-const COLS = 'id, sport_id, tournament_id, created_by, status, umpire_id, scorer_id, is_ranked, team_a_name, team_b_name, official_report';
+const COLS = 'id, sport_id, tournament_id, created_by, status, umpire_id, scorer_id, is_ranked, team_a_name, team_b_name, official_report, scheduled_at, ground_label'; // E64-025: + when and where
 
 async function loadMatch(id: string): Promise<MatchRow | null> {
   if (!isUuid(id)) return null;
@@ -137,7 +139,8 @@ export async function setMatchAssistants(req: Request, res: Response) {
         if (a.user_id !== userId) {
           const roleLabel = terms.assistants.find((x) => x.key === role)?.label ?? 'Official';
           try {
-            await notifyUser({ userId: a.user_id, type: 'match_official_assigned', title: `You’re ${roleLabel.toLowerCase()}`, body: `You’ve been named ${roleLabel.toLowerCase()} for ${label}.`, data: { matchId: m.id, screen: 'MatchDetail' } });
+            const slot = fixtureSlotWords(m.scheduled_at, m.ground_label); // E64-025: when and where
+            await notifyUser({ userId: a.user_id, type: 'match_official_assigned', title: `You’re ${roleLabel.toLowerCase()}`, body: `You’ve been named ${roleLabel.toLowerCase()} for ${label}${slot ? ` on ${slot}` : ''}.`, data: { matchId: m.id, screen: 'MatchDetail' } });
           } catch { /* best-effort */ }
         }
       }

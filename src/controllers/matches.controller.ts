@@ -34,6 +34,8 @@ import { supabase } from '../utils/supabase';
 import { DB_UNAVAILABLE, DB_UNAVAILABLE_STATUS } from '../utils/dbUnavailable';
 import { calculateElo } from '../utils/ratingEngine';
 import { notifyUser, notifyUsers, matchAudienceIds, matchFollowerIds, withMatchCreator } from '../utils/notify';
+import { markNoticesNotCurrent, OFFICIAL_SEAT_NOTICES } from '../utils/staleNotices';
+import { fixtureSlotWords } from '../utils/fixtureSlot';
 import { isTournamentOrganiser, canOfficiateMatch, canDefault, canGiveWalkover, tournamentOrganiserIds } from '../utils/tournamentAuth';
 import { familyLookupIds } from '../utils/tournamentEvents';
 import { blockedUserIds } from '../utils/blocks';
@@ -2812,7 +2814,9 @@ export async function answerUmpireOffer(req: Request, res: Response) {
     if (error) return res.status(500).json({ error: sanitizeError(error) });
     if (!data) return res.status(409).json({ error: hasOfficial(off) });
     try {
-      await notifyUser({ userId: offerBy, type: 'match_official_named', title: `You’re the ${off.toLowerCase()}`, body: `Your offer was accepted: you’re the ${off.toLowerCase()} for ${label}. You can score it in the app.`, data: { matchId: id, screen: 'MatchDetail' } });
+      // E64-025: when and where.
+      const slot = fixtureSlotWords((data as { scheduled_at?: string | null }).scheduled_at, (data as { ground_label?: string | null }).ground_label);
+      await notifyUser({ userId: offerBy, type: 'match_official_named', title: `You’re the ${off.toLowerCase()}`, body: `Your offer was accepted: you’re the ${off.toLowerCase()} for ${label}${slot ? ` on ${slot}` : ''}. You can score it in the app.`, data: { matchId: id, screen: 'MatchDetail' } });
     } catch { /* best-effort */ }
     return res.json({ match: data, accepted: true });
   } catch (e) {
@@ -3036,6 +3040,14 @@ export async function setMatchOfficials(req: Request, res: Response) {
 
     // Tell each newly named official (not the organiser naming themselves).
     const label = match.team_a_name && match.team_b_name ? `${match.team_a_name} vs ${match.team_b_name}` : 'a match';
+    // E64-024 / E64-025: when and where (India time, as the app shows it).
+    const slot = fixtureSlotWords((match as { scheduled_at?: string | null }).scheduled_at, (match as { ground_label?: string | null }).ground_label);
+    // E64-024: whoever came off a seat — their "You're the umpire" for this match is no longer current
+    // (marked before any new notice below, so someone moved from one seat to the other keeps the new one).
+    for (const k of fields) {
+      const was = before[k];
+      if (typeof was === 'string' && was !== body[k]) await markNoticesNotCurrent(was, OFFICIAL_SEAT_NOTICES, { matchId: String(id) });
+    }
     for (const k of fields) {
       const v = body[k];
       if (typeof v !== 'string' || v === userId || v === before[k]) continue;
@@ -3044,7 +3056,7 @@ export async function setMatchOfficials(req: Request, res: Response) {
           userId: v,
           type: 'match_official_assigned',
           title: k === 'umpire_id' ? `You’re the ${offLc}` : 'You’re the scorer',
-          body: `You’ve been named ${k === 'umpire_id' ? offLc : 'scorer'} for ${label}. You can score it in the app.`,
+          body: `You’ve been named ${k === 'umpire_id' ? offLc : 'scorer'} for ${label}${slot ? ` on ${slot}` : ''}. You can score it in the app.`, // E64-025: when and where
           data: { matchId: id, screen: 'MatchDetail' },
         });
       } catch {
@@ -3052,15 +3064,17 @@ export async function setMatchOfficials(req: Request, res: Response) {
       }
     }
     // N-R7-S104: an official taken off (set back to None, or replaced) is told — they only ever heard they were named.
+    // E64-024: with the match's time and ground, and the notice that named them is marked no longer current.
     for (const k of fields) {
       const was = before[k];
-      if (typeof was !== 'string' || was === body[k] || was === userId) continue;
+      if (typeof was !== 'string' || was === body[k]) continue;
+      if (was === userId) continue;
       try {
         await notifyUser({
           userId: was,
           type: 'match_official_removed',
           title: k === 'umpire_id' ? `You’re no longer the ${offLc}` : 'You’re no longer the scorer',
-          body: `You’ve been taken off as ${k === 'umpire_id' ? offLc : 'scorer'} for ${label}. You can’t score it any more.`,
+          body: `You’ve been taken off as ${k === 'umpire_id' ? offLc : 'scorer'} for ${label}${slot ? ` on ${slot}` : ''}. You can’t score it any more.`,
           data: { matchId: id, screen: 'MatchDetail' },
         });
       } catch {

@@ -12,6 +12,7 @@ import { parsePagination, pageMeta, isRangeError } from '../utils/pagination';
 import { excludeDeletedEmbed } from '../utils/activeUser';
 import { sanitizeError } from '../utils/response';
 import { notifyUnlessBlocked, notifyUsers } from '../utils/notify';
+import { followFields } from '../utils/follows';
 import { validateSportForCreate } from '../utils/sports';
 import { LIMITS, firstInvalidUrl, firstDisallowedImageUrl, normalizeShortName } from '../utils/validation';
 import { blockedUserIds } from '../utils/blocks';
@@ -274,6 +275,7 @@ export async function getTeam(req: Request, res: Response) {
       { data: members },
       record,
       { count: memberTotal },
+      follow,
     ] = await Promise.all([
       // SC-200: embed the city so the team hero can show a real location.
       supabase.from('teams').select('*, city:cities!city_id(id, name)').eq('id', id).maybeSingle(),
@@ -288,6 +290,8 @@ export async function getTeam(req: Request, res: Response) {
       computeTeamRecord(id),
       // SC-371: ask the database for the member count (see below).
       supabase.from('team_members').select('id', { count: 'exact', head: true }).eq('team_id', id),
+      // E64-023: whether the viewer follows the team, and how many do (left out before migration 178).
+      followFields('team', id, userId),
     ]);
     if (error || !team) return res.status(404).json({ error: 'Team not found' });
     // #6: a disbanded team's page says so. A former member is told they can
@@ -326,6 +330,7 @@ export async function getTeam(req: Request, res: Response) {
     (team as { member_count?: number }).member_count = realMemberCount;
     // Oct 2026: no cap — no max_members (older apps then show the plain count), never full.
     (team as { is_full?: boolean }).is_full = false;
+    Object.assign(team as object, follow); // E64-023: is_following / follower_count
     // D10 (visual review V148): disbandTeam refuses a team with any match or
     // tournament entry. Saying so up front lets the app show Disband disabled
     // with the reason, instead of a red button that fails on the second tap.

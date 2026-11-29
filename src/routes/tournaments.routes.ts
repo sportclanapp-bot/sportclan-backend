@@ -1,5 +1,6 @@
 import { redraw } from '../controllers/redraw.controller';
 import { listAnnouncements, postAnnouncement, deleteAnnouncement } from '../controllers/announcements.controller';
+import { followTournament, unfollowTournament } from '../controllers/follows.controller';
 import { getSquad, setSquad, checkSquadPlayer, setSquadLock, getDiscipline } from '../controllers/squads.controller';
 import { setLots } from '../controllers/lots.controller';
 import { createDecider } from '../controllers/decider.controller';
@@ -67,6 +68,9 @@ router.post('/:id/entry-check', authenticateToken, entryCheck);
 router.get('/:id/my-teams', authenticateToken, myTeamsForEntry);
 router.get('/:id', authenticateToken, getTournament);
 router.get('/:id/bracket', authenticateToken, getBracket);
+// E64-023: follow a tournament (its results, champion and announcements).
+router.post('/:id/follow', authenticateToken, followTournament);
+router.delete('/:id/follow', authenticateToken, unfollowTournament);
 router.patch('/:id', authenticateToken, updateTournament);
 router.post('/:id/events', authenticateToken, addEvents); // badminton gap 1
 router.patch('/:id/fixtures', authenticateToken, updateFixtures);

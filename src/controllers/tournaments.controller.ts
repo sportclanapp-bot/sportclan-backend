@@ -83,6 +83,7 @@ import { escapeLike } from '../utils/likeSearch';
 import { isUuid } from '../utils/uuid';
 import { ENTRY_CAP_BODY, isEntryCapError } from '../utils/entryCap';
 import { notifyUnlessBlocked, notifyUsers, matchAudienceIds } from '../utils/notify';
+import { followFields } from '../utils/follows';
 import { possessive } from '../utils/possessive';
 import { TOURNAMENT_STATUSES, ALL_LIST_ORDER, bucketSlices, listStatusFilter, tournamentNameRefusal, tournamentDetailsRefusal } from '../utils/tournamentRules';
 import { settingsRefusal, storedSettings, settingsOf, tiebreakRefusal, storedTiebreaks, changedDrawKey, categoryProblem, swissCreateRefusal, ladderCreateRefusal, swissRoundsProblem, tableInputs, amateurDeclarationRefusal, waitlistOn } from '../utils/tournamentSettings';
@@ -829,7 +830,7 @@ export async function getTournament(req: Request, res: Response) {
         // Phase 3 B08-F5: team_id too — the fixture editor keys its team chips on it.
         .select(`${entryCols(organiser)}`)
         .eq('tournament_id', id)), undefined]);
-    const [{ organiser, entries, entry_summary }, { count: fixturesCount }, replaced, hasResult, can_open_chat, parentStatus, events, parentRow] = await Promise.all([
+    const [{ organiser, entries, entry_summary }, { count: fixturesCount }, replaced, hasResult, can_open_chat, parentStatus, events, parentRow, follow] = await Promise.all([
       // Cricket gap 10 (5 Oct 2026): who has paid the entry fee is the organisers'
       // record — read only for them; nobody else gets the columns.
       isTournamentOrganiser(id, userId).then(async (org) => {
@@ -852,6 +853,8 @@ export async function getTournament(req: Request, res: Response) {
       isParent ? refreshParentStatus(id) : null,
       isParent || parentId ? eventsOf(isParent ? id : parentId!) : null,
       parentId ? supabase.from('tournaments').select('id, name, status, entry_code, settings').eq('id', parentId).maybeSingle() : null,
+      // E64-023: whether the viewer follows it, and how many do (left out before migration 178).
+      followFields('tournament', String(id), userId),
     ]);
     // N-R7-S124: a replaced fixture isn't one of the bracket's (its corrected copy is).
     (tournament as { fixtures_count?: number }).fixtures_count = Math.max(0, (fixturesCount ?? 0) - (fixturesCount ? replaced.size : 0));
@@ -867,6 +870,7 @@ export async function getTournament(req: Request, res: Response) {
     }
     // Audit #37: whether the viewer organises it (the creator or a co-organiser)
     // comes with the tournament, so a co-organiser's controls show at once.
+    Object.assign(tournament as object, follow); // E64-023: is_following / follower_count
     return res.json({ tournament: { ...tournament, can_manage: organiser === true }, entries: entries || [], can_open_chat, ...family, ...(paged ? { entries_paged: true, entry_summary } : {}) });
   } catch (e) {
     return res.status(500).json({ error: 'Internal server error' });

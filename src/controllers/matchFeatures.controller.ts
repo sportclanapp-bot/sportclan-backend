@@ -470,6 +470,12 @@ export async function applyDLS(req: Request, res: Response) {
       allOut,
     );
 
+    // E64-019: a calculator previews. Pressing Calculate stored the target and set dls_applied, so a chase
+    // that simply reached its target was recorded 'won … (DLS)'. The app now sends preview: true and applies
+    // the target only after the umpire confirms (a second call without it). An older app sends no flag and
+    // keeps applying straight away, as it always did.
+    if (req.body?.preview === true) return res.json({ ...result, applied: false });
+
     // Store in match score_summary
     ss.dls_target = result.revisedTarget;
     ss.dls_applied = true;
@@ -483,7 +489,7 @@ export async function applyDLS(req: Request, res: Response) {
 
     await supabase.from('matches').update({ score_summary: ss }).eq('id', id);
 
-    return res.json(result);
+    return res.json({ ...result, applied: true });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }

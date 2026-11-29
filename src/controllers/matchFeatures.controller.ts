@@ -50,7 +50,7 @@ async function loadScorableMatch(
   }
   // Q32 (Dipak, 21 Nov 2026: A): while the tournament's venue hub runs on another phone, this one only views.
   {
-    const hub = await hubRefusal((match as { tournament_id?: string | null }).tournament_id, userId, deviceId);
+    const hub = await hubRefusal((match as { tournament_id?: string | null }).tournament_id, userId, deviceId, { id, ...(match as { status?: string | null; umpire_id?: string | null; scorer_id?: string | null }) }); // E64-020
     if (hub) return { error: { status: 409, msg: hub.error, code: hub.code } };
   }
   // Terminal-status matches stay FROZEN (SC-42/85) — an edit can never change a

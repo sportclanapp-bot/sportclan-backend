@@ -122,7 +122,7 @@ export async function authorizeScorer(matchId: string, userId: string, deviceId?
     return { ok: false as const, status: 403, error: match.tournament_id ? 'Only a tournament organiser, the umpire or a scorer can score' : 'Only the umpire, the scorer or the creator can score' };
   }
   // Q32 (Dipak, 21 Nov 2026: A): while the tournament's venue hub runs on another phone, this one only views.
-  const hub = await hubRefusal(match.tournament_id, userId, deviceId);
+  const hub = await hubRefusal(match.tournament_id, userId, deviceId, match); // E64-020: only a match the hub has taken
   if (hub) return { ok: false as const, status: 409, error: hub.error, code: hub.code, match };
   // SC-430: one scorer per match. Authorised is not the same as holding the pad —
   // two officiants scoring the same game do not corrupt anything, they simply BOTH

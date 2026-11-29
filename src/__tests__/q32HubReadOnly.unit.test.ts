@@ -36,16 +36,17 @@ test('another phone — another organiser, an umpire, or the hub holder on a sec
 test('every result path asks it', () => {
   const read = (f: string) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
   // live points, undo, typed score and QR hand-off (authorizeScorer)
-  expect(read('controllers/scoring.controller.ts')).toMatch(/const hub = await hubRefusal\(match\.tournament_id, userId, deviceId\);\s*if \(hub\) return \{ ok: false as const, status: 409, error: hub\.error, code: hub\.code, match \};/);
+  expect(read('controllers/scoring.controller.ts')).toMatch(/const hub = await hubRefusal\(match\.tournament_id, userId, deviceId, match\); \/\/ E64-020: only a match the hub has taken\s*if \(hub\) return \{ ok: false as const, status: 409, error: hub\.error, code: hub\.code, match \};/);
   // edit / delete an action
-  expect(read('controllers/matchFeatures.controller.ts')).toMatch(/const hub = await hubRefusal\(\(match as \{ tournament_id\?: string \| null \}\)\.tournament_id, userId, deviceId\);/);
+  expect(read('controllers/matchFeatures.controller.ts')).toMatch(/const hub = await hubRefusal\(\(match as \{ tournament_id\?: string \| null \}\)\.tournament_id, userId, deviceId, \{ id, /);
   // decide (stands / replay / awarded)
-  expect(read('controllers/matchDecision.controller.ts')).toMatch(/const hub = await hubRefusal\(m\.tournament_id, userId, deviceIdOf\(req\)\);\s*if \(hub\) return res\.status\(409\)\.json\(hub\);/);
+  expect(read('controllers/matchDecision.controller.ts')).toMatch(/const hub = await hubRefusal\(m\.tournament_id, userId, deviceIdOf\(req\), m as \{ id: string \}\); \/\/ E64-020\s*if \(hub\) return res\.status\(409\)\.json\(hub\);/);
   const mc = read('controllers/matches.controller.ts');
   // complete (result, walkover, retirement): F119 b — a second phone was told 'already completed'
-  expect(mc).toMatch(/if \(!system\) \{\s*const hub = await hubRefusal\(match\.tournament_id as string \| null, userId, deviceIdOf\(req\)\);\s*if \(hub\) return res\.status\(409\)\.json\(hub\);/);
+  expect(mc).toMatch(/if \(!system\) \{\s*const hub = await hubRefusal\(match\.tournament_id as string \| null, userId, deviceIdOf\(req\), match as \{ id: string \}\); \/\/ E64-020\s*if \(hub\) return res\.status\(409\)\.json\(hub\);/);
   // PATCH status / winner / score
   expect(mc).toMatch(/\['status', 'winner_team_id', 'score_summary'\]\.some\(\(k\) => k in update\)\) \{\s*const hub = await hubRefusal/);
+  // E64-020 (29 Nov 2026): each path names its match, so only a match the hub has taken is locked (e64020HubTakenMatches).
   // the match page tells the app
   expect(mc).toContain('matchWithRating.hub_elsewhere = holder ?');
 });

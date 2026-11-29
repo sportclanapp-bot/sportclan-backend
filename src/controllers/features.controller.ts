@@ -842,7 +842,9 @@ export async function getNearbyMatches(req: Request, res: Response) {
   const userId = req.userId;
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
   try {
-    const { city_id } = req.query as Record<string, string | undefined>;
+    const { city_id, sport_id } = req.query as Record<string, string | undefined>;
+    // E64-002: a bad id is a 400 (it reached the query), and the Sport Hub asks for its own sport.
+    if ((city_id && !isUuid(city_id)) || (sport_id && !isUuid(sport_id))) return res.status(400).json({ error: 'Invalid id', code: 'INVALID_ID' });
 
     // Resolve city: param or user's own city
     let cityId = city_id;
@@ -862,9 +864,10 @@ export async function getNearbyMatches(req: Request, res: Response) {
     // the rest out. Now every match of the next 30 days (past 1,000 rows), live ones whenever they began,
     // scheduled ones from the 6-hour grace on (as the other discovery lists, SC-441).
     const hideTest = await hideTestFor(userId);
-    const cols = 'id, sport_id, tournament_id, team_a_name, team_b_name, scheduled_at, venue, status, is_open, players_needed';
+    const cols = 'id, sport_id, tournament_id, team_a_name, team_b_name, scheduled_at, venue, ground_label, status, is_open, players_needed';
     const inCity = (status: string) => {
-      const q = supabase.from('matches').select(cols).eq('city_id', cityId).eq('status', status).lte('scheduled_at', endOfMonth.toISOString());
+      let q = supabase.from('matches').select(cols).eq('city_id', cityId).eq('status', status).is('voided_at', null).lte('scheduled_at', endOfMonth.toISOString());
+      if (sport_id) q = q.eq('sport_id', sport_id);
       return hideTest ? excludeTest(q) : q; // B03 (V245, D3)
     };
     const graceIso = new Date(now.getTime() - NEARBY_GRACE_HOURS * 3600_000).toISOString();

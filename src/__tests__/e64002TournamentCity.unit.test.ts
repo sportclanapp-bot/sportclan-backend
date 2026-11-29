@@ -159,3 +159,43 @@ describe('nearby matches find them', () => {
     expect(r.body.thisWeek.length + r.body.thisMonth.length + r.body.today.length).toBe(1500);
   });
 });
+
+describe('nearby for one sport (the Sport Hub\'s "Upcoming near you")', () => {
+  const now = Date.now();
+  const inH = (h: number) => new Date(now + h * 3600_000).toISOString();
+  const CRICKET = '66666666-6666-4666-8666-666666666666';
+  const FOOTBALL = '77777777-7777-4777-8777-777777777777';
+  const seed = () => {
+    db = fakeDb({
+      users: [{ id: 'me', city_id: PUNE }],
+      matches: [
+        { id: 'fixture', tournament_id: T, sport_id: CRICKET, city_id: PUNE, status: 'scheduled', scheduled_at: inH(30), ground_label: 'Baner 2', voided_at: null },
+        { id: 'casual', tournament_id: null, sport_id: CRICKET, city_id: PUNE, status: 'scheduled', scheduled_at: inH(50), ground_label: null, voided_at: null },
+        { id: 'football', tournament_id: null, sport_id: FOOTBALL, city_id: PUNE, status: 'scheduled', scheduled_at: inH(40), voided_at: null },
+        { id: 'voided', tournament_id: T, sport_id: CRICKET, city_id: PUNE, status: 'scheduled', scheduled_at: inH(35), voided_at: inH(-1) },
+      ],
+    });
+  };
+  const ask = async (query: object) => { const r = res(); await getNearbyMatches({ userId: 'me', query } as any, r); return r; };
+  const idsOf = (r: any) => [...r.body.today, ...r.body.thisWeek, ...r.body.thisMonth].map((m: any) => m.id);
+  test('sport_id: that sport\'s tournament fixtures and casual matches, with the ground; never a voided one', async () => {
+    seed();
+    const r = await ask({ sport_id: CRICKET });
+    expect(idsOf(r)).toEqual(['fixture', 'casual']);
+    expect(r.body.thisWeek[0].ground_label).toBe('Baner 2');
+  });
+  test('without sport_id (as before): every sport', async () => {
+    seed();
+    expect(idsOf(await ask({}))).toEqual(['fixture', 'football', 'casual']);
+  });
+  test('a bad id is a 400, not a 500', async () => {
+    seed();
+    expect((await ask({ sport_id: 'cricket' })).statusCode).toBe(400);
+    expect((await ask({ city_id: 'pune' })).statusCode).toBe(400);
+  });
+  test('no city (none asked, none on the profile): nothing, as before', async () => {
+    seed();
+    db.t('users')[0]!.city_id = null;
+    expect((await ask({ sport_id: CRICKET })).body).toEqual({ today: [], thisWeek: [], thisMonth: [] });
+  });
+});

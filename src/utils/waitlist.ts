@@ -11,6 +11,7 @@ import { notifyUsers } from './notify';
 import { settingsOf } from './tournamentSettings';
 import { isEntryCapError } from './entryCap';
 import { tellOrganisers, teamsWords } from './organiserNotices';
+import { selectAllIn } from './selectAll';
 
 const PAGE = 500;
 
@@ -54,7 +55,8 @@ export async function promoteWaitlist(tournamentId: string, actorId: string | nu
     if (rows.length < take) break;
   }
   if (moved.length) {
-    const { data: members } = await supabase.from('team_members').select('team_id, user_id').in('team_id', moved.map((m) => m.team_id));
+    // E64-009 (side fix): every member of every team that moved up, a chunk / page at a time (was one unpaged read).
+    const members = await selectAllIn(moved.map((m) => m.team_id), (c, f, to) => supabase.from('team_members').select('team_id, user_id').in('team_id', c).order('user_id').range(f, to));
     const people = [...new Set(((members ?? []) as Array<{ user_id: string | null }>).map((m) => m.user_id).filter((x): x is string => !!x))];
     const name = (t as { name?: string }).name ?? 'the tournament';
     void notifyUsers(people, {
@@ -64,7 +66,7 @@ export async function promoteWaitlist(tournamentId: string, actorId: string | nu
       data: { tournamentId },
     });
     // E64-009: the organisers hear it too — an entry waiting for approval needs one of them.
-    const { data: teams } = await supabase.from('teams').select('id, name').in('id', moved.map((m) => m.team_id));
+    const teams = await selectAllIn(moved.map((m) => m.team_id), (c, f, to) => supabase.from('teams').select('id, name').in('id', c).order('id').range(f, to));
     const nameOf = new Map(((teams ?? []) as Array<{ id: string; name?: string | null }>).map((x) => [x.id, x.name ?? null]));
     const who = teamsWords(moved.map((m) => nameOf.get(m.team_id)));
     const one = moved.length === 1;

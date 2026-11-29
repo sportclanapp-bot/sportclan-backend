@@ -31,9 +31,9 @@ describe('E64-006 the opener page', () => {
     expect(h).toContain('<meta name="robots" content="noindex">');
   });
   test('before any store link: the team-update words and the get-update page', () => {
-    const h = openTeamHtml(TEAM, null);
+    const h = openTeamHtml(TEAM, null, 'https://api.example');
     expect(h).toContain('Get the new version from the SportClan team, then come back to this link.');
-    expect(h).toContain(encodeURIComponent('/app/get-update'));
+    expect(h).toContain(`S.browser_fallback_url=${encodeURIComponent('https://api.example/app/get-update')};end`); // absolute (L3 review)
   });
   test('the route: a team id → the page (nothing about the team on it); junk → 404', async () => {
     const app = express();

@@ -106,9 +106,10 @@ router.get('/get-update', (_req: Request, res: Response) => {
  * opens the team in the app (Android's intent link falls back to the store or the get-update page), and
  * says how to get SportClan. It shows nothing about the team (no public page, Dipak 7 Oct 2026).
  */
-export function openTeamHtml(teamId: string, getAppUrl: string | null): string {
+export function openTeamHtml(teamId: string, getAppUrl: string | null, baseUrl = ''): string {
   const deep = `sportclan://team/${teamId}`;
-  const fallback = getAppUrl ?? GET_UPDATE_PATH;
+  // L3 review: Android needs an absolute fallback (a relative path did nothing) — this server's get-update page.
+  const fallback = getAppUrl ?? `${baseUrl}${GET_UPDATE_PATH}`;
   const intent = `intent://team/${teamId}#Intent;scheme=sportclan;package=com.sportclan.app;S.browser_fallback_url=${encodeURIComponent(fallback)};end`;
   return `<!DOCTYPE html>
 <html lang="en">
@@ -145,7 +146,7 @@ router.get('/open/team/:id', (req: Request, res: Response) => {
   if (!isUuid(id)) return res.status(404).type('text').send('Not found');
   const v = appVersionBody(process.env);
   res.set('Cache-Control', 'public, max-age=3600');
-  res.type('html').send(openTeamHtml(id, v.storeUrl));
+  res.type('html').send(openTeamHtml(id, v.storeUrl, `${req.protocol}://${req.get('host')}`));
 });
 
 export default router;

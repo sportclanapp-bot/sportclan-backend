@@ -85,7 +85,7 @@ import { escapeLike } from '../utils/likeSearch';
 import { isUuid } from '../utils/uuid';
 import { ENTRY_CAP_BODY, isEntryCapError } from '../utils/entryCap';
 import { notifyUnlessBlocked, notifyUsers, matchAudienceIds } from '../utils/notify';
-import { followFields, tournamentFollowerIds, notifyFollowers } from '../utils/follows';
+import { followFields, tournamentFollowerIds, notifyFollowers, teamFollowerIds } from '../utils/follows';
 import { possessive } from '../utils/possessive';
 import { TOURNAMENT_STATUSES, ALL_LIST_ORDER, bucketSlices, listStatusFilter, tournamentNameRefusal, tournamentDetailsRefusal } from '../utils/tournamentRules';
 import { settingsRefusal, storedSettings, settingsOf, tiebreakRefusal, storedTiebreaks, changedDrawKey, categoryProblem, swissCreateRefusal, ladderCreateRefusal, swissRoundsProblem, tableInputs, amateurDeclarationRefusal, waitlistOn } from '../utils/tournamentSettings';
@@ -4344,13 +4344,19 @@ async function tellThroughToNext(m: NextNoticeFrom, winnerId: string, winnerName
     return rows.map((r) => r.user_id).filter((x): x is string => !!x);
   };
   const data = { tournamentId: m.tournament_id, matchId: next.id as string };
+  // E64-023 + E64-025: the team's followers hear its next match too (once each; never a member twice).
+  const tellTeam = async (teamId: string, payload: { type: string; title: string; body: string; data: Record<string, string> }) => {
+    const members = await membersOf(teamId);
+    await notifyUsers(members, payload);
+    try { await notifyFollowers(await teamFollowerIds([teamId]), members, payload); } catch { /* best-effort */ }
+  };
   if (otherId) {
-    await notifyUsers(await membersOf(meId), {
+    await tellTeam(meId, {
       type: 'match_next_round', title: `Through to the ${stage} · ${tName}`,
       body: `${meName} v ${otherName ?? 'your opponent'}${where}.`, data,
     });
     // The team that was waiting now knows its opponent.
-    await notifyUsers(await membersOf(otherId), {
+    await tellTeam(otherId, {
       type: 'match_next_round', title: `Your ${stage} opponent · ${tName}`,
       body: `${otherName ?? 'Your team'} v ${meName}${where}.`, data,
     });
@@ -4363,7 +4369,7 @@ async function tellThroughToNext(m: NextNoticeFrom, winnerId: string, winnerName
   const fb = (feeder as { team_b_name?: string | null } | null)?.team_b_name;
   const known = (x: string | null | undefined) => !!x && x !== 'TBD' && x !== 'BYE';
   const opp = known(fa) && known(fb) ? `the winner of ${fa} v ${fb}` : 'an opponent still to be decided';
-  await notifyUsers(await membersOf(meId), {
+  await tellTeam(meId, {
     type: 'match_next_round', title: `Through to the ${stage} · ${tName}`,
     body: `${meName} v ${opp}${where}. We’ll tell you when your opponent is decided.`, data,
   });

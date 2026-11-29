@@ -77,6 +77,17 @@ describe('E64-025 · through to the next round', () => {
     });
   });
 
+  test('(E64-023) the team’s followers hear it too — a follower who is also a member only once', async () => {
+    const FAN = 'abababab-abab-4bab-8bab-000000000001';
+    db.t('users').push({ id: FAN, deleted_at: null });
+    db.t('team_followers').push({ team_id: team(0), user_id: FAN, unfollowed_at: null }, { team_id: team(0), user_id: ply(0), unfollowed_at: null });
+    await win('q0', 0);
+    const sends = next();
+    expect(sends).toHaveLength(2);
+    expect(sends[0]!.ids).toEqual([cap(0), ply(0)].sort());
+    expect(sends[1]).toMatchObject({ ids: [FAN], title: 'Through to the Semi-final · Pune Cup' });
+  });
+
   test('the second through: it hears its opponent, and the team waiting hears it too', async () => {
     await win('q0', 0);
     fanned.length = 0;

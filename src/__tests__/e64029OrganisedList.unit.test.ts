@@ -41,6 +41,7 @@ test('someone’s organised tournaments: made OR co-organised (and their events)
   mockOrgs = [{ tournament_id: T2 }];
   const r = await call({ organiser: ROHAN });
   expect(r.statusCode).toBe(200);
+  expect(r.body.organiser).toBe(ROHAN); // the app trusts the list only when its server says whose it is
   expect(tq().flatMap((q) => q.filter((c) => c.startsWith('or:')))).toContain(`or:["created_by.eq.${ROHAN},id.in.(${T2}),parent_id.in.(${T2})"]`);
   const orgQ = mockLog.find((q) => q[0] === 'from:tournament_organisers')!;
   expect(orgQ).toContain(`eq:["user_id","${ROHAN}"]`);

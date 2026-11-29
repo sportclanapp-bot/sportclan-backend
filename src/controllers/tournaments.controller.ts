@@ -624,7 +624,7 @@ export async function listTournaments(req: Request, res: Response) {
     // E64-029 (E2E cricket 64): `organiser=<user id>` lists the tournaments that person runs (made or co-organises),
     // for the "Organised" card on their profile — "Mine" for anyone. Hidden like their profile (blocked / deleted).
     if (organiser !== undefined && !isUuid(organiser)) return res.status(400).json({ error: 'organiser must be a valid user.' });
-    if (organiser && organiser !== userId && await targetUserHidden(organiser, userId)) return res.json({ tournaments: [], ...pageMeta(0, parsePagination(req.query as Record<string, unknown>)) });
+    if (organiser && organiser !== userId && await targetUserHidden(organiser, userId)) return res.json({ tournaments: [], ...pageMeta(0, parsePagination(req.query as Record<string, unknown>)), organiser });
     const orgId = mine === '1' ? userId : organiser ?? null;
     // Phase 3 B08-F6/F11: a bad city is a 400, not a 500; an unknown status is a
     // 400, and an older build's `registration` reads as `upcoming`.
@@ -692,7 +692,8 @@ export async function listTournaments(req: Request, res: Response) {
       count = c ?? null;
     }
     if (grouped) await attachEventSummaries(rows);
-    return res.json({ tournaments: rows, ...pageMeta(count, p) });
+    // E64-029: say whose list it is — an older server ignores `organiser` and answers every tournament.
+    return res.json({ tournaments: rows, ...pageMeta(count, p), ...(organiser ? { organiser } : {}) });
   } catch (e) {
     return res.status(500).json({ error: 'Internal server error' });
   }

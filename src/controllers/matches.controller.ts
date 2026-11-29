@@ -3330,7 +3330,9 @@ export async function abandonMatch(req: Request, res: Response) {
     // members — a bracket fixture has no participants until scoring, so
     // participants-only told nobody a pre-lineup abandonment happened.
     try {
-      const ids = (await matchAudienceIds(id, match.team_a_id, match.team_b_id)).filter((uid) => uid !== userId);
+      // P2-010: and its followers (W-5: they're told a completed result, so an abandoned one too).
+      const [players, followers] = await Promise.all([matchAudienceIds(id, match.team_a_id, match.team_b_id), matchFollowerIds(id)]);
+      const ids = Array.from(new Set([...players, ...followers])).filter((uid) => uid !== userId);
       const label = (match.team_a_name && match.team_b_name) ? `${match.team_a_name} vs ${match.team_b_name}` : 'Your match';
       if (ids.length > 0) {
         await notifyUsers(ids, {

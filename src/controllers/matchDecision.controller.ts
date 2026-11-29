@@ -28,7 +28,7 @@ import { awardForfeitSettings, withWalkoverScore, withoutWalkover } from '../uti
 import { sportName } from '../utils/displayNames';
 import { isKnockoutBracketMatch } from '../utils/knockout';
 import { advanceTournamentWinner, tournamentSettingsOf } from './tournaments.controller';
-import { notifyUsers, matchAudienceIds } from '../utils/notify';
+import { notifyUsers, matchAudienceIds, matchFollowerIds } from '../utils/notify';
 import { plural } from '../utils/plural';
 import { sportTerms } from '../utils/sportTerms';
 import { writeAbandonNotes } from '../utils/abandonNote';
@@ -176,7 +176,9 @@ export async function decideMatch(req: Request, res: Response) {
       try { await advanceTournamentWinner(id); } catch { /* the table still reads it */ }
     }
     try {
-      const audience = await matchAudienceIds(id, m.team_a_id, m.team_b_id);
+      // P2-010: its followers hear how it ended too (W-5: they're told a completed result).
+      const [players, followers] = await Promise.all([matchAudienceIds(id, m.team_a_id, m.team_b_id), matchFollowerIds(id)]);
+      const audience = Array.from(new Set([...players, ...followers]));
       // E64-016: a replay at a new time says when.
       const newAt = body.decision === 'replay' && typeof body.at === 'string' && body.at.trim() ? (updated as { scheduled_at?: string | null }).scheduled_at : null;
       const said = body.decision === 'replay' ? `will be replayed from where it stopped${newAt ? ` on ${formatSlotIst(newAt, null)}` : ''}` : body.decision === 'stands' ? 'result stands' : `was awarded to ${names[(body.winner_side as 'A' | 'B')]}`; // N-R7-S133 (SIDE-A4c-2): 'The match was awarded to …'

@@ -63,7 +63,7 @@ import { decideMatchJoinRequest } from '../controllers/matchJoinRequests.control
 // eslint-disable-next-line import/first
 import { canOfficiateMatch } from '../utils/tournamentAuth';
 // eslint-disable-next-line import/first
-import { notifyUsers, matchAudienceIds } from '../utils/notify';
+import { notifyUsers, matchAudienceIds, matchFollowerIds } from '../utils/notify';
 
 // A start a week ahead: a fixed date (it was 5 Oct 2026) turns into a refused
 // past start the day it passes, and every create test then fails with 400.
@@ -337,6 +337,14 @@ describe('K2-57b · cancel / abandon reach the entrant teams, not only the line-
     expect(matchAudienceIds).toHaveBeenCalledWith(MATCH, TA, TB);
     const c = (notifyUsers as jest.Mock).mock.calls.find((a) => a[1]?.type === 'match_abandoned')!;
     expect(c[0]).toEqual([TB, OTHER]);
+  });
+  it('P2-010: abandon → its followers are told too (once each, never me)', async () => {
+    (matchFollowerIds as jest.Mock).mockImplementationOnce(async () => ['follower-1', OTHER, ME]);
+    mockNext = (q) => (q[0] === 'from:matches' ? { data: matchRow({ status: 'live' }) } : { data: null });
+    await call(abandonMatch, { body: {} });
+    expect(matchFollowerIds).toHaveBeenCalledWith(MATCH);
+    const c = (notifyUsers as jest.Mock).mock.calls.find((a) => a[1]?.type === 'match_abandoned')!;
+    expect([...c[0]].sort()).toEqual([TB, OTHER, 'follower-1'].sort());
   });
   it('K2-57b (6c38300): cancel → the same audience is told', async () => {
     mockNext = (q) => (q[0] === 'from:matches' ? { data: matchRow({ status: 'scheduled' }) } : { data: null });

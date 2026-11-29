@@ -13,6 +13,7 @@ import { hideTestFor, excludeTest } from '../utils/testContent';
 import { syncTournamentChatMembers, syncAfterSuccess, canOpenTournamentChat } from '../utils/tournamentChat';
 import { isTeamManager } from '../utils/teamAuth';
 import { Request, Response } from 'express';
+import { targetUserHidden } from '../utils/blocks'; // E64-029
 import { supabase } from '../utils/supabase';
 import { replacedMatchIds } from './matchReplace.controller';
 import { statusAfterFixtures, shouldGoLive, ymd, ymdIn } from '../utils/tournamentStatus';
@@ -619,7 +620,12 @@ export async function listTournaments(req: Request, res: Response) {
   const userId = req.userId;
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
   try {
-    const { sport_id, city_id, mine } = req.query as Record<string, string | undefined>;
+    const { sport_id, city_id, mine, organiser } = req.query as Record<string, string | undefined>;
+    // E64-029 (E2E cricket 64): `organiser=<user id>` lists the tournaments that person runs (made or co-organises),
+    // for the "Organised" card on their profile — "Mine" for anyone. Hidden like their profile (blocked / deleted).
+    if (organiser !== undefined && !isUuid(organiser)) return res.status(400).json({ error: 'organiser must be a valid user.' });
+    if (organiser && organiser !== userId && await targetUserHidden(organiser, userId)) return res.json({ tournaments: [], ...pageMeta(0, parsePagination(req.query as Record<string, unknown>)) });
+    const orgId = mine === '1' ? userId : organiser ?? null;
     // Phase 3 B08-F6/F11: a bad city is a 400, not a 500; an unknown status is a
     // 400, and an older build's `registration` reads as `upcoming`.
     if (city_id !== undefined && !isUuid(city_id)) return res.status(400).json({ error: 'city_id must be a valid city.' });
@@ -636,18 +642,18 @@ export async function listTournaments(req: Request, res: Response) {
     // The same filters for every query below (the list, and the "All" buckets).
     // N-RWG4-10 (launch test plan): "Mine" is every tournament this person organises — the ones they
     // made AND the ones they co-organise (an event's organisers are its parent's). It was created_by only.
-    const coOrganised = mine === '1' && userId
-      ? ((await supabase.from('tournament_organisers').select('tournament_id').eq('user_id', userId)).data ?? []).map((r: { tournament_id: string }) => r.tournament_id).filter((x: string) => isUuid(x))
+    const coOrganised = orgId
+      ? ((await supabase.from('tournament_organisers').select('tournament_id').eq('user_id', orgId)).data ?? []).map((r: { tournament_id: string }) => r.tournament_id).filter((x: string) => isUuid(x))
       : [];
     const filtered = (q: any, st: string | null) => {
       if (resolvedSportId) q = q.eq('sport_id', resolvedSportId);
       if (city_id) q = q.eq('city_id', city_id);
       if (st) q = q.eq('status', st);
-      if (mine === '1') q = coOrganised.length
-        ? q.or(`created_by.eq.${userId},id.in.(${coOrganised.join(',')}),parent_id.in.(${coOrganised.join(',')})`)
-        : q.eq('created_by', userId);
-      // B03 (V245, D3): test tournaments are hidden from real viewers' lists.
-      else if (hide) q = excludeTest(q);
+      if (orgId) q = coOrganised.length
+        ? q.or(`created_by.eq.${orgId},id.in.(${coOrganised.join(',')}),parent_id.in.(${coOrganised.join(',')})`)
+        : q.eq('created_by', orgId);
+      // B03 (V245, D3): test tournaments are hidden from real viewers' lists (E64-029: someone else's organised list too).
+      if (mine !== '1' && hide) q = excludeTest(q);
       return grouped ? q.is('parent_id', null) : q.eq('is_parent', false);
     };
     // D2 (visual review): list cards show "🏆 <champion>" on a completed tournament.

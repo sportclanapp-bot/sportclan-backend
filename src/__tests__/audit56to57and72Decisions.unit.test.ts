@@ -48,12 +48,13 @@ describe('#57 / #72: replay and award', () => {
       { id: '22222222-2222-4222-8222-222222222222', status: 'scheduled', team_a_id: 'X', team_b_id: 'W', team_a_name: 'X', team_b_name: 'W' },
     ],
   });
-  it('#57 a replay is due now, and the winner comes back out of the next round', async () => {
+  // E64-016: a replay with no new time keeps its slot (it was set to now); the sweep waits from the decision.
+  it('#57 a replay keeps its slot, and the winner comes back out of the next round', async () => {
     db = ko();
     const r = await call({ decision: 'replay', reason: 'pitch flooded' });
     expect(r.statusCode).toBe(200);
     const m = db.t('matches').find((x) => x.id === '11111111-1111-4111-8111-111111111111')!;
-    expect(Date.parse(m.scheduled_at)).toBeGreaterThan(Date.now() - 60_000);
+    expect(m.scheduled_at).toBe('2026-09-01T10:00:00Z');
     const fin = db.t('matches').find((x) => x.id === '22222222-2222-4222-8222-222222222222')!;
     expect([fin.team_a_id, fin.team_b_id]).toEqual(['X', null]);
   });

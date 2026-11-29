@@ -1805,6 +1805,12 @@ export async function sweepStaleLiveMatches(deps: {
   return { abandoned: abandon.length ? await abandonInChunks(abandon, { note: true }) : 0, completed };
 }
 
+/** E64-016: a match sent to "Replay the rest" after `cutoffIso` (it waits for its replay, from the decision). */
+export function replayDecidedSince(ss: { decision?: { kind?: string; at?: string } } | null | undefined, cutoffIso: string): boolean {
+  const d = ss?.decision;
+  return d?.kind === 'replay' && typeof d.at === 'string' && Number.isFinite(Date.parse(d.at)) && Date.parse(d.at) >= Date.parse(cutoffIso);
+}
+
 /**
  * SC-441 (M3) · mark long-past matches that were NEVER started as abandoned.
  *
@@ -1824,14 +1830,19 @@ export async function sweepUnplayedScheduledMatches(): Promise<{ abandoned: numb
   const cutoff = new Date(Date.now() - UNPLAYED_ABANDON_HOURS * 3600_000).toISOString();
   const { data: stale, error } = await supabase
     .from('matches')
-    .select('id')
+    .select('id, score_summary')
     .eq('status', 'scheduled')
     .lt('scheduled_at', cutoff)
     // Audit #52: never a tournament fixture — a tournament running late still
     // plays it (it waits for its teams, or for the organiser to reschedule).
     .is('tournament_id', null);
   if (error || !stale || stale.length === 0) return { abandoned: 0 };
-  return { abandoned: await abandonInChunks(stale.map((m) => (m as { id: string }).id)) };
+  // E64-016: "Replay the rest" keeps the match's own (past) slot now, so a replay counts its 48 h
+  // from the decision (Audit #57: it was swept straight back to abandoned).
+  const ids = (stale as Array<{ id: string; score_summary?: { decision?: { kind?: string; at?: string } } | null }>)
+    .filter((m) => !replayDecidedSince(m.score_summary, cutoff)).map((m) => m.id);
+  if (ids.length === 0) return { abandoned: 0 };
+  return { abandoned: await abandonInChunks(ids) };
 }
 
 

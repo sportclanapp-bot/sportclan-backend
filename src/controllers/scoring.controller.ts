@@ -34,7 +34,7 @@ import { boardPointsFor, boardWhite, splitTie, tieNeed, unitsFor, unitsOf, type 
 import { trumpsFor } from '../utils/tieTrumps';
 import { sideOutReplay } from '../utils/pickleballCore';
 import { takesSideOutRally, tieHasTimedMatch } from '../utils/sideOutRally';
-import { CRICKET_EXTRA_TYPES, isKnownWicketType } from '../utils/cricketEventTypes';
+import { CRICKET_EXTRA_TYPES, isKnownWicketType, ruleOffWicketRefusal } from '../utils/cricketEventTypes';
 import { chessPenaltySeconds, isValidChessReason } from '../utils/chessRules';
 
 // Fire-and-forget: push the big moments of a live match (wickets, goals) to
@@ -864,6 +864,11 @@ export async function validateScoringEvent(
     if (event_type === 'wicket' && String(payload.wicket_type ?? payload.type ?? '').toLowerCase().replace(/[^a-z]/g, '') === 'lbw'
       && rulesOf('cricket', match).noLbw) {
       return refuse(400, { error: 'This match is played without LBW — it isn’t a way out here.', code: 'NO_LBW' });
+    }
+    // NEW-1 (E64): one tip, one hand and six and out are ways out only when the match plays them.
+    if (event_type === 'wicket') {
+      const off = ruleOffWicketRefusal(payload.wicket_type ?? payload.type, rulesOf('cricket', match));
+      if (off) return refuse(400, off);
     }
 
     // BUILD 3.5: a bowler who has bowled the match's max overs can't bowl

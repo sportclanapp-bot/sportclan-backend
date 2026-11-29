@@ -541,6 +541,7 @@ export function conductWords(sport: string | null | undefined): ConductWords {
   if (key === 'chess') return { title: 'misconduct', out: 'loss', outPast: 'lost', short: 'lost' }; // Stage 12 · CH8
   if (key === 'carrom') return { title: 'misconduct', out: 'loss', outPast: 'lost the match', short: 'match lost' }; // Stage 13 · CR7
   if (key === 'volleyball') return { title: 'misconduct', out: 'default', outPast: 'defaulted', short: 'def.' }; // Stage 14 · VB3: a disqualification is one player's; the team's is a default
+  if (key === 'cricket') return { title: 'misconduct', out: 'forfeit', outPast: 'forfeited', short: 'forfeit' }; // P2-011 (E64): a side that won't or can't go on forfeits (Law 16.3)
   return { title: 'misconduct', out: 'disqualification', outPast: 'disqualified', short: 'DQ' };
 }
 export function ladderProblem(key: string, ladder: unknown): string | null {

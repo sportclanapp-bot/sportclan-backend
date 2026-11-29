@@ -10,12 +10,24 @@ type Row = Record<string, any>;
 type Filter = (r: Row) => boolean;
 /** A column, or an embedded table's ("match.sport_id"), as PostgREST filters them. */
 const at = (r: Row, c: string): any => {
+  // E64-024: a json key as text ("data->>matchId"), as PostgREST filters it.
+  if (c.includes('->>')) { const [col, key] = c.split('->>'); const v = r[col!]?.[key!]; return v == null ? null : String(v); }
   if (!c.includes('.')) return r[c];
   // Through a list (an embedded one-to-many): every value along it.
   return c.split('.').reduce((o: any, k) => (Array.isArray(o) ? o.flatMap((x) => { const v = x?.[k]; return Array.isArray(v) ? v : [v]; }) : o?.[k]), r);
 };
 /** eq on a path through a list: any of its values. */
 const same = (v: any, want: unknown) => (Array.isArray(v) ? v.includes(want) : v === want);
+
+/** jsonb `@>`: objects by key, arrays by "every element of b is contained in some element of a". */
+function jsonContains(a: unknown, b: unknown): boolean {
+  if (Array.isArray(b)) return Array.isArray(a) && b.every((x) => a.some((y) => jsonContains(y, x)));
+  if (b && typeof b === 'object') {
+    if (!a || typeof a !== 'object' || Array.isArray(a)) return false;
+    return Object.entries(b as Record<string, unknown>).every(([k, v]) => jsonContains((a as Record<string, unknown>)[k], v));
+  }
+  return a === b;
+}
 
 let seq = 0;
 export const fakeId = () => `00000000-0000-4000-8000-${String(++seq).padStart(12, '0')}`;
@@ -62,6 +74,8 @@ export function fakeDb(seed: Record<string, Row[]> = {}, opts: { maxRows?: numbe
       lte(c: string, v: any) { filters.push((r) => at(r, c) <= v); return b; },
       // 25 Nov 2026: a LIKE pattern, with `\\_` / `\\%` as the literal characters.
       like(c: string, p: string) { const re = new RegExp(`^${p.replace(/\\([_%])/g, (_m, ch) => (ch === '_' ? '\u0001' : '\u0002')).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*').replace(/_/g, '.').replace(/\u0001/g, '_').replace(/\u0002/g, '%')}$`); filters.push((r) => re.test(String(at(r, c) ?? ''))); return b; },
+      // E64-028: jsonb containment (PostgREST `cs`), as `@>`: every key / array element of `v` is in the column.
+      contains(c: string, v: unknown) { filters.push((r) => jsonContains(at(r, c), v)); return b; },
       ilike(c: string, p: string) { const re = new RegExp(`^${p.replace(/%/g, '.*')}$`, 'i'); filters.push((r) => re.test(String(at(r, c) ?? ''))); return b; },
       // F117 (Round 3): a simple 'a.eq.x,b.eq.y' (any of them) is applied; anything fancier stays a no-op, as before.
       or(expr?: string) {

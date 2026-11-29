@@ -16,7 +16,7 @@ jest.mock('../utils/knockout', () => ({ isKnockoutBracketMatch: jest.fn(async ()
 const advanced: string[] = [];
 jest.mock('../controllers/tournaments.controller', () => ({ advanceTournamentWinner: jest.fn(async (mid: string) => { advanced.push(mid); }), tournamentSettingsOf: jest.fn(async () => ({})) }));
 const told: string[] = [];
-jest.mock('../utils/notify', () => ({ notifyUsers: jest.fn(async (_ids: string[], n: { body: string }) => { told.push(n.body); }), matchAudienceIds: jest.fn(async () => ['u']) }));
+jest.mock('../utils/notify', () => ({ notifyUsers: jest.fn(async (_ids: string[], n: { body: string }) => { told.push(n.body); }), matchAudienceIds: jest.fn(async () => ['u']), matchFollowerIds: jest.fn(async () => []) })); // P2-010: decide tells followers too
 
 // eslint-disable-next-line import/first
 import { decideMatch, scoreNow } from '../controllers/matchDecision.controller';

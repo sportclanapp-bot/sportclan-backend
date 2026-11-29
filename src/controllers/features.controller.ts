@@ -17,6 +17,10 @@ import { type BestPlacedWhy, rankTeams, rankTeamsDetailed, computeStats, pointsF
 import { settingsOf } from '../utils/tournamentSettings';
 import { istDay, istDayStartIso } from '../utils/appTime';
 import { formatTimeIst } from '../utils/scheduleFixtures';
+import { fixtureSlotWords } from '../utils/fixtureSlot';
+import { markNoticesNotCurrent, OFFICIAL_SEAT_NOTICES } from '../utils/staleNotices';
+import { tellOrganisers } from '../utils/organiserNotices';
+import { sportSlugOf } from '../utils/sportSlug';
 import { REMINDER_LEAD_MS, REMINDER_TICK_MS, REMINDER_CATCHUP_MS, matchReminderBody } from '../utils/matchReminder';
 import { isTournamentOrganiser } from '../utils/tournamentAuth';
 import { countsForUser, countParticipantsByMatch } from '../utils/matchCounts';
@@ -455,19 +459,43 @@ export async function addTournamentOfficial(req: Request, res: Response) {
  * no other official role of theirs in the tournament remains. Returns how many seats were cleared.
  */
 export async function clearRemovedOfficialSeats(rootId: string, officialUserId: string): Promise<number> {
+  return (await clearRemovedOfficialSeatList(rootId, officialUserId)).length;
+}
+
+/** E64-024: a fixture an official came off — which seat, its names, when and where. */
+export type ClearedSeat = { match_id: string; seat: 'umpire' | 'scorer'; label: string; when: string | null };
+
+/** Q40, as above — and (E64-024) the fixtures each seat came off, for the notices. */
+async function clearRemovedOfficialSeatList(rootId: string, officialUserId: string): Promise<ClearedSeat[]> {
   const { data: still } = await supabase.from('tournament_officials').select('id')
     .eq('tournament_id', rootId).eq('user_id', officialUserId).limit(1);
-  if ((still ?? []).length > 0) return 0;
+  if ((still ?? []).length > 0) return [];
   const { data: events } = await supabase.from('tournaments').select('id').eq('parent_id', rootId);
   const family = [rootId, ...((events ?? []) as Array<{ id: string }>).map((e) => e.id)];
-  let cleared = 0;
+  const cleared: ClearedSeat[] = [];
   for (const seat of ['umpire_id', 'scorer_id'] as const) {
     const { data } = await supabase.from('matches').update({ [seat]: null })
       .in('tournament_id', family).eq(seat, officialUserId).in('status', ['scheduled', 'live'])
-      .select('id');
-    cleared += (data ?? []).length;
+      .select('id, team_a_id, team_b_id, team_a_name, team_b_name, scheduled_at, ground_label');
+    for (const m of (data ?? []) as Array<{ id: string; team_a_id?: string | null; team_b_id?: string | null; team_a_name?: string | null; team_b_name?: string | null; scheduled_at?: string | null; ground_label?: string | null }>) {
+      cleared.push({
+        match_id: m.id,
+        seat: seat === 'umpire_id' ? 'umpire' : 'scorer',
+        label: (await matchNamesForNotice(m)) ?? `${m.team_a_name || 'TBD'} vs ${m.team_b_name || 'TBD'}`,
+        when: fixtureSlotWords(m.scheduled_at, m.ground_label),
+      });
+    }
   }
   return cleared;
+}
+
+/** E64-024: "the umpire for JM Road Jaguars vs TBD on Sun 6 Dec · 1:50 pm · Baner 1" (and "or 2 other matches"). */
+export function seatsWords(seats: ClearedSeat[], officialWord: string): string {
+  if (!seats.length) return '';
+  const first = seats[0]!;
+  const role = first.seat === 'umpire' ? officialWord.toLowerCase() : 'scorer';
+  const rest = seats.length - 1;
+  return `the ${role} for ${first.label}${first.when ? ` on ${first.when}` : ''}${rest > 0 ? ` or ${plural(rest, 'other match', 'other matches')}` : ''}`;
 }
 
 export async function removeTournamentOfficial(req: Request, res: Response) {
@@ -476,13 +504,13 @@ export async function removeTournamentOfficial(req: Request, res: Response) {
   try {
     const { officialId } = req.params;
     const id = await rootTournamentId(String(req.params.id)); // badminton gap 1
-    const { data: tournament } = await supabase.from('tournaments').select('created_by').eq('id', id).maybeSingle();
+    const { data: tournament } = await supabase.from('tournaments').select('created_by, name, sport_id').eq('id', id).maybeSingle();
     if (!tournament) return res.status(404).json({ error: 'Tournament not found' });
 
     // An official may STEP DOWN (self-remove), mirroring team self-leave; the
     // organiser may remove anyone.
     const { data: official } = await supabase
-      .from('tournament_officials').select('user_id').eq('id', officialId).eq('tournament_id', id).maybeSingle();
+      .from('tournament_officials').select('user_id, role').eq('id', officialId).eq('tournament_id', id).maybeSingle();
     if (!official) return res.status(404).json({ error: 'Official not found' });
     const isOrganiser = await isTournamentOrganiser(id, userId);
     const isSelf = official.user_id === userId;
@@ -491,8 +519,40 @@ export async function removeTournamentOfficial(req: Request, res: Response) {
     }
 
     await deleteMatching('tournament_officials', (q) => q.eq('id', officialId).eq('tournament_id', id), userId, 'removed by an organiser'); // audit #25
-    const fixturesCleared = await clearRemovedOfficialSeats(id, official.user_id as string);
-    return res.json({ success: true, fixtures_cleared: fixturesCleared });
+    const seats = await clearRemovedOfficialSeatList(id, official.user_id as string);
+    // E64-024: the person taken off is told (and which fixture they won't officiate), the
+    // notices that said they would are marked no longer current, and the organisers learn
+    // which fixtures now have nobody (in the reply; and by a notice when an official steps down).
+    const tName = (tournament as { name?: string | null }).name ?? 'the tournament';
+    const officialWord = sportTerms(await sportSlugOf((tournament as { sport_id?: string | null }).sport_id)).official;
+    const offId = official.user_id as string;
+    try {
+      await markNoticesNotCurrent(offId, ['assigned_as_official'], { tournamentId: id, role: String((official as { role?: string }).role ?? '') });
+      for (const s of seats) await markNoticesNotCurrent(offId, OFFICIAL_SEAT_NOTICES, { matchId: s.match_id });
+      if (!isSelf) {
+        // Someone who keeps another role here is told only of the one they lost.
+        const { data: kept } = await supabase.from('tournament_officials').select('id').eq('tournament_id', id).eq('user_id', offId).limit(1);
+        const roleWords = officialRoleLabel(await sportSlugOf((tournament as { sport_id?: string | null }).sport_id), String((official as { role?: string }).role ?? '')).toLowerCase();
+        await notifyUnlessBlocked(userId, {
+          userId: offId,
+          type: 'removed_as_official',
+          title: 'You’re no longer an official',
+          body: (kept ?? []).length
+            ? `You’re no longer ${/^[aeiou]/.test(roleWords) ? 'an' : 'a'} ${roleWords} for ${tName}.`
+            : `You’re no longer an official for ${tName}.${seats.length ? ` You won’t be ${seatsWords(seats, officialWord)}.` : ''}`,
+          data: { tournamentId: id, ...(seats[0] ? { matchId: seats[0].match_id } : {}) },
+        });
+      } else if (seats.length) {
+        const { data: me } = await supabase.from('users').select('name').eq('id', userId).maybeSingle();
+        await tellOrganisers(id, userId, {
+          type: 'removed_as_official',
+          title: `${seats.length === 1 ? 'A fixture has' : `${plural(seats.length, 'fixture', 'fixtures')} have`} no ${seats.some((x) => x.seat === 'umpire') ? officialWord.toLowerCase() : 'scorer'}`,
+          body: `${(me as { name?: string } | null)?.name ?? 'An official'} stepped down from ${tName}: ${seats.map((x) => x.label).join(', ')} ${seats.length === 1 ? 'has' : 'have'} nobody in that seat now. Name someone on the match: ${officialWord} & scorer.`,
+          data: { tournamentId: id, matchId: seats[0]!.match_id },
+        });
+      }
+    } catch { /* best-effort */ }
+    return res.json({ success: true, fixtures_cleared: seats.length, unofficiated: seats });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }
@@ -835,11 +895,16 @@ async function potwCandidates(hide: boolean): Promise<PotwCandidate[]> {
 // GET /matches/nearby?city_id=X
 // ────────────────────────────────────────────────────────────────────────────
 
+/** E64-002: a scheduled match stays "nearby" this long after its start (DISCOVERY_GRACE_HOURS, SC-441). */
+const NEARBY_GRACE_HOURS = 6;
+
 export async function getNearbyMatches(req: Request, res: Response) {
   const userId = req.userId;
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
   try {
-    const { city_id } = req.query as Record<string, string | undefined>;
+    const { city_id, sport_id } = req.query as Record<string, string | undefined>;
+    // E64-002: a bad id is a 400 (it reached the query), and the Sport Hub asks for its own sport.
+    if ((city_id && !isUuid(city_id)) || (sport_id && !isUuid(sport_id))) return res.status(400).json({ error: 'Invalid id', code: 'INVALID_ID' });
 
     // Resolve city: param or user's own city
     let cityId = city_id;
@@ -854,16 +919,28 @@ export async function getNearbyMatches(req: Request, res: Response) {
     const endOfWeek = new Date(now.getTime() + 7 * 86400000);
     const endOfMonth = new Date(now.getTime() + 30 * 86400000);
 
-    let nearbyQ = supabase
-      .from('matches')
-      .select('id, sport_id, team_a_name, team_b_name, scheduled_at, venue, status, is_open, players_needed')
-      .eq('city_id', cityId)
-      .in('status', ['scheduled', 'live'])
-      .order('scheduled_at', { ascending: true })
-      .limit(50);
-    if (await hideTestFor(userId)) nearbyQ = excludeTest(nearbyQ); // B03 (V245, D3)
-    const { data: matches, error } = await nearbyQ;
-    if (error) return res.status(500).json({ error: sanitizeError(error) });
+    // E64-002: a tournament's fixtures carry its city now (63 for a 64-team draw). This read stopped at
+    // 50, oldest first — a fixture left unplayed weeks ago took a place, and a day of 32 fixtures pushed
+    // the rest out. Now every match of the next 30 days (past 1,000 rows), live ones whenever they began,
+    // scheduled ones from the 6-hour grace on (as the other discovery lists, SC-441).
+    const hideTest = await hideTestFor(userId);
+    const cols = 'id, sport_id, tournament_id, team_a_name, team_b_name, scheduled_at, venue, ground_label, status, is_open, players_needed';
+    const inCity = (status: string) => {
+      let q = supabase.from('matches').select(cols).eq('city_id', cityId).eq('status', status).is('voided_at', null).lte('scheduled_at', endOfMonth.toISOString());
+      if (sport_id) q = q.eq('sport_id', sport_id);
+      return hideTest ? excludeTest(q) : q; // B03 (V245, D3)
+    };
+    const graceIso = new Date(now.getTime() - NEARBY_GRACE_HOURS * 3600_000).toISOString();
+    let matches: Array<{ sport_id: string; scheduled_at: string | null }>;
+    try {
+      const [live, scheduled] = await Promise.all([
+        allRows<{ sport_id: string; scheduled_at: string | null }>(() => inCity('live')),
+        allRows<{ sport_id: string; scheduled_at: string | null }>(() => inCity('scheduled').gte('scheduled_at', graceIso)),
+      ]);
+      matches = [...live, ...scheduled].sort((a, b) => String(a.scheduled_at ?? '').localeCompare(String(b.scheduled_at ?? '')));
+    } catch (error) {
+      return res.status(500).json({ error: sanitizeError(error as never) });
+    }
 
     // SC-335: drop matches in out-of-scope sports (kabaddi/athletics).
     const activeIds = await activeSportIds();

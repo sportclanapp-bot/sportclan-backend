@@ -244,15 +244,30 @@ async function searchByAccountType(res: Response, q: string, accountType: string
  * user by name and filter the page in JS — so page 1 of Clubs for "an" was
  * empty and the first club sat on page 29, while the app said "No matches".
  */
+/**
+ * E64-026: the cities whose name is exactly this search (any case, spaces trimmed) — "Pune", "pune ".
+ * Exact, not "contains": typing "an" must not pull in every Bangalore and Ahmednagar umpire.
+ */
+export async function cityIdsNamed(q: string): Promise<string[]> {
+  const name = q.trim();
+  if (name.length < 2) return [];
+  const { data, error } = await supabase.from('cities').select('id').ilike('name', escapeLike(name));
+  if (error) return [];
+  return ((data ?? []) as Array<{ id: string }>).map((c) => c.id).filter((id) => /^[0-9a-f-]{36}$/i.test(id));
+}
+
 async function searchByAccountTypes(
   res: Response, q: string, types: string[], p: Pagination, callerId: string | undefined, hide: boolean,
   opts: { orderByName: boolean },
 ) {
-  const blocked = await blockedUserIds(callerId); // SC-82
+  const [blocked, cityIds] = await Promise.all([blockedUserIds(callerId), cityIdsNamed(q)]); // SC-82
+  // E64-026 (E2E cricket 64): "Pune" on the Umpires tab found nobody though all 7 umpires live in Pune —
+  // these tabs matched name and username only. A search that IS a city's name also finds that city's people.
+  const nameOrCity = orIlikeContains(['username', 'name'], q) + (cityIds.length ? `,city_id.in.(${cityIds.join(',')})` : '');
   let query = supabase
     .from('users')
     .select('id, name, username, profile_picture_url, bio, discoverability, city:cities!city_id(id, name), acct:user_account_types!inner(account_type)')
-    .or(orIlikeContains(['username', 'name'], q));
+    .or(nameOrCity);
   query = types.length === 1 ? query.eq('acct.account_type', types[0]) : query.in('acct.account_type', types);
   if (opts.orderByName) query = query.order('name', { ascending: true });
   const { data: users, error } = await excludeIds(noTest(excludeDeleted(query // SC-77 deleted + SC-82 blocked + B03 test

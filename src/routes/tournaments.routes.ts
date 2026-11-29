@@ -1,5 +1,6 @@
 import { redraw } from '../controllers/redraw.controller';
 import { listAnnouncements, postAnnouncement, deleteAnnouncement } from '../controllers/announcements.controller';
+import { followTournament, unfollowTournament } from '../controllers/follows.controller';
 import { getSquad, setSquad, checkSquadPlayer, setSquadLock, getDiscipline } from '../controllers/squads.controller';
 import { setLots } from '../controllers/lots.controller';
 import { createDecider } from '../controllers/decider.controller';
@@ -16,6 +17,7 @@ import {
   createEntry,
   directAddTeam,
   updateEntry,
+  approveEntries,
   getLuckyLosers,
   getLadder,
   createLadderChallenge,
@@ -49,7 +51,7 @@ import { getPlacings, getAwards, setAwards } from '../controllers/awards.control
 import { getCourtBoard, nextToCourt, runningLate } from '../controllers/courtBoard.controller';
 import { enterSelf, addPlayersEntry, createPairInvite, answerPairInvite, getPairs, relatedEntries } from '../controllers/pairEntries.controller';
 import {
-  getOfflinePack, claimHub, heartbeatHub, releaseHub, takeOverHub,
+  getOfflinePack, claimHub, heartbeatHub, releaseHub, takeOverHub, setHubMatches,
   listDiscrepancies, resolveDiscrepancy,
 } from '../controllers/tournamentHub.controller';
 
@@ -67,6 +69,9 @@ router.post('/:id/entry-check', authenticateToken, entryCheck);
 router.get('/:id/my-teams', authenticateToken, myTeamsForEntry);
 router.get('/:id', authenticateToken, getTournament);
 router.get('/:id/bracket', authenticateToken, getBracket);
+// E64-023: follow a tournament (its results, champion and announcements).
+router.post('/:id/follow', authenticateToken, followTournament);
+router.delete('/:id/follow', authenticateToken, unfollowTournament);
 router.patch('/:id', authenticateToken, updateTournament);
 router.post('/:id/events', authenticateToken, addEvents); // badminton gap 1
 router.patch('/:id/fixtures', authenticateToken, updateFixtures);
@@ -85,6 +90,7 @@ router.post('/:id/organisers', authenticateToken, addTournamentOrganiser);
 router.delete('/:id/organisers/:userId', authenticateToken, removeTournamentOrganiser);
 router.post('/:id/reassign-organiser', authenticateToken, reassignTournamentOrganiser);
 router.post('/:id/entries/direct', authenticateToken, directAddTeam);
+router.post('/:id/entries/approve', authenticateToken, approveEntries); // E64-007: approve many at once
 router.post('/:id/entries', authenticateToken, createEntry);
 router.patch('/:id/entries/:entryId', authenticateToken, updateEntry);
 // Stage 9 · T7: lucky losers from the qualifying draws.
@@ -146,6 +152,7 @@ router.post('/:id/hub-lease', authenticateToken, claimHub);
 router.post('/:id/hub-lease/heartbeat', authenticateToken, heartbeatHub);
 router.post('/:id/hub-lease/release', authenticateToken, releaseHub);
 router.post('/:id/hub-lease/takeover', authenticateToken, takeOverHub);
+router.post('/:id/hub-lease/matches', authenticateToken, setHubMatches); // E64-020: the matches the hub records
 router.get('/:id/discrepancies', authenticateToken, listDiscrepancies);
 router.post('/:id/discrepancies/:discrepancyId/resolve', authenticateToken, resolveDiscrepancy);
 

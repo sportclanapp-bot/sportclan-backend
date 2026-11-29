@@ -61,7 +61,8 @@ describe('every public discovery read applies it', () => {
     ['controllers/search.controller.ts', /async function searchTournaments[\s\S]*?await noTest\(query, hide\)/],
     ['controllers/search.controller.ts', /if \(hide\) query = excludeTestEmbed\(excludeTest\(query\), 'author'\);/], // posts
     ['controllers/users.controller.ts', /if \(await hideTestFor\(userId\)\) usersQ = excludeTest\(usersQ\);/], // discover
-    ['controllers/features.controller.ts', /if \(await hideTestFor\(userId\)\) nearbyQ = excludeTest\(nearbyQ\);/],
+    // E64-002: nearby reads its live and scheduled matches through one filtered query (inCity).
+    ['controllers/features.controller.ts', /const hideTest = await hideTestFor\(userId\);[\s\S]*?const inCity = [\s\S]*?return hideTest \? excludeTest\(q\) : q;/],
     ['controllers/features.controller.ts', /profiles\.filter\(\(p\) => !testIds\.has\(p\.user_id as string\)/], // player of week
     ['controllers/community.controller.ts', /if \(!viewingOwn && \(await hideTestFor\(req\.userId\)\)\) q = excludeTestEmbed\(excludeTest\(q\), 'author'\);/],
     ['controllers/community.controller.ts', /const hide = await hideTestFor\(req\.userId\);[\s\S]*if \(hide\) query = excludeTestEmbed\(excludeTest\(query\), 'author'\);/], // story counts (every page, Oct 2026)
@@ -73,7 +74,7 @@ describe('every public discovery read applies it', () => {
     // N-RWG1-14: the browse branch also keeps to public teams.
     ['controllers/teams.controller.ts', /else \{[\s\S]*?if \(await hideTestFor\(userId\)\) query = excludeTest\(query\);/],
     // Profile & Settings tidy-up: one filter scope for the list and the "All" buckets.
-    ['controllers/tournaments.controller.ts', /const hide = mine === '1' \? false : await hideTestFor\(userId\);[\s\S]*else if \(hide\) q = excludeTest\(q\);/],
+    ['controllers/tournaments.controller.ts', /const hide = mine === '1' \? false : await hideTestFor\(userId\);[\s\S]*if \(mine !== '1' && hide\) q = excludeTest\(q\);/ /* E64-029: also on someone's organised list */],
     ['controllers/leaderboard.controller.ts', /if \(hideTest\) qb = qb\.eq\('tu\.is_test_seed', false\);/],
     ['controllers/leaderboard.controller.ts', /const testMonthly = await testUserIdSet/],
     ['controllers/insights.controller.ts', /testScorers\.has\(m\.created_by as string\)/],

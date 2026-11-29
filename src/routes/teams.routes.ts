@@ -2,6 +2,7 @@ import { refuseDisbandedTeam, refuseEntryTeam, refuseClosedTeam } from '../utils
 import { Router } from 'express';
 import { guardIdParams } from '../middleware/uuidParams.middleware';
 import { getTeamHonours } from '../controllers/honours.controller';
+import { followTeam, unfollowTeam } from '../controllers/follows.controller';
 import {
   createTeam,
   listTeams,
@@ -32,6 +33,10 @@ router.post('/join', authenticateToken, joinTeamByCode);
 router.get('/', authenticateToken, listTeams);
 router.get('/:id', authenticateToken, getTeam);
 router.get('/:id/honours', authenticateToken, getTeamHonours); // Q51: a closed or disbanded team keeps its honours
+// E64-023: follow a team (its match results). The handler refuses a disbanded or someone else's private team;
+// unfollowing is always allowed.
+router.post('/:id/follow', authenticateToken, followTeam);
+router.delete('/:id/follow', authenticateToken, unfollowTeam);
 // Hard-delete list #6: a disbanded team answers 410 on every route below that
 // carries refuseDisbandedTeam. Left open: the team page (it says whether you
 // were a member), the three expense READS (former members keep the history),

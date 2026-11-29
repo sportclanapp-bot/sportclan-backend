@@ -3,7 +3,8 @@
  * sport. POST /matches/:id/decide
  *   { decision: 'stands', reason }            — the score when it stopped is the result
  *   { decision: 'replay', reason, at? }       — play the rest later: back to scheduled,
- *                                               the score and events kept (the pad resumes)
+ *                                               the score and events kept (the pad resumes);
+ *                                               E64-016: at its new time, else its own slot
  *   { decision: 'awarded', reason, winner_side, score? } — the match goes to one
  *       side (a no-show, an ineligible player, the committee's call): the winner,
  *       an optional score ({A,B}; football's default is its walkover score, e.g.
@@ -27,14 +28,15 @@ import { awardForfeitSettings, withWalkoverScore, withoutWalkover } from '../uti
 import { sportName } from '../utils/displayNames';
 import { isKnockoutBracketMatch } from '../utils/knockout';
 import { advanceTournamentWinner, tournamentSettingsOf } from './tournaments.controller';
-import { notifyUsers, matchAudienceIds } from '../utils/notify';
+import { notifyUsers, matchAudienceIds, matchFollowerIds } from '../utils/notify';
 import { plural } from '../utils/plural';
 import { sportTerms } from '../utils/sportTerms';
 import { writeAbandonNotes } from '../utils/abandonNote';
 import { isSportInactive } from '../utils/sports';
+import { formatSlotIst } from '../utils/scheduleFixtures';
 
 export const REASON_MAX = 200;
-const COLS = 'id, sport_id, tournament_id, created_by, status, round, group_label, next_match_id, next_slot, winner_team_id, bracket, team_a_id, team_b_id, team_a_name, team_b_name, format, overs, rules, score_summary, voided_at';
+const COLS = 'id, sport_id, tournament_id, created_by, umpire_id, scorer_id, status, round, group_label, next_match_id, next_slot, winner_team_id, bracket, team_a_id, team_b_id, team_a_name, team_b_name, format, overs, rules, score_summary, voided_at, scheduled_at';
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
 
@@ -72,7 +74,7 @@ export async function decideMatch(req: Request, res: Response) {
     const allowed = m.tournament_id ? await isTournamentOrganiser(m.tournament_id, userId) : m.created_by === userId;
     if (!allowed) return res.status(403).json({ error: m.tournament_id ? 'Only the tournament organiser can decide a match.' : 'Only the match’s creator can decide it.' });
     // Q32 (Dipak, 21 Nov 2026: A): while the tournament's venue hub runs on another phone, this one only views.
-    const hub = await hubRefusal(m.tournament_id, userId, deviceIdOf(req));
+    const hub = await hubRefusal(m.tournament_id, userId, deviceIdOf(req), m as { id: string }); // E64-020
     if (hub) return res.status(409).json(hub);
     // N-R7-S176 (REG-014): a deactivated sport's match is not decided (stands / replay / awarded) either.
     if (await isSportInactive(m.sport_id)) return res.status(400).json({ error: 'This sport is not available', code: 'SPORT_INACTIVE' });
@@ -95,11 +97,18 @@ export async function decideMatch(req: Request, res: Response) {
 
     if (body.decision === 'replay') {
       if (m.status === 'scheduled') return res.status(409).json({ error: 'This match hasn’t been played yet.', code: 'NOT_STARTED' });
-      const at = typeof body.at === 'string' && Number.isFinite(Date.parse(body.at)) ? new Date(body.at).toISOString() : null;
+      // E64-016: a time that isn't one is said (it used to fall back to now without a word).
+      const typed = typeof body.at === 'string' && body.at.trim() !== '';
+      if ((typed && !Number.isFinite(Date.parse(body.at as string))) || (body.at != null && typeof body.at !== 'string')) {
+        return res.status(400).json({ error: 'Pick a date and time for the replay, or leave it empty to keep the match’s slot.', code: 'BAD_TIME' });
+      }
+      const at = typed ? new Date(body.at as string).toISOString() : null;
       ss.decision = { kind: 'replay', reason, by: userId, at: now };
-      // Audit #57: with no new time it is due now — the old (past) time sent it
-      // straight back to abandoned by the hourly sweep.
-      update = { status: 'scheduled', winner_team_id: null, result_type: null, score_summary: ss, scheduled_at: at ?? now, called_at: null };
+      // E64-016: with no new time the match keeps its slot — it was set to the moment of the decision
+      // (a 5 Dec fixture decided on 28 Nov read 'Sat, 28 Nov · 11:03 pm'). Audit #57's worry (the old,
+      // past time sent a casual match straight back to abandoned) is the sweep's now: it counts a
+      // replay from the decision (sweepUnplayedScheduledMatches); a tournament fixture is never swept.
+      update = { status: 'scheduled', winner_team_id: null, result_type: null, score_summary: ss, scheduled_at: at ?? m.scheduled_at ?? null, called_at: null };
       // Audit #57: a knockout winner already moved on comes back out of the next
       // round (which mustn't have started) — the match is being played again.
       if (bracket && m.next_match_id && m.winner_team_id) {
@@ -167,8 +176,12 @@ export async function decideMatch(req: Request, res: Response) {
       try { await advanceTournamentWinner(id); } catch { /* the table still reads it */ }
     }
     try {
-      const audience = await matchAudienceIds(id, m.team_a_id, m.team_b_id);
-      const said = body.decision === 'replay' ? 'will be replayed from where it stopped' : body.decision === 'stands' ? 'result stands' : `was awarded to ${names[(body.winner_side as 'A' | 'B')]}`; // N-R7-S133 (SIDE-A4c-2): 'The match was awarded to …'
+      // P2-010: its followers hear how it ended too (W-5: they're told a completed result).
+      const [players, followers] = await Promise.all([matchAudienceIds(id, m.team_a_id, m.team_b_id), matchFollowerIds(id)]);
+      const audience = Array.from(new Set([...players, ...followers]));
+      // E64-016: a replay at a new time says when.
+      const newAt = body.decision === 'replay' && typeof body.at === 'string' && body.at.trim() ? (updated as { scheduled_at?: string | null }).scheduled_at : null;
+      const said = body.decision === 'replay' ? `will be replayed from where it stopped${newAt ? ` on ${formatSlotIst(newAt, null)}` : ''}` : body.decision === 'stands' ? 'result stands' : `was awarded to ${names[(body.winner_side as 'A' | 'B')]}`; // N-R7-S133 (SIDE-A4c-2): 'The match was awarded to …'
       await notifyUsers(audience, { type: 'match_decided', title: `${names.A} vs ${names.B}`, body: `The match ${said} — ${reason}`, data: { matchId: id, screen: 'MatchDetail' } }, { actorId: userId });
     } catch { /* best-effort */ }
     return res.json({ match: updated });

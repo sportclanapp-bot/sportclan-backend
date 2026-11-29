@@ -72,7 +72,7 @@ import {
   runWeeklyDigest,
 } from './controllers/features.controller';
 import { dbTimingMiddleware } from './utils/dbTiming';
-import { makeBudgetLimiters, makeIpCeilingLimiter } from './utils/budgetLimiters';
+import { AUTH_PER_IP_15MIN, makeBudgetLimiters, makeIpCeilingLimiter } from './utils/budgetLimiters';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -158,7 +158,7 @@ app.use(ipCeilingLimiter);
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 20,
+  max: AUTH_PER_IP_15MIN, // E64-003: 300 (was 20); the per-account password lock stays (auth.controller)
   // Stays per-IP on purpose: there is no verified identity on a login attempt,
   // and this is the limiter that actually stops credential stuffing.
   // Audit #9: a refresh or sign-out with a VALID refresh token isn't a login
@@ -176,7 +176,7 @@ const authLimiter = rateLimit({
 /**
  * 28 Sep: the endpoints that CHECK a reset code get their own limits, per IP
  * and per number, on top of the 5-wrong-codes rule (utils/otpCheck). authLimiter
- * alone (20 / 15 min per IP, shared by every /auth route) let a number's code
+ * alone (20 / 15 min per IP then, 300 since E64-003; shared by every /auth route) let a number's code
  * be guessed from many IPs with nothing counting per number.
  */
 const resetCheckIpLimiter = rateLimit({

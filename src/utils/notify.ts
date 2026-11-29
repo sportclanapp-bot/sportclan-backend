@@ -51,6 +51,7 @@ const PREF_CATEGORY: Record<string, string> = {
   // challenge is a direct, actionable request to one person — the sibling of a
   // team join request — and must always arrive.)
   match_scheduled: 'matches',
+  match_next_round: 'matches', // E64-025: through to the next round — match news
   tournament_updated: 'matches',
   score_update: 'matches',
   smart_match: 'matches',
@@ -118,6 +119,9 @@ const PREF_CATEGORY: Record<string, string> = {
   // decisions (entry_approved/rejected), which are ungated for the same reason.
 };
 
+/** E64-023: ids per preferences read (a short URL; well under PostgREST's 1000 rows). */
+const PREFS_CHUNK = 150;
+
 // Opt-out model: a category is allowed unless the user has explicitly set it
 // to `false`. Unmapped types (account-critical) are always allowed. Returns the
 // subset of userIds who should receive a notification of this type.
@@ -132,11 +136,18 @@ export async function allowedRecipients(
   // 'matches' category — a cancellation or an abandon (ungated) still arrives.
   const teamIds = category === 'matches' ? await teamsOfNotification(ctx) : [];
   try {
-    const { data } = await supabase
-      .from('users')
-      .select('id, notification_preferences')
-      .in('id', userIds);
-    if (!data) return userIds;
+    // E64-023: a chunk of ids at a time. One `.in()` of a whole fan-out (a big
+    // tournament's followers) made a URL too long and answered at most 1000 rows,
+    // so everyone past the 1000th was sent to whatever their switches said.
+    const data: any[] = [];
+    for (let i = 0; i < userIds.length; i += PREFS_CHUNK) {
+      const { data: part } = await supabase
+        .from('users')
+        .select('id, notification_preferences')
+        .in('id', userIds.slice(i, i + PREFS_CHUNK));
+      if (!part) return userIds;
+      data.push(...part);
+    }
     const prefById = new Map(data.map((u: any) => [u.id, u.notification_preferences ?? {}]));
     return userIds.filter((id) => {
       const prefs = prefById.get(id);

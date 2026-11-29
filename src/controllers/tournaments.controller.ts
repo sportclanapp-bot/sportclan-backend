@@ -13,6 +13,7 @@ import { hideTestFor, excludeTest } from '../utils/testContent';
 import { syncTournamentChatMembers, syncAfterSuccess, canOpenTournamentChat } from '../utils/tournamentChat';
 import { isTeamManager } from '../utils/teamAuth';
 import { Request, Response } from 'express';
+import { targetUserHidden } from '../utils/blocks'; // E64-029
 import { supabase } from '../utils/supabase';
 import { replacedMatchIds } from './matchReplace.controller';
 import { statusAfterFixtures, shouldGoLive, ymd, ymdIn } from '../utils/tournamentStatus';
@@ -73,6 +74,7 @@ import { withWalkoverScore, walkoverScoreless } from '../utils/walkoverScore';
 import { DEFAULT_OVERS } from '../utils/cricketRules';
 import { legacyFromRules, rulesOf, stageRules, tournamentRulesRefusal, normalizeRules, STAGE_KEYS, SPORT_SLOT_MINUTES, slotMinutes, type MatchRules, type Stage } from '../utils/matchRules';
 import { lengthKey } from '../utils/matchLength';
+import { groundClashes, type GroundClash } from '../utils/groundClash';
 import { groupsDrawRefusal, planGroups } from '../utils/groupsPlan';
 import {
   buildSchedule, timeToMinutes, keyOf, formatSlotIst,
@@ -83,11 +85,14 @@ import { escapeLike } from '../utils/likeSearch';
 import { isUuid } from '../utils/uuid';
 import { ENTRY_CAP_BODY, isEntryCapError } from '../utils/entryCap';
 import { notifyUnlessBlocked, notifyUsers, matchAudienceIds } from '../utils/notify';
+import { followFields, tournamentFollowerIds, notifyFollowers, teamFollowerIds } from '../utils/follows';
 import { possessive } from '../utils/possessive';
 import { TOURNAMENT_STATUSES, ALL_LIST_ORDER, bucketSlices, listStatusFilter, tournamentNameRefusal, tournamentDetailsRefusal } from '../utils/tournamentRules';
 import { settingsRefusal, storedSettings, settingsOf, tiebreakRefusal, storedTiebreaks, changedDrawKey, categoryProblem, swissCreateRefusal, ladderCreateRefusal, swissRoundsProblem, tableInputs, amateurDeclarationRefusal, waitlistOn } from '../utils/tournamentSettings';
 import { CONSOLATION_ONLY, consolationWaiting, drawLinkProblem, enterInto, luckyLosers, onKnockoutDecided, qualifyingPending } from '../utils/drawLinks';
 import { promoteWaitlist } from '../utils/waitlist';
+import { tellOrganisers } from '../utils/organiserNotices';
+import { fixtureSlotWords } from '../utils/fixtureSlot';
 import { drawOrder } from '../utils/drawOrder';
 import { sharedScheduleFor } from '../utils/sharedCourts';
 import { fillEntryLineups, doublesRulesSport } from '../utils/entryLineups';
@@ -186,6 +191,26 @@ function groupsEditRefusal(
 
 type RowBuild = { refusal: Record<string, unknown> } | { row: Record<string, unknown> };
 
+/** E64-002: a tournament's (and its events') unplayed matches take its city. */
+export async function moveUnplayedMatchesToCity(tournamentId: string, isParent: boolean, cityId: string | null): Promise<void> {
+  const ids = [tournamentId];
+  if (isParent) {
+    const evs = await allRows<{ id: string }>(() => supabase.from('tournaments').select('id').eq('parent_id', tournamentId));
+    ids.push(...evs.map((e) => e.id));
+  }
+  for (let i = 0; i < ids.length; i += IN_CHUNK) {
+    await supabase.from('matches').update({ city_id: cityId }).in('tournament_id', ids.slice(i, i + IN_CHUNK))
+      .in('status', ['scheduled', 'live']).is('voided_at', null);
+  }
+}
+
+/** E64-002: a city of the list by its id (null for one that isn't there). */
+async function cityById(cityId: unknown): Promise<{ id: string; name: string } | null> {
+  if (typeof cityId !== 'string' || !isUuid(cityId)) return null;
+  const { data } = await supabase.from('cities').select('id, name').eq('id', cityId).maybeSingle();
+  return (data as { id: string; name: string } | null) ?? null;
+}
+
 /**
  * A create body's checks and the row it inserts (everything but the entry code
  * and the creator). Badminton gap 1: the same checks make a tournament, the
@@ -245,6 +270,14 @@ async function tournamentRowFrom(body: Record<string, any>, kind: 'single' | 'pa
   // Validate format (SC-37) — unknown enum previously 500'd on insert.
   if (!isValidTournamentFormat(format)) {
     return bad({ error: `Invalid format. Must be one of: ${TOURNAMENT_FORMATS.join(', ')}` });
+  }
+  // E64-002: the city is one from the list, stored with its name (a bad id failed the insert: a 500).
+  // An event takes its tournament's, already checked.
+  let cityName: string | null = city || null;
+  if (kind !== 'event' && city_id != null && city_id !== '') {
+    const found = await cityById(city_id);
+    if (!found) return bad({ error: 'That city isn’t on the list. Pick it from the list.', code: 'INVALID_CITY' });
+    cityName = found.name;
   }
   const parent = kind === 'parent';
   const haBad = parent ? null : homeAwayRefusal(format, home_away);
@@ -359,7 +392,7 @@ async function tournamentRowFrom(body: Record<string, any>, kind: 'single' | 'pa
       description: description || null,
       format,
       city_id: city_id || null,
-      city: city || null,
+      city: cityName,
       venue: venue || null,
       start_date: start_date || null,
       end_date: end_date || null,
@@ -619,7 +652,12 @@ export async function listTournaments(req: Request, res: Response) {
   const userId = req.userId;
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
   try {
-    const { sport_id, city_id, mine } = req.query as Record<string, string | undefined>;
+    const { sport_id, city_id, mine, organiser } = req.query as Record<string, string | undefined>;
+    // E64-029 (E2E cricket 64): `organiser=<user id>` lists the tournaments that person runs (made or co-organises),
+    // for the "Organised" card on their profile — "Mine" for anyone. Hidden like their profile (blocked / deleted).
+    if (organiser !== undefined && !isUuid(organiser)) return res.status(400).json({ error: 'organiser must be a valid user.' });
+    if (organiser && organiser !== userId && await targetUserHidden(organiser, userId)) return res.json({ tournaments: [], ...pageMeta(0, parsePagination(req.query as Record<string, unknown>)), organiser });
+    const orgId = mine === '1' ? userId : organiser ?? null;
     // Phase 3 B08-F6/F11: a bad city is a 400, not a 500; an unknown status is a
     // 400, and an older build's `registration` reads as `upcoming`.
     if (city_id !== undefined && !isUuid(city_id)) return res.status(400).json({ error: 'city_id must be a valid city.' });
@@ -636,18 +674,18 @@ export async function listTournaments(req: Request, res: Response) {
     // The same filters for every query below (the list, and the "All" buckets).
     // N-RWG4-10 (launch test plan): "Mine" is every tournament this person organises — the ones they
     // made AND the ones they co-organise (an event's organisers are its parent's). It was created_by only.
-    const coOrganised = mine === '1' && userId
-      ? ((await supabase.from('tournament_organisers').select('tournament_id').eq('user_id', userId)).data ?? []).map((r: { tournament_id: string }) => r.tournament_id).filter((x: string) => isUuid(x))
+    const coOrganised = orgId
+      ? ((await supabase.from('tournament_organisers').select('tournament_id').eq('user_id', orgId)).data ?? []).map((r: { tournament_id: string }) => r.tournament_id).filter((x: string) => isUuid(x))
       : [];
     const filtered = (q: any, st: string | null) => {
       if (resolvedSportId) q = q.eq('sport_id', resolvedSportId);
       if (city_id) q = q.eq('city_id', city_id);
       if (st) q = q.eq('status', st);
-      if (mine === '1') q = coOrganised.length
-        ? q.or(`created_by.eq.${userId},id.in.(${coOrganised.join(',')}),parent_id.in.(${coOrganised.join(',')})`)
-        : q.eq('created_by', userId);
-      // B03 (V245, D3): test tournaments are hidden from real viewers' lists.
-      else if (hide) q = excludeTest(q);
+      if (orgId) q = coOrganised.length
+        ? q.or(`created_by.eq.${orgId},id.in.(${coOrganised.join(',')}),parent_id.in.(${coOrganised.join(',')})`)
+        : q.eq('created_by', orgId);
+      // B03 (V245, D3): test tournaments are hidden from real viewers' lists (E64-029: someone else's organised list too).
+      if (mine !== '1' && hide) q = excludeTest(q);
       return grouped ? q.is('parent_id', null) : q.eq('is_parent', false);
     };
     // D2 (visual review): list cards show "🏆 <champion>" on a completed tournament.
@@ -686,7 +724,8 @@ export async function listTournaments(req: Request, res: Response) {
       count = c ?? null;
     }
     if (grouped) await attachEventSummaries(rows);
-    return res.json({ tournaments: rows, ...pageMeta(count, p) });
+    // E64-029: say whose list it is — an older server ignores `organiser` and answers every tournament.
+    return res.json({ tournaments: rows, ...pageMeta(count, p), ...(organiser ? { organiser } : {}) });
   } catch (e) {
     return res.status(500).json({ error: 'Internal server error' });
   }
@@ -829,7 +868,7 @@ export async function getTournament(req: Request, res: Response) {
         // Phase 3 B08-F5: team_id too — the fixture editor keys its team chips on it.
         .select(`${entryCols(organiser)}`)
         .eq('tournament_id', id)), undefined]);
-    const [{ organiser, entries, entry_summary }, { count: fixturesCount }, replaced, hasResult, can_open_chat, parentStatus, events, parentRow] = await Promise.all([
+    const [{ organiser, entries, entry_summary }, { count: fixturesCount }, replaced, hasResult, can_open_chat, parentStatus, events, parentRow, follow] = await Promise.all([
       // Cricket gap 10 (5 Oct 2026): who has paid the entry fee is the organisers'
       // record — read only for them; nobody else gets the columns.
       isTournamentOrganiser(id, userId).then(async (org) => {
@@ -852,6 +891,8 @@ export async function getTournament(req: Request, res: Response) {
       isParent ? refreshParentStatus(id) : null,
       isParent || parentId ? eventsOf(isParent ? id : parentId!) : null,
       parentId ? supabase.from('tournaments').select('id, name, status, entry_code, settings').eq('id', parentId).maybeSingle() : null,
+      // E64-023: whether the viewer follows it, and how many do (left out before migration 178).
+      followFields('tournament', String(id), userId),
     ]);
     // N-R7-S124: a replaced fixture isn't one of the bracket's (its corrected copy is).
     (tournament as { fixtures_count?: number }).fixtures_count = Math.max(0, (fixturesCount ?? 0) - (fixturesCount ? replaced.size : 0));
@@ -867,6 +908,7 @@ export async function getTournament(req: Request, res: Response) {
     }
     // Audit #37: whether the viewer organises it (the creator or a co-organiser)
     // comes with the tournament, so a co-organiser's controls show at once.
+    Object.assign(tournament as object, follow); // E64-023: is_following / follower_count
     return res.json({ tournament: { ...tournament, can_manage: organiser === true }, entries: entries || [], can_open_chat, ...family, ...(paged ? { entries_paged: true, entry_summary } : {}) });
   } catch (e) {
     return res.status(500).json({ error: 'Internal server error' });
@@ -881,10 +923,21 @@ export async function getTournament(req: Request, res: Response) {
 // Bounded to 3 queries regardless of pool size (no N² roster cross-product):
 // entering roster → other entered team ids → one overlap probe. Distinct teams
 // that share NO players are allowed.
+/**
+ * E64-010 (E2E cricket 64): the refusal names the player, so the captain knows whom to ask about
+ * ("Reyansh Shaikh is already registered with Aundh Avengers…"); it said "A player on this team…".
+ */
+export function rosterOverlapWords(playerName: string | null | undefined, teamName: string | null | undefined): string {
+  const team = teamName || 'another team';
+  return playerName
+    ? `${playerName} is already registered with ${team} in this tournament — a player can play for one team only. Ask ${possessive(team)} captain, or take them off this team.`
+    : `A player on this team is already registered with ${team} in this tournament.`;
+}
+
 async function rosterOverlapConflict(
   tournamentId: string,
   teamId: string,
-): Promise<{ teamName: string } | null> {
+): Promise<{ teamName: string; playerName: string | null; playerId: string | null } | null> {
   const { data: roster } = await supabase
     .from('team_members')
     .select('user_id')
@@ -902,24 +955,24 @@ async function rosterOverlapConflict(
   if (otherTeamIds.length === 0) return null;
 
   // Oct 2026: any number of entered teams — checked a chunk at a time.
-  let clash: { team_id: string } | null = null;
+  let clash: { team_id: string; user_id?: string } | null = null;
   for (let i = 0; i < otherTeamIds.length && !clash; i += IN_CHUNK) {
     const { data } = await supabase
       .from('team_members')
-      .select('team_id')
+      .select('team_id, user_id') // E64-010: who
       .in('team_id', otherTeamIds.slice(i, i + IN_CHUNK))
       .in('user_id', userIds)
       .limit(1)
       .maybeSingle();
-    clash = (data as { team_id: string } | null) ?? null;
+    clash = (data as { team_id: string; user_id?: string } | null) ?? null;
   }
   if (!clash) return null;
-  const { data: clashTeam } = await supabase
-    .from('teams')
-    .select('name')
-    .eq('id', clash.team_id)
-    .maybeSingle();
-  return { teamName: clashTeam?.name ?? 'another team' };
+  const [{ data: clashTeam }, { data: player }] = await Promise.all([
+    supabase.from('teams').select('name').eq('id', clash.team_id).maybeSingle(),
+    clash.user_id ? supabase.from('users').select('name, username').eq('id', clash.user_id).maybeSingle() : Promise.resolve({ data: null }),
+  ]);
+  const p = player as { name?: string | null; username?: string | null } | null;
+  return { teamName: clashTeam?.name ?? 'another team', playerName: p?.name || p?.username || null, playerId: clash.user_id ?? null };
 }
 
 // SC-316: when a team is approved into a tournament, re-evaluate the Tournament
@@ -1067,8 +1120,9 @@ async function entryRefusal(
       return {
         status: 409,
         body: {
-          error: `A player on this team is already registered with ${overlap.teamName} in this tournament.`,
+          error: rosterOverlapWords(overlap.playerName, overlap.teamName), // E64-010
           code: 'ROSTER_OVERLAP',
+          ...(overlap.playerId ? { user_id: overlap.playerId } : {}),
         },
       };
     }
@@ -1259,6 +1313,7 @@ async function entryVerdicts(tournament: EntryTournament, ids: string[], asOrgan
   const sportName = typeof (sport as { name?: unknown } | null)?.name === 'string' ? (sport as { name: string }).name.toLowerCase() : null;
   const on = t.start_date && Number.isFinite(Date.parse(t.start_date)) ? new Date(t.start_date) : new Date();
   const clashIdOf = new Map<string, string>();
+  const clashUserOf = new Map<string, string>(); // E64-010: the player on two teams
   const no = (teamId: string, code: string, reason: string) => ({ team_id: teamId, ok: false, code, reason });
   const verdicts = ids.map((teamId) => {
     if (t.is_parent) return no(teamId, ENTER_AN_EVENT.code, ENTER_AN_EVENT.error);
@@ -1294,17 +1349,25 @@ async function entryVerdicts(tournament: EntryTournament, ids: string[], asOrgan
       const why = categoryProblem(category, players, on);
       if (why) return no(teamId, 'CATEGORY', why);
     }
-    const clash = roster.flatMap((u) => teamsOfPlayer.get(u) ?? []).find((other) => other !== teamId);
-    if (clash) { clashIdOf.set(teamId, clash); return no(teamId, 'ROSTER_OVERLAP', '…'); }
+    // E64-010: the player too, so the reason can name them.
+    const clashU = roster.find((u) => (teamsOfPlayer.get(u) ?? []).some((other) => other !== teamId));
+    const clash = clashU ? (teamsOfPlayer.get(clashU) ?? []).find((other) => other !== teamId) : undefined;
+    if (clash) { clashIdOf.set(teamId, clash); if (clashU) clashUserOf.set(teamId, clashU); return no(teamId, 'ROSTER_OVERLAP', '…'); }
     return { team_id: teamId, ok: true, code: null, reason: null };
   });
   const clashIds = [...new Set(clashIdOf.values())];
   if (clashIds.length) {
-    const { data: names } = await supabase.from('teams').select('id, name').in('id', clashIds);
+    const clashUsers = [...new Set(clashUserOf.values())];
+    const [{ data: names }, { data: people }] = await Promise.all([
+      supabase.from('teams').select('id, name').in('id', clashIds),
+      clashUsers.length ? supabase.from('users').select('id, name, username').in('id', clashUsers) : Promise.resolve({ data: [] }),
+    ]);
     const nameOf = new Map(((names ?? []) as Array<{ id: string; name: string | null }>).map((r) => [r.id, r.name]));
+    const personOf = new Map(((people ?? []) as Array<{ id: string; name?: string | null; username?: string | null }>).map((u) => [u.id, u.name || u.username || null]));
     for (const v of verdicts) {
       const c = clashIdOf.get(v.team_id);
-      if (c) v.reason = `A player on this team is already registered with ${nameOf.get(c) ?? 'another team'} in this tournament.`;
+      const u = clashUserOf.get(v.team_id);
+      if (c) v.reason = rosterOverlapWords(u ? personOf.get(u) : null, nameOf.get(c)); // E64-010
     }
   }
   return verdicts;
@@ -1378,8 +1441,9 @@ export async function directAddTeam(req: Request, res: Response) {
     const overlap = await rosterOverlapConflict(id, team_id);
     if (overlap) {
       return res.status(409).json({
-        error: `A player on this team is already registered with ${overlap.teamName} in this tournament.`,
+        error: rosterOverlapWords(overlap.playerName, overlap.teamName), // E64-010
         code: 'ROSTER_OVERLAP',
+        ...(overlap.playerId ? { user_id: overlap.playerId } : {}),
       });
     }
 
@@ -1461,13 +1525,11 @@ async function enterTeam(tournamentId: string, teamId: unknown, userId: string, 
   // never a duplicate row and never a raw 500 from the unique constraint.
   // Notify the ORGANISER that a team requested entry (block-respecting,
   // best-effort). Fired for a fresh request AND a re-request (reopen).
+  // E64-009: every organiser — the co-organisers share the work (they heard nothing).
   const notifyEntryRequested = async (entryRowId: string) => {
     try {
-      const organiserId = tournament.created_by;
-      if (!organiserId || organiserId === userId) return;
       const { data: team } = await supabase.from('teams').select('name').eq('id', teamId).maybeSingle();
-      await notifyUnlessBlocked(userId, {
-        userId: organiserId,
+      await tellOrganisers(tournamentId, userId, {
         type: 'entry_requested',
         title: 'New tournament entry',
         body: full
@@ -1549,170 +1611,297 @@ export async function updateEntry(req: Request, res: Response) {
   try {
     // B02 (V022, D7): the chat follows the entries and organisers.
     syncAfterSuccess(res, () => syncTournamentChatMembers(String(req.params.id)));
-    const { id, entryId } = req.params;
-    const { status, seed, group_label, club, fee_paid, fee_note, wild_card } = req.body || {};
-    // Stage 9 · T7: a wild card is the organiser's (yes / no).
-    if (wild_card !== undefined && typeof wild_card !== 'boolean') return res.status(400).json({ error: 'A wild card is yes or no.', code: 'BAD_WILD_CARD' });
-    // Cricket gap 10 (5 Oct 2026): the organiser keeps track of who has paid the
-    // entry fee (cash / UPI, outside the app) — a yes/no and a short note.
-    if (fee_paid !== undefined && typeof fee_paid !== 'boolean') {
-      return res.status(400).json({ error: 'Paid is yes or no.', code: 'BAD_FEE_PAID' });
-    }
-    if (fee_note !== undefined && fee_note !== null && !(typeof fee_note === 'string' && fee_note.trim().length <= 120)) {
-      return res.status(400).json({ error: 'A payment note is up to 120 characters.', code: 'BAD_FEE_NOTE' });
-    }
-    // BUILD 4.13: the entry's club / state (for keeping clubs apart in the draw).
-    if (club !== undefined && club !== null && !(typeof club === 'string' && club.trim().length <= 60)) {
-      return res.status(400).json({ error: 'A club is up to 60 characters.' });
-    }
-    if (status && !['pending', 'approved', 'rejected', 'withdrawn'].includes(status)) {
-      return res.status(400).json({ error: 'Invalid status' });
-    }
-    // B08-F11: a seed is a whole number and a group a short label (text in the
-    // integer column 500'd).
-    if (seed !== undefined && seed !== null && !isCount(seed, 1)) {
-      return res.status(400).json({ error: 'seed must be a whole number, 1 or more.' });
-    }
-    if (group_label !== undefined && group_label !== null && !(typeof group_label === 'string' && group_label.trim().length >= 1 && group_label.trim().length <= 8)) {
-      return res.status(400).json({ error: 'group_label must be a short label, like A.' });
-    }
-    const { data: entry } = await supabase
-      .from('tournament_entries')
-      .select('id, tournament_id, team_id, status, entry_tag')
-      .eq('id', entryId)
-      .eq('tournament_id', id)
-      .maybeSingle();
-    if (!entry) return res.status(404).json({ error: 'Entry not found' });
-
-    const { data: tournament } = await supabase
-      .from('tournaments')
-      .select(ENTRY_TOURNAMENT_COLS)
-      .eq('id', id)
-      .maybeSingle();
-    if (!tournament) return res.status(404).json({ error: 'Tournament not found' });
-
-    // Operational: any organiser (creator or co-organiser) may approve/reject/manage entries.
-    const isCreator = await isTournamentOrganiser(id, userId);
-    // SC-396: reimplemented utils/teamAuth.isTeamManager inline — and named the
-    // result `isTeamCaptain` while actually computing MANAGER (captain OR
-    // vice-captain), which is a misreading waiting to happen at the call site.
-    // SC-267: a co-captain may also withdraw the team (operational).
-    const isTeamManagerOfEntry = await isTeamManager(entry.team_id, userId);
-
-    if (status === 'approved' || status === 'rejected') {
-      if (!isCreator) return res.status(403).json({ error: 'Only the tournament organiser can approve/reject' });
-      // SC-99: can't approve a NEW team into the bracket after it's generated.
-      // (reject stays allowed for pending cleanup; withdrawn → SC-88 walkover.)
-      // B08-F4/F8/F9: nor into a finished tournament, past max_teams, or from
-      // another sport — the same rules as every other way in.
-      if (status === 'approved' && entry.status !== 'approved') {
-        const refusal = await entryRefusal(tournament as EntryTournament, entry.team_id, { capCounts: ['approved'], deadline: false, overlap: false });
-        if (refusal) return res.status(refusal.status).json(refusal.body);
-      }
-    } else if (status === 'withdrawn') {
-      // SC-88: the team captain (self-withdraw) or the organiser may withdraw.
-      if (!isTeamManagerOfEntry && !isCreator) {
-        return res.status(403).json({ error: 'Only the team captain or organiser can withdraw' });
-      }
-    } else {
-      if (!isCreator) return res.status(403).json({ error: 'Forbidden' });
-    }
-    // Audit #13: a captain withdrawing their team got past the check above and
-    // could then also set the organiser-only fields (fee paid, seed, group,
-    // club, fee note). Those stay the organiser's whatever else is sent.
-    if (!isCreator && [seed, club, group_label, fee_paid, fee_note, wild_card].some((v) => v !== undefined)) {
-      return res.status(403).json({ error: 'Only the organiser can change seeds, groups, clubs and fees.', code: 'ORGANISER_ONLY_FIELDS' });
-    }
-
-    // BUILD 1.13: once the groups are drawn, a team's group is its fixtures'
-    // group — moving it would split the table from the matches it played.
-    if (group_label !== undefined && (tournament as { fixtures_generated?: boolean }).fixtures_generated) {
-      return res.status(409).json({ error: 'The groups are already drawn, so a team can’t change group.', code: 'GROUPS_LOCKED' });
-    }
-    // BUILD 4.6: the draw is made from the seeds, so they're fixed after it.
-    if (seed !== undefined && (tournament as { fixtures_generated?: boolean }).fixtures_generated) {
-      return res.status(409).json({ error: 'The draw is made, so seeds can’t change.', code: 'SEEDS_LOCKED' });
-    }
-    const update: Record<string, any> = {};
-    if (wild_card !== undefined) {
-      if (!isCreator) return res.status(403).json({ error: 'Only the organiser gives wild cards.' });
-      if ((tournament as { fixtures_generated?: boolean }).fixtures_generated) return res.status(409).json({ error: 'The draw is made, so wild cards can’t change.', code: 'DRAW_MADE' });
-      const tag = (entry as { entry_tag?: string | null }).entry_tag ?? null;
-      if (tag === 'Q' || tag === 'LL') return res.status(409).json({ error: tag === 'Q' ? 'This entry qualified.' : 'This entry is a lucky loser.', code: 'ENTRY_TAGGED' });
-      update.entry_tag = wild_card ? 'WC' : null;
-    }
-    if (status !== undefined) update.status = status;
-    if (seed !== undefined) update.seed = seed;
-    if (club !== undefined) update.club = typeof club === 'string' && club.trim() ? club.trim() : null;
-    // Stored in capitals, as the draw reads it ("a" is group A).
-    if (group_label !== undefined) update.group_label = typeof group_label === 'string' ? group_label.trim().toUpperCase() : group_label;
-    // Gap 10 (organisers only: a request without a status needs an organiser, above).
-    if (fee_paid !== undefined) {
-      update.fee_paid_at = fee_paid ? new Date().toISOString() : null;
-      update.fee_marked_by = fee_paid ? userId : null;
-    }
-    if (fee_note !== undefined) update.fee_note = typeof fee_note === 'string' && fee_note.trim() ? fee_note.trim() : null;
-
-    const { data, error } = await supabase
-      .from('tournament_entries')
-      .update(update)
-      .eq('id', entryId)
-      .select('*')
-      .single();
-    if (isEntryCapError(error)) return res.status(400).json(ENTRY_CAP_BODY); // F120: filled meanwhile
-    if (error) return res.status(500).json({ error: sanitizeError(error) });
-
-    // SC-316: an approval moves the team's roster into a new tournament → re-check
-    // the Tournament Veteran badge for each member. Best-effort.
-    if (status === 'approved') void awardTournamentBadges(entry.team_id);
-
-    // SC-88: a mid-bracket withdrawal must not orphan the opponent. Award any
-    // unplayed match of the withdrawing team to its opponent by walkover and
-    // advance them into the next slot. Best-effort — the entry is already
-    // withdrawn; a walkover hiccup must not fail the request.
-    if (status === 'withdrawn') {
-      try { await walkoverOnWithdraw(id, entry.team_id); } catch { /* best-effort */ }
-    }
-    // N-R7-S106: a Swiss round waiting for the arbiter drops a player who left (best-effort; Publish checks again).
-    if ((status === 'withdrawn' || status === 'rejected') && entry.status === 'approved') {
-      try { const c = await swissContext(id); if (c) await swissRepairDraft(c, id); } catch { /* best-effort */ }
-    }
-    // Stage 9 · T13: a place freed — the waitlist moves up (best-effort).
-    if ((status === 'withdrawn' || status === 'rejected') && (entry.status === 'pending' || entry.status === 'approved')) {
-      try { await promoteWaitlist(id); } catch { /* best-effort */ }
-    }
-
-    // Notify the team's managers when the organiser approves/rejects the entry
-    // (block-respecting, best-effort). Withdrawals are self-initiated → no notify.
-    // E-080 (Round 6): the captain only, so a co-captain who entered the team (SC-267)
-    // was never told; a pair's partner neither. Now the captain and every co-captain.
-    if (status === 'approved' || status === 'rejected') {
-      try {
-        const { data: managers } = await supabase
-          .from('team_members').select('user_id')
-          .eq('team_id', entry.team_id).in('role', ['captain', 'vice_captain']);
-        const to = [...new Set(((managers ?? []) as Array<{ user_id: string | null }>).map((m) => m.user_id).filter((u): u is string => !!u && u !== userId))];
-        if (to.length > 0) {
-          const { data: team } = await supabase.from('teams').select('name').eq('id', entry.team_id).maybeSingle();
-          const approved = status === 'approved';
-          for (const managerId of to) {
-            await notifyUnlessBlocked(userId, {
-              userId: managerId,
-              type: approved ? 'entry_approved' : 'entry_rejected',
-              title: approved ? 'Tournament entry approved' : 'Tournament entry rejected',
-              body: `${team?.name ?? 'Your team'} was ${approved ? 'approved for' : 'rejected from'} ${tournament?.name ?? 'the tournament'}.`,
-              data: { tournamentId: id, teamId: entry.team_id, entryId },
-            });
-          }
-        }
-      } catch { /* best-effort */ }
-    }
-    // Gap 10: the payment record stays with the organisers (a captain withdrawing gets the rest).
-    if (!isCreator && data) { delete (data as Record<string, unknown>).fee_paid_at; delete (data as Record<string, unknown>).fee_marked_by; delete (data as Record<string, unknown>).fee_note; }
-    return res.json({ entry: data });
+    const out = await changeEntry(String(req.params.id), String(req.params.entryId), userId, req.body || {});
+    return res.status(out.status).json(out.body);
   } catch (e) {
     return res.status(500).json({ error: 'Internal server error' });
   }
+}
+
+type EntryChange = { status: number; body: Record<string, unknown> };
+
+/**
+ * One entry's change (approve / reject / withdraw / seed / group / club / fee / wild card).
+ * E64-007: the PATCH above and each entry of a bulk approval run this same routine, so
+ * fees, the waitlist, max teams, notifications and badges behave exactly as one by one.
+ */
+async function changeEntry(id: string, entryId: string, userId: string, body: Record<string, any>): Promise<EntryChange> {
+  const { status, seed, group_label, club, fee_paid, fee_note, wild_card } = body;
+  // Stage 9 · T7: a wild card is the organiser's (yes / no).
+  if (wild_card !== undefined && typeof wild_card !== 'boolean') return { status: 400, body: { error: 'A wild card is yes or no.', code: 'BAD_WILD_CARD' } };
+  // Cricket gap 10 (5 Oct 2026): the organiser keeps track of who has paid the
+  // entry fee (cash / UPI, outside the app) — a yes/no and a short note.
+  if (fee_paid !== undefined && typeof fee_paid !== 'boolean') {
+    return { status: 400, body: { error: 'Paid is yes or no.', code: 'BAD_FEE_PAID' } };
+  }
+  if (fee_note !== undefined && fee_note !== null && !(typeof fee_note === 'string' && fee_note.trim().length <= 120)) {
+    return { status: 400, body: { error: 'A payment note is up to 120 characters.', code: 'BAD_FEE_NOTE' } };
+  }
+  // BUILD 4.13: the entry's club / state (for keeping clubs apart in the draw).
+  if (club !== undefined && club !== null && !(typeof club === 'string' && club.trim().length <= 60)) {
+    return { status: 400, body: { error: 'A club is up to 60 characters.' } };
+  }
+  if (status && !['pending', 'approved', 'rejected', 'withdrawn'].includes(status)) {
+    return { status: 400, body: { error: 'Invalid status' } };
+  }
+  // B08-F11: a seed is a whole number and a group a short label (text in the
+  // integer column 500'd).
+  if (seed !== undefined && seed !== null && !isCount(seed, 1)) {
+    return { status: 400, body: { error: 'seed must be a whole number, 1 or more.' } };
+  }
+  if (group_label !== undefined && group_label !== null && !(typeof group_label === 'string' && group_label.trim().length >= 1 && group_label.trim().length <= 8)) {
+    return { status: 400, body: { error: 'group_label must be a short label, like A.' } };
+  }
+  const { data: entry } = await supabase
+    .from('tournament_entries')
+    .select('id, tournament_id, team_id, status, entry_tag')
+    .eq('id', entryId)
+    .eq('tournament_id', id)
+    .maybeSingle();
+  if (!entry) return { status: 404, body: { error: 'Entry not found' } };
+
+  const { data: tournament } = await supabase
+    .from('tournaments')
+    .select(ENTRY_TOURNAMENT_COLS)
+    .eq('id', id)
+    .maybeSingle();
+  if (!tournament) return { status: 404, body: { error: 'Tournament not found' } };
+
+  // Operational: any organiser (creator or co-organiser) may approve/reject/manage entries.
+  const isCreator = await isTournamentOrganiser(id, userId);
+  // SC-396: reimplemented utils/teamAuth.isTeamManager inline — and named the
+  // result `isTeamCaptain` while actually computing MANAGER (captain OR
+  // vice-captain), which is a misreading waiting to happen at the call site.
+  // SC-267: a co-captain may also withdraw the team (operational).
+  const isTeamManagerOfEntry = await isTeamManager(entry.team_id, userId);
+
+  if (status === 'approved' || status === 'rejected') {
+    if (!isCreator) return { status: 403, body: { error: 'Only the tournament organiser can approve/reject' } };
+    // SC-99: can't approve a NEW team into the bracket after it's generated.
+    // (reject stays allowed for pending cleanup; withdrawn → SC-88 walkover.)
+    // B08-F4/F8/F9: nor into a finished tournament, past max_teams, or from
+    // another sport — the same rules as every other way in.
+    if (status === 'approved' && entry.status !== 'approved') {
+      const refusal = await entryRefusal(tournament as EntryTournament, entry.team_id, { capCounts: ['approved'], deadline: false, overlap: false });
+      if (refusal) return { status: refusal.status, body: refusal.body };
+    }
+  } else if (status === 'withdrawn') {
+    // SC-88: the team captain (self-withdraw) or the organiser may withdraw.
+    if (!isTeamManagerOfEntry && !isCreator) {
+      return { status: 403, body: { error: 'Only the team captain or organiser can withdraw' } };
+    }
+  } else {
+    if (!isCreator) return { status: 403, body: { error: 'Forbidden' } };
+  }
+  // Audit #13: a captain withdrawing their team got past the check above and
+  // could then also set the organiser-only fields (fee paid, seed, group,
+  // club, fee note). Those stay the organiser's whatever else is sent.
+  if (!isCreator && [seed, club, group_label, fee_paid, fee_note, wild_card].some((v) => v !== undefined)) {
+    return { status: 403, body: { error: 'Only the organiser can change seeds, groups, clubs and fees.', code: 'ORGANISER_ONLY_FIELDS' } };
+  }
+
+  // BUILD 1.13: once the groups are drawn, a team's group is its fixtures'
+  // group — moving it would split the table from the matches it played.
+  if (group_label !== undefined && (tournament as { fixtures_generated?: boolean }).fixtures_generated) {
+    return { status: 409, body: { error: 'The groups are already drawn, so a team can’t change group.', code: 'GROUPS_LOCKED' } };
+  }
+  // BUILD 4.6: the draw is made from the seeds, so they're fixed after it.
+  if (seed !== undefined && (tournament as { fixtures_generated?: boolean }).fixtures_generated) {
+    return { status: 409, body: { error: 'The draw is made, so seeds can’t change.', code: 'SEEDS_LOCKED' } };
+  }
+  const update: Record<string, any> = {};
+  if (wild_card !== undefined) {
+    if (!isCreator) return { status: 403, body: { error: 'Only the organiser gives wild cards.' } };
+    if ((tournament as { fixtures_generated?: boolean }).fixtures_generated) return { status: 409, body: { error: 'The draw is made, so wild cards can’t change.', code: 'DRAW_MADE' } };
+    const tag = (entry as { entry_tag?: string | null }).entry_tag ?? null;
+    if (tag === 'Q' || tag === 'LL') return { status: 409, body: { error: tag === 'Q' ? 'This entry qualified.' : 'This entry is a lucky loser.', code: 'ENTRY_TAGGED' } };
+    update.entry_tag = wild_card ? 'WC' : null;
+  }
+  if (status !== undefined) update.status = status;
+  if (seed !== undefined) update.seed = seed;
+  if (club !== undefined) update.club = typeof club === 'string' && club.trim() ? club.trim() : null;
+  // Stored in capitals, as the draw reads it ("a" is group A).
+  if (group_label !== undefined) update.group_label = typeof group_label === 'string' ? group_label.trim().toUpperCase() : group_label;
+  // Gap 10 (organisers only: a request without a status needs an organiser, above).
+  if (fee_paid !== undefined) {
+    update.fee_paid_at = fee_paid ? new Date().toISOString() : null;
+    update.fee_marked_by = fee_paid ? userId : null;
+  }
+  if (fee_note !== undefined) update.fee_note = typeof fee_note === 'string' && fee_note.trim() ? fee_note.trim() : null;
+
+  const { data, error } = await supabase
+    .from('tournament_entries')
+    .update(update)
+    .eq('id', entryId)
+    .select('*')
+    .single();
+  if (isEntryCapError(error)) return { status: 400, body: ENTRY_CAP_BODY }; // F120: filled meanwhile
+  if (error) return { status: 500, body: { error: sanitizeError(error) } };
+
+  // SC-316: an approval moves the team's roster into a new tournament → re-check
+  // the Tournament Veteran badge for each member. Best-effort.
+  if (status === 'approved') void awardTournamentBadges(entry.team_id);
+
+  // SC-88: a mid-bracket withdrawal must not orphan the opponent. Award any
+  // unplayed match of the withdrawing team to its opponent by walkover and
+  // advance them into the next slot. Best-effort — the entry is already
+  // withdrawn; a walkover hiccup must not fail the request.
+  if (status === 'withdrawn') {
+    try { await walkoverOnWithdraw(id, entry.team_id); } catch { /* best-effort */ }
+  }
+  // N-R7-S106: a Swiss round waiting for the arbiter drops a player who left (best-effort; Publish checks again).
+  if ((status === 'withdrawn' || status === 'rejected') && entry.status === 'approved') {
+    try { const c = await swissContext(id); if (c) await swissRepairDraft(c, id); } catch { /* best-effort */ }
+  }
+  // E64-009: the organisers hear a team withdrew (whether it had paid, so they can refund) —
+  // all of them but the one who withdrew it.
+  if (status === 'withdrawn' && entry.status !== 'withdrawn') {
+    await tellWithdrawn(tournament as { id: string; name?: string | null }, entry as WithdrawnEntry, userId);
+  }
+  // Stage 9 · T13: a place freed — the waitlist moves up (best-effort).
+  // E64-009: whoever freed it isn't told of the move-up; the other organisers are.
+  if ((status === 'withdrawn' || status === 'rejected') && (entry.status === 'pending' || entry.status === 'approved')) {
+    try { await promoteWaitlist(id, userId); } catch { /* best-effort */ }
+  }
+
+  // Notify the team's managers when the organiser approves/rejects the entry
+  // (block-respecting, best-effort). E64: a withdrawal is told too, to the managers who didn't make it.
+  // E-080 (Round 6): the captain only, so a co-captain who entered the team (SC-267)
+  // was never told; a pair's partner neither. Now the captain and every co-captain.
+  // E64 (found while fixing E64-009): a team withdrawn by an organiser was never told — its managers hear it now
+  // (never the person who withdrew it; a captain withdrawing tells their co-captains).
+  const withdrawnNow = status === 'withdrawn' && entry.status !== 'withdrawn';
+  if (status === 'approved' || status === 'rejected' || withdrawnNow) {
+    try {
+      const { data: managers } = await supabase
+        .from('team_members').select('user_id')
+        .eq('team_id', entry.team_id).in('role', ['captain', 'vice_captain']);
+      const to = [...new Set(((managers ?? []) as Array<{ user_id: string | null }>).map((m) => m.user_id).filter((u): u is string => !!u && u !== userId))];
+      if (to.length > 0) {
+        const { data: team } = await supabase.from('teams').select('name').eq('id', entry.team_id).maybeSingle();
+        const approved = status === 'approved';
+        for (const managerId of to) {
+          await notifyUnlessBlocked(userId, {
+            userId: managerId,
+            type: withdrawnNow ? 'entry_withdrawn' : approved ? 'entry_approved' : 'entry_rejected',
+            title: withdrawnNow ? 'Withdrawn from a tournament' : approved ? 'Tournament entry approved' : 'Tournament entry rejected',
+            body: withdrawnNow
+              ? `${team?.name ?? 'Your team'} was withdrawn from ${tournament?.name ?? 'the tournament'}. Ask the organiser if this is a mistake.`
+              : `${team?.name ?? 'Your team'} was ${approved ? 'approved for' : 'rejected from'} ${tournament?.name ?? 'the tournament'}.`,
+            data: { tournamentId: id, teamId: entry.team_id, entryId },
+          });
+        }
+      }
+    } catch { /* best-effort */ }
+  }
+  // Gap 10: the payment record stays with the organisers (a captain withdrawing gets the rest).
+  if (!isCreator && data) { delete (data as Record<string, unknown>).fee_paid_at; delete (data as Record<string, unknown>).fee_marked_by; delete (data as Record<string, unknown>).fee_note; }
+  return { status: 200, body: { entry: data } };
+}
+
+type WithdrawnEntry = { id: string; team_id: string };
+
+/** E64-009: "Ambegaon Aces withdrew from Pune Cup. It had paid ₹2,000 (cash): refund or keep it on Entries." */
+async function tellWithdrawn(t: { id: string; name?: string | null }, entry: WithdrawnEntry, actorId: string): Promise<void> {
+  try {
+    const [{ data: team }, { data: fee }, { data: paid }] = await Promise.all([
+      supabase.from('teams').select('name').eq('id', entry.team_id).maybeSingle(),
+      supabase.from('tournaments').select('entry_fee').eq('id', t.id).maybeSingle(),
+      // The payment record stays as it was when the team withdrew.
+      supabase.from('tournament_entries').select('fee_paid_at, fee_note').eq('id', entry.id).maybeSingle(),
+    ]);
+    const amount = Number((fee as { entry_fee?: unknown } | null)?.entry_fee ?? 0);
+    const rec = (paid ?? {}) as { fee_paid_at?: string | null; fee_note?: string | null };
+    const feeWords = !(amount > 0) ? ''
+      : rec.fee_paid_at
+        ? ` It had paid ₹${amount.toLocaleString('en-IN')}${rec.fee_note ? ` (${rec.fee_note})` : ''}: refund or keep it on Entries.`
+        : ' It hadn’t paid the entry fee.';
+    await tellOrganisers(t.id, actorId, {
+      type: 'entry_withdrawn',
+      title: 'A team withdrew',
+      body: `${(team as { name?: string } | null)?.name ?? 'A team'} withdrew from ${t.name ?? 'your tournament'}.${feeWords}`,
+      data: { tournamentId: t.id, teamId: entry.team_id, entryId: entry.id },
+    });
+  } catch { /* best-effort */ }
+}
+
+type BulkApproveResult = { entry_id: string; result: 'approved' | 'waitlisted' | 'failed'; team_name?: string | null; error?: string; code?: string };
+
+// POST /tournaments/:id/entries/approve { entry_ids } — organisers.
+// E64-007: approve many pending entries in one request (no top on how many). Each
+// runs the single ✓'s own routine (changeEntry), in the order sent. When the draw
+// is full and the waitlist is on, the entry waits on the waitlist instead (as a
+// captain's entry into a full draw does); otherwise it stays pending with the
+// reason. Every entry gets its own result, so the app can say "58 approved ·
+// 2 couldn't be: …".
+export async function approveEntries(req: Request, res: Response) {
+  const userId = req.userId;
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+  try {
+    const id = String(req.params.id);
+    const raw = (req.body ?? {}).entry_ids;
+    if (!Array.isArray(raw) || raw.length === 0 || !raw.every((x) => typeof x === 'string' && isUuid(x))) {
+      return res.status(400).json({ error: 'Send entry_ids: the entries to approve.', code: 'BAD_ENTRY_IDS' });
+    }
+    const ids = [...new Set(raw as string[])];
+    const { data: tournament } = await supabase.from('tournaments').select('id, name, settings').eq('id', id).maybeSingle();
+    if (!tournament) return res.status(404).json({ error: 'Tournament not found', code: 'TOURNAMENT_NOT_FOUND' });
+    if (!(await isTournamentOrganiser(id, userId))) return res.status(403).json({ error: 'Only the tournament organiser can approve/reject' });
+    // B02 (V022, D7): the chat follows the entries — once for the whole batch.
+    syncAfterSuccess(res, () => syncTournamentChatMembers(id));
+    const waitOk = waitlistOn(tournament as { settings?: unknown });
+    // The entries as they are now (a page of ids at a time).
+    const rows = await selectAllIn(ids, (c, f, to) => supabase.from('tournament_entries')
+      .select('id, team_id, status, team:team_id (name)').eq('tournament_id', id).in('id', c).order('id').range(f, to));
+    const byId = new Map(((rows ?? []) as Array<{ id: string; team_id: string; status: string; team?: { name?: string | null } | null }>).map((r) => [r.id, r]));
+    const results: BulkApproveResult[] = [];
+    const NOT_PENDING: Record<string, string> = {
+      approved: 'Already approved.', waitlisted: 'It’s on the waitlist.', withdrawn: 'It withdrew.', rejected: 'It was rejected.',
+    };
+    for (const entryId of ids) {
+      const row = byId.get(entryId);
+      const team_name = row?.team?.name ?? null;
+      if (!row) { results.push({ entry_id: entryId, result: 'failed', error: 'Entry not found.', code: 'ENTRY_NOT_FOUND' }); continue; }
+      if (row.status !== 'pending') {
+        results.push({ entry_id: entryId, result: row.status === 'approved' ? 'approved' : 'failed', team_name, ...(row.status === 'approved' ? {} : { error: NOT_PENDING[row.status] ?? 'It isn’t waiting for approval.', code: 'NOT_PENDING' }) });
+        continue;
+      }
+      let out: EntryChange;
+      try { out = await changeEntry(id, entryId, userId, { status: 'approved' }); }
+      catch { out = { status: 500, body: { error: 'Couldn’t approve it. Try again.' } }; }
+      if (out.status === 200) { results.push({ entry_id: entryId, result: 'approved', team_name }); continue; }
+      const code = (out.body as { code?: string }).code;
+      if (code === 'TOURNAMENT_FULL' && waitOk) {
+        // Full: it waits on the waitlist, in the order it came (only if still pending).
+        const { data: moved } = await supabase.from('tournament_entries').update({ status: 'waitlisted' })
+          .eq('id', entryId).eq('status', 'pending').select('id').maybeSingle();
+        if (moved) {
+          results.push({ entry_id: entryId, result: 'waitlisted', team_name });
+          await tellWaitlisted(row.team_id, userId, team_name, (tournament as { name?: string | null }).name ?? null, id, entryId);
+          continue;
+        }
+      }
+      results.push({ entry_id: entryId, result: 'failed', team_name, error: String((out.body as { error?: unknown }).error ?? 'Couldn’t approve it.'), ...(code ? { code } : {}) });
+    }
+    const count = (r: BulkApproveResult['result']) => results.filter((x) => x.result === r).length;
+    return res.json({ results, approved: count('approved'), waitlisted: count('waitlisted'), failed: count('failed') });
+  } catch {
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+}
+
+/** E64-007: a pending entry put on the waitlist by a bulk approval (the draw was full) — its captain and co-captains hear. */
+async function tellWaitlisted(teamId: string, actorId: string, teamName: string | null, tournamentName: string | null, tournamentId: string, entryId: string): Promise<void> {
+  try {
+    const { data: managers } = await supabase.from('team_members').select('user_id').eq('team_id', teamId).in('role', ['captain', 'vice_captain']);
+    const to = ((managers ?? []) as Array<{ user_id: string | null }>).map((m) => m.user_id).filter((u): u is string => !!u);
+    await notifyUsers(to, {
+      type: 'entry_waitlisted',
+      title: `On the waitlist · ${tournamentName ?? 'the tournament'}`,
+      body: `${teamName ?? 'Your team'} is on the waitlist: the draw is full. You’ll be told if a place opens.`,
+      data: { tournamentId, teamId, entryId },
+    }, { actorId });
+  } catch { /* best-effort */ }
 }
 
 // PATCH /tournaments/:id — creator only
@@ -1726,7 +1915,7 @@ export async function updateTournament(req: Request, res: Response) {
     const { id } = req.params;
     const { data: tournament } = await supabase
       .from('tournaments')
-      .select('created_by, status, name, start_date, end_date, venue, format, fixtures_generated, sport_id, settings, tiebreaker_rules, sport_metadata, num_groups, group_size, qualifiers_per_group, max_teams, registration_deadline, parent_id, is_parent, event_label, entry_kind, daily_start_time, daily_end_time, match_duration_minutes, buffer_minutes, ground_count, ground_names, updated_at')
+      .select('created_by, status, name, start_date, end_date, venue, city_id, format, fixtures_generated, sport_id, settings, tiebreaker_rules, sport_metadata, num_groups, group_size, qualifiers_per_group, max_teams, registration_deadline, parent_id, is_parent, event_label, entry_kind, daily_start_time, daily_end_time, match_duration_minutes, buffer_minutes, ground_count, ground_names, updated_at')
       .eq('id', id)
       .maybeSingle();
     if (!tournament) return res.status(404).json({ error: 'Tournament not found' });
@@ -2065,6 +2254,16 @@ export async function updateTournament(req: Request, res: Response) {
     for (const k of ['start_date', 'end_date', 'registration_deadline', 'city_id', 'daily_start_time', 'daily_end_time', 'prize_pool']) {
       if (update[k] === '') update[k] = null; // BUILD 1.15: a cleared prize is no prize, not a cast error
     }
+    // E64-002: a city from the list, with its name; cleared, the name goes too. (An event's was taken
+    // out above — it's its tournament's.)
+    if ('city_id' in update) {
+      if (update.city_id == null) update.city = null;
+      else {
+        const found = await cityById(update.city_id);
+        if (!found) return res.status(400).json({ error: 'That city isn’t on the list. Pick it from the list.', code: 'INVALID_CITY' });
+        update.city = found.name;
+      }
+    }
     // SC-86: don't let a tournament be marked completed while matches are still
     // scheduled/live — that crowns a champion with an unplayed bracket.
     if (update.status === 'completed' && (await hasUnplayedFixtures(id))) {
@@ -2095,6 +2294,11 @@ export async function updateTournament(req: Request, res: Response) {
     }
     if (crownedChampion) {
       inBackground(notifyTournamentChampion(id, crownedChampion.id, crownedChampion.name, tournament.name ?? null), 'notifyTournamentChampion'); // audit #99
+    }
+    // E64-002: a new city goes to the matches still to be played (and its events' too), so they're
+    // its nearby matches; a played one keeps the city it was played in.
+    if ('city_id' in update && (update.city_id ?? null) !== ((tournament as { city_id?: string | null }).city_id ?? null)) {
+      try { await moveUnplayedMatchesToCity(String(id), !!fam.is_parent, update.city_id ?? null); } catch { /* the tournament's own city is saved */ }
     }
 
     // Attribution: this cancel/complete was authorized ONLY by is_admin (not the
@@ -2161,7 +2365,7 @@ export async function updateTournament(req: Request, res: Response) {
     }
     // Stage 9 · T13: a bigger draw (or no top) — the waitlist moves up (best-effort).
     if ('max_teams' in update && (update.max_teams == null || Number(update.max_teams) > Number(tournament.max_teams ?? 0))) {
-      try { await promoteWaitlist(id); } catch { /* best-effort */ }
+      try { await promoteWaitlist(id, userId); } catch { /* best-effort */ }
     }
     return res.json({ tournament: data });
   } catch (e) {
@@ -2242,8 +2446,7 @@ async function notifyTournamentChampion(
     .eq('tournament_id', tournamentId)
     .eq('status', 'approved'));
   const teamIds = Array.from(new Set((entries ?? []).map((e) => e.team_id).filter(Boolean)));
-  if (teamIds.length === 0) return;
-  const members = await selectAllIn(teamIds, (c, f, to) => supabase
+  const members = teamIds.length === 0 ? [] : await selectAllIn(teamIds, (c, f, to) => supabase
     .from('team_members')
     .select('user_id, team_id')
     .in('team_id', c).order('id').range(f, to));
@@ -2274,6 +2477,14 @@ async function notifyTournamentChampion(
       data: { tournamentId },
     });
   }
+  // E64-023: and whoever follows the tournament (or the tournament it belongs to) — once, never a
+  // player told above. A follower's copy minds their Matches switch (notifyFollowers).
+  await notifyFollowers(await tournamentFollowerIds(tournamentId), [...champIds, ...otherIds], {
+    type: 'tournament_champion',
+    title: 'Tournament complete',
+    body: `${cName} won ${tName}.`,
+    data: { tournamentId },
+  });
 }
 
 // CHANGE NOTIF: a tournament's schedule/venue changed → tell everyone entered
@@ -2718,7 +2929,7 @@ export async function updateFixtures(req: Request, res: Response) {
 
     const { data: tournament } = await supabase
       .from('tournaments')
-      .select('created_by')
+      .select('created_by, sport_id, match_duration_minutes, match_rules')
       .eq('id', id)
       .maybeSingle();
     if (!tournament) return res.status(404).json({ error: 'Tournament not found' });
@@ -2730,6 +2941,14 @@ export async function updateFixtures(req: Request, res: Response) {
     const results: any[] = [];
     const blocked: string[] = [];
     const warnings: string[] = []; // SC-scheduling: soft team-double-book warnings (never block)
+    // E64-014: a fixture put on a ground another fixture holds at that time (saved, and said).
+    const clashes: GroundClash[] = [];
+    let family: string[] | null = null; // L3 review: the events sharing these grounds
+    let lengthMin: number | null = null;
+    const matchMinutes = async (): Promise<number> => {
+      if (lengthMin == null) lengthMin = tournamentMatchMinutes(tournament, normSportSlug((await getSport(String((tournament as { sport_id?: string }).sport_id)))?.slug));
+      return lengthMin;
+    };
     // B08-F10: an item the server did not apply says why. It used to be dropped
     // silently — the modal closed as if it had saved.
     const skipped: Array<{ id: string | null; reason: string }> = [];
@@ -2898,6 +3117,27 @@ export async function updateFixtures(req: Request, res: Response) {
           }
         }
       }
+      // E64-014: a move onto a ground another fixture of this tournament holds at that time (their
+      // slots overlap: they start less than a match length apart). SOFT, like the team double-book:
+      // saved — an older app's save works as before — and said in `warnings` (every app shows them)
+      // and `clashes` (the new editor asked "Save anyway?" first, so it doesn't say it twice).
+      if (('scheduled_at' in patch || 'ground_label' in patch) && data.scheduled_at && data.ground_label) {
+        try {
+          const len = await matchMinutes();
+          const t0 = Date.parse(String(data.scheduled_at));
+          // L3 review: a tournament made of events shares its grounds — every event of the family is checked.
+          family ??= await familyIds(id);
+          const fam = family;
+          const near = await allRows(() => supabase
+            .from('matches')
+            .select('id, scheduled_at, ground_label, status, voided_at, team_a_name, team_b_name')
+            .in('tournament_id', fam)
+            .neq('id', fixtureId)
+            .gt('scheduled_at', new Date(t0 - len * 60_000).toISOString())
+            .lt('scheduled_at', new Date(t0 + len * 60_000).toISOString()));
+          for (const c of groundClashes(data, near, len)) { clashes.push(c); warnings.push(c.message); }
+        } catch { /* a warning only — the move is saved */ }
+      }
       if (clearing) {
         // B08-F10: take the old winner back out of the next round while that
         // match hasn't started (SC-23 above refused it otherwise).
@@ -2948,6 +3188,7 @@ export async function updateFixtures(req: Request, res: Response) {
       fixtures: results,
       blocked: blocked.length ? blocked : undefined,
       warnings: warnings.length ? warnings : undefined,
+      clashes: clashes.length ? clashes : undefined, // E64-014
       skipped: skipped.length ? skipped : undefined,
     });
   } catch {
@@ -4053,6 +4294,94 @@ async function advanceTournamentWinnerInner(matchId: string): Promise<void> {
       .eq('tournament_id', m.tournament_id).eq('team_id', other).eq('status', 'withdrawn').maybeSingle();
     if (gone) await walkoverOnWithdraw(m.tournament_id, other);
   }
+  // E64-025: the winners hear their next match — who, when and where (a bye's winner isn't told;
+  // it hasn't played). Best-effort: the bracket has moved on whatever happens here.
+  if (m.team_a_id && m.team_b_id) {
+    try { await tellThroughToNext(m as NextNoticeFrom, winnerId, winnerName ?? null); } catch { /* best-effort */ }
+  }
+}
+
+type NextNoticeFrom = { id: string; tournament_id: string; next_match_id: string | null; next_slot: string | null };
+
+/**
+ * E64-025 · after a knockout win: "Through to the Quarter-final · Hadapsar Hawks v Lonavala Lions ·
+ * Sun 6 Dec · 5:20 pm · Baner 1" to the winning team's players (and captain). When the other side
+ * isn't decided yet it says whose winner they'll meet; when it is (the second team to arrive), the
+ * team already waiting hears its opponent too. The final's winner is the champion (its own notice).
+ */
+async function tellThroughToNext(m: NextNoticeFrom, winnerId: string, winnerName: string | null): Promise<void> {
+  if (!m.next_match_id) return;
+  const { data: next } = await supabase.from('matches')
+    .select('id, tournament_id, round, status, team_a_id, team_b_id, team_a_name, team_b_name, scheduled_at, ground_label, bracket, third_place, voided_at')
+    .eq('id', m.next_match_id).maybeSingle();
+  // Taken by walkover meanwhile (the other side withdrew): that win sends its own notice.
+  if (!next || next.status !== 'scheduled' || (next as { voided_at?: string | null }).voided_at) return;
+  const mine = m.next_slot === 'A' ? 'a' : 'b';
+  const theirs = mine === 'a' ? 'b' : 'a';
+  if ((next as Record<string, unknown>)[`team_${mine}_id`] !== winnerId) return; // overwritten meanwhile
+  const [{ data: t }, { data: top }] = await Promise.all([
+    supabase.from('tournaments').select('name, settings').eq('id', m.tournament_id).maybeSingle(),
+    // The bracket's last round (its final), among the same bracket's matches.
+    (() => {
+      let q: any = supabase.from('matches').select('round').eq('tournament_id', m.tournament_id).is('group_label', null).is('voided_at', null);
+      q = (next as { bracket?: string | null }).bracket ? q.eq('bracket', (next as { bracket: string }).bracket) : q.is('bracket', null);
+      return q.order('round', { ascending: false }).limit(1).maybeSingle();
+    })(),
+  ]);
+  const tName = (t as { name?: string | null } | null)?.name ?? 'the tournament';
+  const qualifying = !!settingsOf(t as { settings?: unknown }).qualifying;
+  const round = Number((next as { round?: number | null }).round ?? 0);
+  const lastRound = Math.max(round, Number((top as { round?: number | null } | null)?.round ?? round));
+  const stage = knockoutRoundWords(lastRound - round, round, qualifying);
+  const slot = fixtureSlotWords((next as { scheduled_at?: string | null }).scheduled_at, (next as { ground_label?: string | null }).ground_label);
+  const meId = winnerId;
+  const meName = winnerName ?? ((next as Record<string, unknown>)[`team_${mine}_name`] as string | null) ?? 'Your team';
+  const otherId = ((next as Record<string, unknown>)[`team_${theirs}_id`] as string | null) ?? null;
+  const otherName = ((next as Record<string, unknown>)[`team_${theirs}_name`] as string | null) ?? null;
+  const where = slot ? ` · ${slot}` : '';
+  const membersOf = async (teamId: string) => {
+    const rows = await allRows<{ user_id: string | null }>(() => supabase.from('team_members').select('user_id').eq('team_id', teamId));
+    return rows.map((r) => r.user_id).filter((x): x is string => !!x);
+  };
+  const data = { tournamentId: m.tournament_id, matchId: next.id as string };
+  // E64-023 + E64-025: the team's followers hear its next match too (once each; never a member twice).
+  const tellTeam = async (teamId: string, payload: { type: string; title: string; body: string; data: Record<string, string> }) => {
+    const members = await membersOf(teamId);
+    await notifyUsers(members, payload);
+    try { await notifyFollowers(await teamFollowerIds([teamId]), members, payload); } catch { /* best-effort */ }
+  };
+  if (otherId) {
+    await tellTeam(meId, {
+      type: 'match_next_round', title: `Through to the ${stage} · ${tName}`,
+      body: `${meName} v ${otherName ?? 'your opponent'}${where}.`, data,
+    });
+    // The team that was waiting now knows its opponent.
+    await tellTeam(otherId, {
+      type: 'match_next_round', title: `Your ${stage} opponent · ${tName}`,
+      body: `${otherName ?? 'Your team'} v ${meName}${where}.`, data,
+    });
+    return;
+  }
+  // Not decided yet: whose winner — the match feeding the other place.
+  const { data: feeder } = await supabase.from('matches').select('id, team_a_name, team_b_name, team_a_id, team_b_id')
+    .eq('next_match_id', next.id).eq('next_slot', theirs.toUpperCase()).neq('id', m.id).is('voided_at', null).limit(1).maybeSingle();
+  const fa = (feeder as { team_a_name?: string | null } | null)?.team_a_name;
+  const fb = (feeder as { team_b_name?: string | null } | null)?.team_b_name;
+  const known = (x: string | null | undefined) => !!x && x !== 'TBD' && x !== 'BYE';
+  const opp = known(fa) && known(fb) ? `the winner of ${fa} v ${fb}` : 'an opponent still to be decided';
+  await tellTeam(meId, {
+    type: 'match_next_round', title: `Through to the ${stage} · ${tName}`,
+    body: `${meName} v ${opp}${where}. We’ll tell you when your opponent is decided.`, data,
+  });
+}
+
+/** E64-025: the round a knockout match is in, as a notice says it ("Quarter-final", "Round of 16"). */
+export function knockoutRoundWords(fromEnd: number, round: number, qualifying = false): string {
+  if (qualifying) return fromEnd <= 0 ? 'final qualifying round' : `qualifying round ${round}`;
+  if (fromEnd <= 0) return 'Final';
+  if (fromEnd === 1) return 'Semi-final';
+  if (fromEnd === 2) return 'Quarter-final';
+  return `Round of ${2 ** (fromEnd + 1)}`;
 }
 
 type SemiRow = { tournament_id: string; next_match_id: string | null; match_no: number | null; team_a_id: string | null; team_b_id: string | null; team_a_name: string | null; team_b_name: string | null };
@@ -4406,6 +4735,12 @@ export function withNewPoints(slug: string | null | undefined, format: string | 
   if (sportKeyOf(slug) !== 'football' || settings?.points) return settings;
   if (!['league', 'round_robin', 'groups_knockout', 'swiss'].includes(String(format ?? ''))) return settings;
   return { ...(settings ?? { v: 1 }), points: storedPoints(pointsPresetFor('football')) };
+}
+
+/** E64-014: a tournament's match length, as the scheduler reads it — its own, else its format's, else its sport's standard, else an hour. */
+export function tournamentMatchMinutes(t: { match_duration_minutes?: unknown; match_rules?: unknown }, sportSlug: string | null | undefined): number {
+  const fromFormat = sportSlug ? slotMinutes(sportSlug, (t.match_rules as { default?: Partial<MatchRules> } | null)?.default ?? null) : null;
+  return Number(t.match_duration_minutes) || fromFormat || (sportSlug ? SPORT_SLOT_MINUTES[lengthKey(sportSlug)] : null) || 60;
 }
 
 export function buildTournamentScheduleConfig(

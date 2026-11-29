@@ -50,7 +50,7 @@ async function loadScorableMatch(
   }
   // Q32 (Dipak, 21 Nov 2026: A): while the tournament's venue hub runs on another phone, this one only views.
   {
-    const hub = await hubRefusal((match as { tournament_id?: string | null }).tournament_id, userId, deviceId);
+    const hub = await hubRefusal((match as { tournament_id?: string | null }).tournament_id, userId, deviceId, { id, ...(match as { status?: string | null; umpire_id?: string | null; scorer_id?: string | null }) }); // E64-020
     if (hub) return { error: { status: 409, msg: hub.error, code: hub.code } };
   }
   // Terminal-status matches stay FROZEN (SC-42/85) — an edit can never change a
@@ -470,6 +470,12 @@ export async function applyDLS(req: Request, res: Response) {
       allOut,
     );
 
+    // E64-019: a calculator previews. Pressing Calculate stored the target and set dls_applied, so a chase
+    // that simply reached its target was recorded 'won … (DLS)'. The app now sends preview: true and applies
+    // the target only after the umpire confirms (a second call without it). An older app sends no flag and
+    // keeps applying straight away, as it always did.
+    if (req.body?.preview === true) return res.json({ ...result, applied: false });
+
     // Store in match score_summary
     ss.dls_target = result.revisedTarget;
     ss.dls_applied = true;
@@ -483,7 +489,7 @@ export async function applyDLS(req: Request, res: Response) {
 
     await supabase.from('matches').update({ score_summary: ss }).eq('id', id);
 
-    return res.json(result);
+    return res.json({ ...result, applied: true });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }

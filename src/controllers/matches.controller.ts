@@ -4,6 +4,7 @@ import { deciderAfterResult } from './decider.controller';
 import { hubHolderElsewhere, hubRefusal } from '../utils/hubReadOnly';
 import { inBackground } from '../utils/background';
 import { matchNamesForNotice } from '../utils/matchNames';
+import { addOnce, resultFollowerIds } from '../utils/follows';
 import { countParticipantsByMatch, countsForUser, isByeMatch } from '../utils/matchCounts';
 import { requestKeyOf, isUniqueClash } from '../utils/idempotency';
 import { escapeLike, orIlikeContains } from '../utils/likeSearch';
@@ -34,6 +35,8 @@ import { supabase } from '../utils/supabase';
 import { DB_UNAVAILABLE, DB_UNAVAILABLE_STATUS } from '../utils/dbUnavailable';
 import { calculateElo } from '../utils/ratingEngine';
 import { notifyUser, notifyUsers, matchAudienceIds, matchFollowerIds, withMatchCreator } from '../utils/notify';
+import { markNoticesNotCurrent, OFFICIAL_SEAT_NOTICES } from '../utils/staleNotices';
+import { fixtureSlotWords } from '../utils/fixtureSlot';
 import { isTournamentOrganiser, canOfficiateMatch, canDefault, canGiveWalkover, tournamentOrganiserIds } from '../utils/tournamentAuth';
 import { familyLookupIds } from '../utils/tournamentEvents';
 import { blockedUserIds } from '../utils/blocks';
@@ -547,6 +550,12 @@ export async function createMatch(req: Request, res: Response) {
     if (team_a_id && team_b_id && team_a_id === team_b_id) {
       return res.status(400).json({ error: 'A team can’t play itself — pick two different teams.', code: 'SAME_TEAM' });
     }
+    // E64-002: a match added to a tournament is in the tournament's city (unless it says another).
+    let matchCityId = city_id || null;
+    if (!matchCityId && tournament_id) {
+      const { data: tc } = await supabase.from('tournaments').select('city_id').eq('id', tournament_id).maybeSingle();
+      matchCityId = (tc as { city_id?: string | null } | null)?.city_id ?? null;
+    }
     const { data, error } = await supabase
       .from('matches')
       .insert({
@@ -558,7 +567,7 @@ export async function createMatch(req: Request, res: Response) {
         team_b_name: singlesSides ? singlesSides.bName : sides?.b ?? null,
         scheduled_at: scheduled_at || null,
         venue: cleanVenue,
-        city_id: city_id || null,
+        city_id: matchCityId,
         format: storedFormat,
         overs: storedOvers,
         // BUILD 2.1: every new match carries its rules as data.
@@ -1805,6 +1814,12 @@ export async function sweepStaleLiveMatches(deps: {
   return { abandoned: abandon.length ? await abandonInChunks(abandon, { note: true }) : 0, completed };
 }
 
+/** E64-016: a match sent to "Replay the rest" after `cutoffIso` (it waits for its replay, from the decision). */
+export function replayDecidedSince(ss: { decision?: { kind?: string; at?: string } } | null | undefined, cutoffIso: string): boolean {
+  const d = ss?.decision;
+  return d?.kind === 'replay' && typeof d.at === 'string' && Number.isFinite(Date.parse(d.at)) && Date.parse(d.at) >= Date.parse(cutoffIso);
+}
+
 /**
  * SC-441 (M3) · mark long-past matches that were NEVER started as abandoned.
  *
@@ -1824,14 +1839,19 @@ export async function sweepUnplayedScheduledMatches(): Promise<{ abandoned: numb
   const cutoff = new Date(Date.now() - UNPLAYED_ABANDON_HOURS * 3600_000).toISOString();
   const { data: stale, error } = await supabase
     .from('matches')
-    .select('id')
+    .select('id, score_summary')
     .eq('status', 'scheduled')
     .lt('scheduled_at', cutoff)
     // Audit #52: never a tournament fixture — a tournament running late still
     // plays it (it waits for its teams, or for the organiser to reschedule).
     .is('tournament_id', null);
   if (error || !stale || stale.length === 0) return { abandoned: 0 };
-  return { abandoned: await abandonInChunks(stale.map((m) => (m as { id: string }).id)) };
+  // E64-016: "Replay the rest" keeps the match's own (past) slot now, so a replay counts its 48 h
+  // from the decision (Audit #57: it was swept straight back to abandoned).
+  const ids = (stale as Array<{ id: string; score_summary?: { decision?: { kind?: string; at?: string } } | null }>)
+    .filter((m) => !replayDecidedSince(m.score_summary, cutoff)).map((m) => m.id);
+  if (ids.length === 0) return { abandoned: 0 };
+  return { abandoned: await abandonInChunks(ids) };
 }
 
 
@@ -2161,7 +2181,7 @@ export async function getMatch(req: Request, res: Response) {
       match.scorer_id ? personCard(match.scorer_id as string) : null,
       openForPlay ? canDefault(match as never, userId, officiates) : false,
       officiates, // Q41: canGiveWalkover's rule (the organiser's or the umpire's only)
-      openForPlay && match.tournament_id ? hubHolderElsewhere(match.tournament_id as string, userId, deviceIdOf(req)) : null,
+      openForPlay && match.tournament_id ? hubHolderElsewhere(match.tournament_id as string, userId, deviceIdOf(req), match as { id: string }) : null, // E64-020
       userId ? canVoidMatch(match, userId).catch(() => false) : false,
       !!userId && match.status === 'completed' && !match.voided_at ? tookPartInMatch(match, userId).catch(() => false) : false,
       !userId || match.umpire_id ? ('none' as const) : selfOfficiateMode(match as SelfOfficiateMatch, userId).catch(() => 'none' as const),
@@ -2486,7 +2506,7 @@ export async function updateMatch(req: Request, res: Response) {
     // Q32 (Dipak, 21 Nov 2026: A): a result written here (status, winner, score) is refused while the
     // tournament's venue hub runs on another phone, like every other result path.
     if (['status', 'winner_team_id', 'score_summary'].some((k) => k in update)) {
-      const hub = await hubRefusal((match as { tournament_id?: string | null }).tournament_id ?? null, userId, deviceIdOf(req));
+      const hub = await hubRefusal((match as { tournament_id?: string | null }).tournament_id ?? null, userId, deviceIdOf(req), { id, ...(match as { status?: string | null; umpire_id?: string | null; scorer_id?: string | null }) }); // E64-020
       if (hub) return res.status(409).json(hub);
     }
     const FROZEN_ON_TERMINAL = ['status', 'winner_team_id', 'score_summary', 'team_a_id', 'team_b_id'];
@@ -2812,7 +2832,9 @@ export async function answerUmpireOffer(req: Request, res: Response) {
     if (error) return res.status(500).json({ error: sanitizeError(error) });
     if (!data) return res.status(409).json({ error: hasOfficial(off) });
     try {
-      await notifyUser({ userId: offerBy, type: 'match_official_named', title: `You’re the ${off.toLowerCase()}`, body: `Your offer was accepted: you’re the ${off.toLowerCase()} for ${label}. You can score it in the app.`, data: { matchId: id, screen: 'MatchDetail' } });
+      // E64-025: when and where.
+      const slot = fixtureSlotWords((data as { scheduled_at?: string | null }).scheduled_at, (data as { ground_label?: string | null }).ground_label);
+      await notifyUser({ userId: offerBy, type: 'match_official_named', title: `You’re the ${off.toLowerCase()}`, body: `Your offer was accepted: you’re the ${off.toLowerCase()} for ${label}${slot ? ` on ${slot}` : ''}. You can score it in the app.`, data: { matchId: id, screen: 'MatchDetail' } });
     } catch { /* best-effort */ }
     return res.json({ match: data, accepted: true });
   } catch (e) {
@@ -3036,6 +3058,14 @@ export async function setMatchOfficials(req: Request, res: Response) {
 
     // Tell each newly named official (not the organiser naming themselves).
     const label = match.team_a_name && match.team_b_name ? `${match.team_a_name} vs ${match.team_b_name}` : 'a match';
+    // E64-024 / E64-025: when and where (India time, as the app shows it).
+    const slot = fixtureSlotWords((match as { scheduled_at?: string | null }).scheduled_at, (match as { ground_label?: string | null }).ground_label);
+    // E64-024: whoever came off a seat — their "You're the umpire" for this match is no longer current
+    // (marked before any new notice below, so someone moved from one seat to the other keeps the new one).
+    for (const k of fields) {
+      const was = before[k];
+      if (typeof was === 'string' && was !== body[k]) await markNoticesNotCurrent(was, OFFICIAL_SEAT_NOTICES, { matchId: String(id) });
+    }
     for (const k of fields) {
       const v = body[k];
       if (typeof v !== 'string' || v === userId || v === before[k]) continue;
@@ -3044,7 +3074,7 @@ export async function setMatchOfficials(req: Request, res: Response) {
           userId: v,
           type: 'match_official_assigned',
           title: k === 'umpire_id' ? `You’re the ${offLc}` : 'You’re the scorer',
-          body: `You’ve been named ${k === 'umpire_id' ? offLc : 'scorer'} for ${label}. You can score it in the app.`,
+          body: `You’ve been named ${k === 'umpire_id' ? offLc : 'scorer'} for ${label}${slot ? ` on ${slot}` : ''}. You can score it in the app.`, // E64-025: when and where
           data: { matchId: id, screen: 'MatchDetail' },
         });
       } catch {
@@ -3052,15 +3082,17 @@ export async function setMatchOfficials(req: Request, res: Response) {
       }
     }
     // N-R7-S104: an official taken off (set back to None, or replaced) is told — they only ever heard they were named.
+    // E64-024: with the match's time and ground, and the notice that named them is marked no longer current.
     for (const k of fields) {
       const was = before[k];
-      if (typeof was !== 'string' || was === body[k] || was === userId) continue;
+      if (typeof was !== 'string' || was === body[k]) continue;
+      if (was === userId) continue;
       try {
         await notifyUser({
           userId: was,
           type: 'match_official_removed',
           title: k === 'umpire_id' ? `You’re no longer the ${offLc}` : 'You’re no longer the scorer',
-          body: `You’ve been taken off as ${k === 'umpire_id' ? offLc : 'scorer'} for ${label}. You can’t score it any more.`,
+          body: `You’ve been taken off as ${k === 'umpire_id' ? offLc : 'scorer'} for ${label}${slot ? ` on ${slot}` : ''}. You can’t score it any more.`,
           data: { matchId: id, screen: 'MatchDetail' },
         });
       } catch {
@@ -3298,7 +3330,9 @@ export async function abandonMatch(req: Request, res: Response) {
     // members — a bracket fixture has no participants until scoring, so
     // participants-only told nobody a pre-lineup abandonment happened.
     try {
-      const ids = (await matchAudienceIds(id, match.team_a_id, match.team_b_id)).filter((uid) => uid !== userId);
+      // P2-010: and its followers (W-5: they're told a completed result, so an abandoned one too).
+      const [players, followers] = await Promise.all([matchAudienceIds(id, match.team_a_id, match.team_b_id), matchFollowerIds(id)]);
+      const ids = Array.from(new Set([...players, ...followers])).filter((uid) => uid !== userId);
       const label = (match.team_a_name && match.team_b_name) ? `${match.team_a_name} vs ${match.team_b_name}` : 'Your match';
       if (ids.length > 0) {
         await notifyUsers(ids, {
@@ -3487,7 +3521,7 @@ export async function completeMatch(req: Request, res: Response) {
     // Q32 (Dipak, 21 Nov 2026: A) · F119 b: while the tournament's venue hub runs on another phone, this
     // one only views — a second phone's result is refused in words (it was answered 'already completed').
     if (!system) {
-      const hub = await hubRefusal(match.tournament_id as string | null, userId, deviceIdOf(req));
+      const hub = await hubRefusal(match.tournament_id as string | null, userId, deviceIdOf(req), match as { id: string }); // E64-020
       if (hub) return res.status(409).json(hub);
     }
     // N-R7-S176 (Step 2 FINAL, REG-014): a deactivated sport (kabaddi, athletics) takes no result at all —
@@ -4388,7 +4422,8 @@ export async function completeMatch(req: Request, res: Response) {
         explicitWinner,
         // F-15: who chased without a toss, and a DLS revised target.
         firstBattingSide: (ss?.first_batting_side as 'A' | 'B' | undefined) ?? null,
-        dlsTarget: ss?.dls_applied ? Number(ss?.dls_target ?? 0) || null : null,
+        // E64 (L3 review): a walkover / retirement / default names its winner — DLS doesn't decide it.
+        dlsTarget: !walkover && ss?.dls_applied ? Number(ss?.dls_target ?? 0) || null : null,
         // N-R7-S128: a one-set volleyball match's sentence gives the set.
         setScores: Array.isArray(ss?.A?.sets) && Array.isArray(ss?.B?.sets) ? { A: (ss.A.sets as unknown[]).map(Number), B: (ss.B.sets as unknown[]).map(Number) } : null,
       });
@@ -4664,6 +4699,10 @@ export async function completeMatch(req: Request, res: Response) {
           // a chief referee — is told to its organisers too (they heard nothing).
           const organisers = match.tournament_id && (walkover || defaulted || retired) ? await tournamentOrganiserIds(match.tournament_id as string).catch(() => [] as string[]) : [];
           const audience = Array.from(new Set([...players, ...followers, ...organisers]));
+          // E64-023: whoever follows the tournament or either team hears it too (once each). Gated
+          // by the Matches switch like the rest (match_result is a Matches notice); notifyUsers
+          // sends a big fan-out in chunks.
+          addOnce(audience, await resultFollowerIds(match));
           if (audience.length > 0) {
             const names = await matchNamesForNotice(match);
             void notifyUsers(audience, {

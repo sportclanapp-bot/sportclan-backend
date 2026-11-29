@@ -153,7 +153,8 @@ describe('POST /tournaments/:id/entry-check', () => {
 
   test('a player already on an entered team → ROSTER_OVERLAP naming that team; a missing team → not found', async () => {
     const v = await verdicts([CLASH, NOT_FOUND], 'organiser');
-    expect(v[CLASH]).toMatchObject({ ok: false, code: 'ROSTER_OVERLAP', reason: 'A player on this team is already registered with Lions in this tournament.' });
+    // E64-010: it names the player now.
+    expect(v[CLASH]).toMatchObject({ ok: false, code: 'ROSTER_OVERLAP', reason: 'Kid is already registered with Lions in this tournament — a player can play for one team only. Ask Lions’ captain, or take them off this team.' });
     expect(v[NOT_FOUND]).toMatchObject({ ok: false, code: 'TEAM_NOT_FOUND' });
   });
 
@@ -166,7 +167,7 @@ describe('POST /tournaments/:id/entry-check', () => {
     };
     const three = await count([OK, OLD, BADMINTON]);
     const nine = await count([OLD, OK, PENDING, REJECTED, BADMINTON, GONE, CLASH, NOT_MINE, NOT_FOUND]);
-    expect(nine - three).toBeLessThanOrEqual(1); // the clash adds one query, for its team's name
+    expect(nine - three).toBeLessThanOrEqual(2); // the clash adds its team's name and (E64-010) its player's — two queries, whatever the count
     expect(nine).toBeLessThanOrEqual(12);
   });
 

@@ -34,7 +34,7 @@ import { boardPointsFor, boardWhite, splitTie, tieNeed, unitsFor, unitsOf, type 
 import { trumpsFor } from '../utils/tieTrumps';
 import { sideOutReplay } from '../utils/pickleballCore';
 import { takesSideOutRally, tieHasTimedMatch } from '../utils/sideOutRally';
-import { CRICKET_EXTRA_TYPES, isKnownWicketType } from '../utils/cricketEventTypes';
+import { CRICKET_EXTRA_TYPES, isKnownWicketType, ruleOffWicketRefusal } from '../utils/cricketEventTypes';
 import { chessPenaltySeconds, isValidChessReason } from '../utils/chessRules';
 
 // Fire-and-forget: push the big moments of a live match (wickets, goals) to
@@ -122,7 +122,7 @@ export async function authorizeScorer(matchId: string, userId: string, deviceId?
     return { ok: false as const, status: 403, error: match.tournament_id ? 'Only a tournament organiser, the umpire or a scorer can score' : 'Only the umpire, the scorer or the creator can score' };
   }
   // Q32 (Dipak, 21 Nov 2026: A): while the tournament's venue hub runs on another phone, this one only views.
-  const hub = await hubRefusal(match.tournament_id, userId, deviceId);
+  const hub = await hubRefusal(match.tournament_id, userId, deviceId, match); // E64-020: only a match the hub has taken
   if (hub) return { ok: false as const, status: 409, error: hub.error, code: hub.code, match };
   // SC-430: one scorer per match. Authorised is not the same as holding the pad —
   // two officiants scoring the same game do not corrupt anything, they simply BOTH
@@ -864,6 +864,11 @@ export async function validateScoringEvent(
     if (event_type === 'wicket' && String(payload.wicket_type ?? payload.type ?? '').toLowerCase().replace(/[^a-z]/g, '') === 'lbw'
       && rulesOf('cricket', match).noLbw) {
       return refuse(400, { error: 'This match is played without LBW — it isn’t a way out here.', code: 'NO_LBW' });
+    }
+    // NEW-1 (E64): one tip, one hand and six and out are ways out only when the match plays them.
+    if (event_type === 'wicket') {
+      const off = ruleOffWicketRefusal(payload.wicket_type ?? payload.type, rulesOf('cricket', match));
+      if (off) return refuse(400, off);
     }
 
     // BUILD 3.5: a bowler who has bowled the match's max overs can't bowl

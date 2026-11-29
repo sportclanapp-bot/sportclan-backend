@@ -49,7 +49,7 @@ import { getPlacings, getAwards, setAwards } from '../controllers/awards.control
 import { getCourtBoard, nextToCourt, runningLate } from '../controllers/courtBoard.controller';
 import { enterSelf, addPlayersEntry, createPairInvite, answerPairInvite, getPairs, relatedEntries } from '../controllers/pairEntries.controller';
 import {
-  getOfflinePack, claimHub, heartbeatHub, releaseHub, takeOverHub,
+  getOfflinePack, claimHub, heartbeatHub, releaseHub, takeOverHub, setHubMatches,
   listDiscrepancies, resolveDiscrepancy,
 } from '../controllers/tournamentHub.controller';
 
@@ -146,6 +146,7 @@ router.post('/:id/hub-lease', authenticateToken, claimHub);
 router.post('/:id/hub-lease/heartbeat', authenticateToken, heartbeatHub);
 router.post('/:id/hub-lease/release', authenticateToken, releaseHub);
 router.post('/:id/hub-lease/takeover', authenticateToken, takeOverHub);
+router.post('/:id/hub-lease/matches', authenticateToken, setHubMatches); // E64-020: the matches the hub records
 router.get('/:id/discrepancies', authenticateToken, listDiscrepancies);
 router.post('/:id/discrepancies/:discrepancyId/resolve', authenticateToken, resolveDiscrepancy);
 

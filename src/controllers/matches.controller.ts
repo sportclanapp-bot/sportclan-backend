@@ -2161,7 +2161,7 @@ export async function getMatch(req: Request, res: Response) {
       match.scorer_id ? personCard(match.scorer_id as string) : null,
       openForPlay ? canDefault(match as never, userId, officiates) : false,
       officiates, // Q41: canGiveWalkover's rule (the organiser's or the umpire's only)
-      openForPlay && match.tournament_id ? hubHolderElsewhere(match.tournament_id as string, userId, deviceIdOf(req)) : null,
+      openForPlay && match.tournament_id ? hubHolderElsewhere(match.tournament_id as string, userId, deviceIdOf(req), match as { id: string }) : null, // E64-020
       userId ? canVoidMatch(match, userId).catch(() => false) : false,
       !!userId && match.status === 'completed' && !match.voided_at ? tookPartInMatch(match, userId).catch(() => false) : false,
       !userId || match.umpire_id ? ('none' as const) : selfOfficiateMode(match as SelfOfficiateMatch, userId).catch(() => 'none' as const),
@@ -2486,7 +2486,7 @@ export async function updateMatch(req: Request, res: Response) {
     // Q32 (Dipak, 21 Nov 2026: A): a result written here (status, winner, score) is refused while the
     // tournament's venue hub runs on another phone, like every other result path.
     if (['status', 'winner_team_id', 'score_summary'].some((k) => k in update)) {
-      const hub = await hubRefusal((match as { tournament_id?: string | null }).tournament_id ?? null, userId, deviceIdOf(req));
+      const hub = await hubRefusal((match as { tournament_id?: string | null }).tournament_id ?? null, userId, deviceIdOf(req), { id, ...(match as { status?: string | null; umpire_id?: string | null; scorer_id?: string | null }) }); // E64-020
       if (hub) return res.status(409).json(hub);
     }
     const FROZEN_ON_TERMINAL = ['status', 'winner_team_id', 'score_summary', 'team_a_id', 'team_b_id'];
@@ -3487,7 +3487,7 @@ export async function completeMatch(req: Request, res: Response) {
     // Q32 (Dipak, 21 Nov 2026: A) · F119 b: while the tournament's venue hub runs on another phone, this
     // one only views — a second phone's result is refused in words (it was answered 'already completed').
     if (!system) {
-      const hub = await hubRefusal(match.tournament_id as string | null, userId, deviceIdOf(req));
+      const hub = await hubRefusal(match.tournament_id as string | null, userId, deviceIdOf(req), match as { id: string }); // E64-020
       if (hub) return res.status(409).json(hub);
     }
     // N-R7-S176 (Step 2 FINAL, REG-014): a deactivated sport (kabaddi, athletics) takes no result at all —

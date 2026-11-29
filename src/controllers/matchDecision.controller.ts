@@ -34,7 +34,7 @@ import { writeAbandonNotes } from '../utils/abandonNote';
 import { isSportInactive } from '../utils/sports';
 
 export const REASON_MAX = 200;
-const COLS = 'id, sport_id, tournament_id, created_by, status, round, group_label, next_match_id, next_slot, winner_team_id, bracket, team_a_id, team_b_id, team_a_name, team_b_name, format, overs, rules, score_summary, voided_at';
+const COLS = 'id, sport_id, tournament_id, created_by, umpire_id, scorer_id, status, round, group_label, next_match_id, next_slot, winner_team_id, bracket, team_a_id, team_b_id, team_a_name, team_b_name, format, overs, rules, score_summary, voided_at';
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
 
@@ -72,7 +72,7 @@ export async function decideMatch(req: Request, res: Response) {
     const allowed = m.tournament_id ? await isTournamentOrganiser(m.tournament_id, userId) : m.created_by === userId;
     if (!allowed) return res.status(403).json({ error: m.tournament_id ? 'Only the tournament organiser can decide a match.' : 'Only the match’s creator can decide it.' });
     // Q32 (Dipak, 21 Nov 2026: A): while the tournament's venue hub runs on another phone, this one only views.
-    const hub = await hubRefusal(m.tournament_id, userId, deviceIdOf(req));
+    const hub = await hubRefusal(m.tournament_id, userId, deviceIdOf(req), m as { id: string }); // E64-020
     if (hub) return res.status(409).json(hub);
     // N-R7-S176 (REG-014): a deactivated sport's match is not decided (stands / replay / awarded) either.
     if (await isSportInactive(m.sport_id)) return res.status(400).json({ error: 'This sport is not available', code: 'SPORT_INACTIVE' });

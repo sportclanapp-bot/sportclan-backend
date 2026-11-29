@@ -353,6 +353,11 @@ export function wicketWords(kind: unknown, fielder?: unknown, bowler?: unknown):
     case 'stumped': return f && b ? `st ${f} b ${b}` : 'stumped';
     case 'hitwicket': return b ? `hit wicket b ${b}` : 'hit wicket';
     case 'retiredout': return 'retired out';
+    // NEW-2 (E64): the rarer ways out, now on the pad's "Other dismissals…".
+    case 'obstructingthefield': return 'obstructing the field';
+    case 'handledtheball': return 'handled the ball';
+    case 'hittheballtwice': return 'hit the ball twice';
+    case 'timedout': return 'timed out';
     default: return '';
   }
 }

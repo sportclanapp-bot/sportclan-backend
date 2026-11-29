@@ -10,11 +10,16 @@ import { supabase } from './supabase';
 import { notifyUsers } from './notify';
 import { settingsOf } from './tournamentSettings';
 import { isEntryCapError } from './entryCap';
+import { tellOrganisers, teamsWords } from './organiserNotices';
 
 const PAGE = 500;
 
-/** Move waiting entries up into the free places; returns the entry ids moved. Best-effort. */
-export async function promoteWaitlist(tournamentId: string): Promise<string[]> {
+/**
+ * Move waiting entries up into the free places; returns the entry ids moved. Best-effort.
+ * E64-009: `actorId` — who freed the place (a withdrawal, a refusal, a bigger draw); the
+ * other organisers are told who moved up (to approve it), not them.
+ */
+export async function promoteWaitlist(tournamentId: string, actorId: string | null = null): Promise<string[]> {
   const { data: t } = await supabase.from('tournaments').select('id, name, max_teams, fixtures_generated, status, settings')
     .eq('id', tournamentId).maybeSingle();
   if (!t || (t as { fixtures_generated?: boolean }).fixtures_generated) return [];
@@ -57,6 +62,19 @@ export async function promoteWaitlist(tournamentId: string): Promise<string[]> {
       title: landing === 'approved' ? `You’re in · ${name}` : `Off the waitlist · ${name}`,
       body: landing === 'approved' ? 'A place opened and your entry moved up from the waitlist.' : 'A place opened: your entry moved up from the waitlist and waits for the organiser’s approval.',
       data: { tournamentId },
+    });
+    // E64-009: the organisers hear it too — an entry waiting for approval needs one of them.
+    const { data: teams } = await supabase.from('teams').select('id, name').in('id', moved.map((m) => m.team_id));
+    const nameOf = new Map(((teams ?? []) as Array<{ id: string; name?: string | null }>).map((x) => [x.id, x.name ?? null]));
+    const who = teamsWords(moved.map((m) => nameOf.get(m.team_id)));
+    const one = moved.length === 1;
+    await tellOrganisers(tournamentId, actorId, {
+      type: 'entry_requested',
+      title: landing === 'approved' ? `Off the waitlist · ${name}` : `Waiting for approval · ${name}`,
+      body: landing === 'approved'
+        ? `${who} moved off the waitlist and ${one ? 'is' : 'are'} in.`
+        : `${who} moved off the waitlist — approve ${one ? 'it' : 'them'} on Entries.`,
+      data: one ? { tournamentId, teamId: moved[0]!.team_id, entryId: moved[0]!.id } : { tournamentId },
     });
   }
   return moved.map((m) => m.id);

@@ -88,6 +88,7 @@ import { TOURNAMENT_STATUSES, ALL_LIST_ORDER, bucketSlices, listStatusFilter, to
 import { settingsRefusal, storedSettings, settingsOf, tiebreakRefusal, storedTiebreaks, changedDrawKey, categoryProblem, swissCreateRefusal, ladderCreateRefusal, swissRoundsProblem, tableInputs, amateurDeclarationRefusal, waitlistOn } from '../utils/tournamentSettings';
 import { CONSOLATION_ONLY, consolationWaiting, drawLinkProblem, enterInto, luckyLosers, onKnockoutDecided, qualifyingPending } from '../utils/drawLinks';
 import { promoteWaitlist } from '../utils/waitlist';
+import { tellOrganisers } from '../utils/organiserNotices';
 import { drawOrder } from '../utils/drawOrder';
 import { sharedScheduleFor } from '../utils/sharedCourts';
 import { fillEntryLineups, doublesRulesSport } from '../utils/entryLineups';
@@ -1461,13 +1462,11 @@ async function enterTeam(tournamentId: string, teamId: unknown, userId: string, 
   // never a duplicate row and never a raw 500 from the unique constraint.
   // Notify the ORGANISER that a team requested entry (block-respecting,
   // best-effort). Fired for a fresh request AND a re-request (reopen).
+  // E64-009: every organiser — the co-organisers share the work (they heard nothing).
   const notifyEntryRequested = async (entryRowId: string) => {
     try {
-      const organiserId = tournament.created_by;
-      if (!organiserId || organiserId === userId) return;
       const { data: team } = await supabase.from('teams').select('name').eq('id', teamId).maybeSingle();
-      await notifyUnlessBlocked(userId, {
-        userId: organiserId,
+      await tellOrganisers(tournamentId, userId, {
         type: 'entry_requested',
         title: 'New tournament entry',
         body: full
@@ -1691,9 +1690,15 @@ async function changeEntry(id: string, entryId: string, userId: string, body: Re
   if ((status === 'withdrawn' || status === 'rejected') && entry.status === 'approved') {
     try { const c = await swissContext(id); if (c) await swissRepairDraft(c, id); } catch { /* best-effort */ }
   }
+  // E64-009: the organisers hear a team withdrew (whether it had paid, so they can refund) —
+  // all of them but the one who withdrew it.
+  if (status === 'withdrawn' && entry.status !== 'withdrawn') {
+    await tellWithdrawn(tournament as { id: string; name?: string | null }, entry as WithdrawnEntry, userId);
+  }
   // Stage 9 · T13: a place freed — the waitlist moves up (best-effort).
+  // E64-009: whoever freed it isn't told of the move-up; the other organisers are.
   if ((status === 'withdrawn' || status === 'rejected') && (entry.status === 'pending' || entry.status === 'approved')) {
-    try { await promoteWaitlist(id); } catch { /* best-effort */ }
+    try { await promoteWaitlist(id, userId); } catch { /* best-effort */ }
   }
 
   // Notify the team's managers when the organiser approves/rejects the entry
@@ -1724,6 +1729,32 @@ async function changeEntry(id: string, entryId: string, userId: string, body: Re
   // Gap 10: the payment record stays with the organisers (a captain withdrawing gets the rest).
   if (!isCreator && data) { delete (data as Record<string, unknown>).fee_paid_at; delete (data as Record<string, unknown>).fee_marked_by; delete (data as Record<string, unknown>).fee_note; }
   return { status: 200, body: { entry: data } };
+}
+
+type WithdrawnEntry = { id: string; team_id: string };
+
+/** E64-009: "Ambegaon Aces withdrew from Pune Cup. It had paid ₹2,000 (cash): refund or keep it on Entries." */
+async function tellWithdrawn(t: { id: string; name?: string | null }, entry: WithdrawnEntry, actorId: string): Promise<void> {
+  try {
+    const [{ data: team }, { data: fee }, { data: paid }] = await Promise.all([
+      supabase.from('teams').select('name').eq('id', entry.team_id).maybeSingle(),
+      supabase.from('tournaments').select('entry_fee').eq('id', t.id).maybeSingle(),
+      // The payment record stays as it was when the team withdrew.
+      supabase.from('tournament_entries').select('fee_paid_at, fee_note').eq('id', entry.id).maybeSingle(),
+    ]);
+    const amount = Number((fee as { entry_fee?: unknown } | null)?.entry_fee ?? 0);
+    const rec = (paid ?? {}) as { fee_paid_at?: string | null; fee_note?: string | null };
+    const feeWords = !(amount > 0) ? ''
+      : rec.fee_paid_at
+        ? ` It had paid ₹${amount.toLocaleString('en-IN')}${rec.fee_note ? ` (${rec.fee_note})` : ''}: refund or keep it on Entries.`
+        : ' It hadn’t paid the entry fee.';
+    await tellOrganisers(t.id, actorId, {
+      type: 'entry_withdrawn',
+      title: 'A team withdrew',
+      body: `${(team as { name?: string } | null)?.name ?? 'A team'} withdrew from ${t.name ?? 'your tournament'}.${feeWords}`,
+      data: { tournamentId: t.id, teamId: entry.team_id, entryId: entry.id },
+    });
+  } catch { /* best-effort */ }
 }
 
 type BulkApproveResult = { entry_id: string; result: 'approved' | 'waitlisted' | 'failed'; team_name?: string | null; error?: string; code?: string };
@@ -2251,7 +2282,7 @@ export async function updateTournament(req: Request, res: Response) {
     }
     // Stage 9 · T13: a bigger draw (or no top) — the waitlist moves up (best-effort).
     if ('max_teams' in update && (update.max_teams == null || Number(update.max_teams) > Number(tournament.max_teams ?? 0))) {
-      try { await promoteWaitlist(id); } catch { /* best-effort */ }
+      try { await promoteWaitlist(id, userId); } catch { /* best-effort */ }
     }
     return res.json({ tournament: data });
   } catch (e) {

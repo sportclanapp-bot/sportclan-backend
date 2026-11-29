@@ -28,6 +28,7 @@ import { isUuid } from '../utils/uuid';
 import { sanitizeError } from '../utils/response';
 import { isTournamentOrganiser, swissTakesLateEntries } from '../utils/tournamentAuth';
 import { notifyUnlessBlocked } from '../utils/notify';
+import { tellOrganisers } from '../utils/organiserNotices';
 import { isBlockedBetween, blockedUserIds } from '../utils/blocks';
 import { settingsOf, categoryProblem, amateurDeclarationRefusal, waitlistOn } from '../utils/tournamentSettings';
 import { syncTournamentChatMembers, syncAfterSuccess } from '../utils/tournamentChat';
@@ -193,11 +194,9 @@ async function makeEntry(t: T, userIds: string[], status: 'pending' | 'approved'
   return { entry: { ...entry, team } };
 }
 
-/** The organiser hears of a new entry (as a team's entry request does). */
+/** The organiser hears of a new entry (as a team's entry request does). E64-009: and every co-organiser. */
 async function tellOrganiser(t: T, actorId: string, teamName: string, landed: string, entryId: string) {
-  if (!t.created_by || t.created_by === actorId) return;
-  await notifyUnlessBlocked(actorId, {
-    userId: t.created_by,
+  await tellOrganisers(t.id, actorId, {
     type: 'entry_requested',
     title: 'New tournament entry',
     body: landed === 'waitlisted' ? `${teamName} joined the waitlist for ${t.name ?? 'your tournament'}.` : landed === 'approved' ? `${teamName} entered ${t.name ?? 'your tournament'}.` : `${teamName} asked to enter ${t.name ?? 'your tournament'}.`,

@@ -129,6 +129,15 @@ describe('a default', () => {
     const typed = writes().map((q) => q.find((c) => c.startsWith('update:'))).filter(Boolean).map((u) => JSON.parse(u!.slice(7))[0]).find((u) => u.result_type);
     expect(typed.result_type).toBe('default');
   });
+  test('E64 (L3 review): a cricket default during a DLS chase names the side that was NOT defaulted', async () => {
+    mockSport = { slug: 'cricket', allows_draw: true };
+    mockMayDefault = true;
+    // the chase is behind its DLS par; the defending side is defaulted — the chasers win, whatever DLS says
+    setup({ status: 'live', score_summary: { A: { runs: 80, balls: 60, wickets: 3 }, B: { runs: 30, balls: 36, wickets: 2 }, first_batting_side: 'A', dls_applied: true, dls_target: 60 } });
+    const r = await call({ defaulted: true, defaulted_team_id: TA, defaulted_side: 'A', winner_team_id: TB, winner_side: 'B', walkover_reason: 'Refused to play on' });
+    expect(r.statusCode).toBe(200);
+    expect(storedSummary()).toMatchObject({ defaulted: { team_id: TA, side: 'A' }, result: 'Tigers won (Lions forfeited)' });
+  });
   test('a friendly between names (no teams) is defaulted by side (device pass)', async () => {
     mockSport = { slug: 'tennis', allows_draw: false };
     mockMayDefault = true;

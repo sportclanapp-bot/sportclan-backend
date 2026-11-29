@@ -4422,7 +4422,8 @@ export async function completeMatch(req: Request, res: Response) {
         explicitWinner,
         // F-15: who chased without a toss, and a DLS revised target.
         firstBattingSide: (ss?.first_batting_side as 'A' | 'B' | undefined) ?? null,
-        dlsTarget: ss?.dls_applied ? Number(ss?.dls_target ?? 0) || null : null,
+        // E64 (L3 review): a walkover / retirement / default names its winner — DLS doesn't decide it.
+        dlsTarget: !walkover && ss?.dls_applied ? Number(ss?.dls_target ?? 0) || null : null,
         // N-R7-S128: a one-set volleyball match's sentence gives the set.
         setScores: Array.isArray(ss?.A?.sets) && Array.isArray(ss?.B?.sets) ? { A: (ss.A.sets as unknown[]).map(Number), B: (ss.B.sets as unknown[]).map(Number) } : null,
       });

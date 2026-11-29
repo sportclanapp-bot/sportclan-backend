@@ -234,6 +234,16 @@ export const WICKET_OFF: Readonly<Record<'wide' | 'no_ball', readonly string[]>>
   wide: ['stumped', 'runout', 'hitwicket', 'obstructingthefield', 'handledtheball'],
   no_ball: ['runout', 'obstructingthefield', 'handledtheball', 'hittheballtwice'],
 };
+/**
+ * E64 · NEW-2 (Dipak, 29 Nov 2026: the Laws of Cricket): the ways out that are NOT the bowler's wicket — run out,
+ * the retirements, obstructing the field, handled the ball, hit the ball twice, timed out and "other". They are
+ * still a team wicket and the batter is out. Everything else (bowled, caught, lbw, stumped, hit wicket and the
+ * gully outs) is the bowler's; so is an empty / unknown kind (old logs sent none — kept as it always was).
+ */
+const NOT_THE_BOWLERS = new Set(['runout', 'retired', 'retiredhurt', 'retiredout', 'retirednotout', 'obstructingthefield', 'obstructing', 'handledtheball', 'hittheballtwice', 'timedout', 'other']);
+export function bowlerCredited(wicketType: unknown): boolean {
+  return !NOT_THE_BOWLERS.has(String(wicketType ?? '').toLowerCase().replace(/[^a-z]/g, ''));
+}
 /** P2-001: the balls besides a fair one this dismissal can come off (empty: a fair ball only). */
 export function offBallsFor(kind: unknown): ('wide' | 'no_ball')[] {
   const k = String(kind ?? '').toLowerCase().replace(/[^a-z]/g, '');

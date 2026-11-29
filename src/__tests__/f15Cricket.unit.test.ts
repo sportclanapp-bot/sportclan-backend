@@ -74,7 +74,8 @@ describe('DLS', () => {
   test('completion refuses a named winner the DLS target contradicts', () => {
     const m = src('controllers/matches.controller.ts');
     expect(m).toContain("code: 'DLS_WINNER_MISMATCH'");
-    expect(m).toContain("dlsTarget: ss?.dls_applied ? Number(ss?.dls_target ?? 0) || null : null,");
+    // E64 (L3 review, 29 Nov): a walkover / retirement / default names its winner — DLS reads only a played result.
+    expect(m).toContain("dlsTarget: !walkover && ss?.dls_applied ? Number(ss?.dls_target ?? 0) || null : null,");
   });
 });
 

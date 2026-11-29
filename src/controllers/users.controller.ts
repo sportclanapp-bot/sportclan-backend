@@ -33,7 +33,7 @@ import { shiftForVoided } from '../utils/ratingHistoryShift'; // N-R7-S115
 import { notifyUsers, notifyUser } from '../utils/notify';
 import { stepTimer } from '../utils/stepTimer';
 import { getSport } from '../utils/sportCache';
-import { isDismissal, wicketRuns } from '../utils/cricketRules';
+import { isDismissal, wicketRuns, bowlerCredited } from '../utils/cricketRules';
 import { aggregateGoalPlayers, aggregatePointPlayers } from './scoring.controller';
 
 // SELF-only fields — the full row for /users/me + own-profile writes. Contains
@@ -1890,7 +1890,7 @@ export async function getSportProfile(req: Request, res: Response) {
           const pay: any = e.payload ?? {};
           if (e.event_type !== 'wicket' || pay.bowler_id !== id) continue;
           const wt = String(pay.wicket_type ?? pay.type ?? '').toLowerCase().replace(/[^a-z]/g, '');
-          if (wt !== 'runout' && wt !== 'retired' && wt !== 'retiredhurt' && wt !== 'retiredout' && wt !== 'retirednotout') wkts++;
+          if (bowlerCredited(wt)) wkts++; // E64 NEW-2: the shared rule (run-outs, retirements and the rare outs aren't the bowler's)
         }
         const hs2 = perMatch.size > 0 ? Math.max(...perMatch.values()) : 0;
         sportStats = {

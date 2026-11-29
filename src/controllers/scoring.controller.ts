@@ -25,7 +25,7 @@ import { tiedOnDlsTarget } from '../utils/matchResult';
 import { bestOfFor } from '../utils/matchLength';
 import { carromReplay, carromPieces, CARROM_MAX_PIECES, CARROM_QUEEN_MAX, pointCarromReplay, pointCoinValue, type PointCoin } from '../utils/carromCore';
 import { isKnockoutBracketMatch } from '../utils/knockout';
-import { gameEndSuperOver, superOverWinner, allOutBySide, allowedOnFreeHit, bowlerQuotaDone, extraPenaltyOf, freeHitNext, isBallOfOver, isDismissal, penaltyRunsOf, mainEvents, superOversOf, superOverNumber, cricketSeries, cricketGameEvents, cricketGameOf, sideTotals, wicketRuns, lineupFromPlay, outBatterOf, wicketShapeProblem } from '../utils/cricketRules';
+import { gameEndSuperOver, superOverWinner, allOutBySide, allowedOnFreeHit, bowlerQuotaDone, extraPenaltyOf, freeHitNext, isBallOfOver, isDismissal, penaltyRunsOf, mainEvents, superOversOf, superOverNumber, cricketSeries, cricketGameEvents, cricketGameOf, sideTotals, wicketRuns, lineupFromPlay, outBatterOf, wicketShapeProblem, bowlerCredited } from '../utils/cricketRules';
 import { typedChessBoards, typedMatchPoints, typedPeriodPoints, typedPeriodSport, typedSeriesPoints, typedScoreSport, typedScoreText, typedTiePoints, type TypedSet } from '../utils/typedScore';
 import { FOUL_KINDS, canStartNextPeriodOf } from '../utils/basketballRules';
 import { gameShootout, shootoutKicksOf, shootoutProblem } from '../utils/shootoutRules'; // Stage 15 follow-up
@@ -1665,14 +1665,15 @@ export function aggregateCricketPlayers(
           b.out = true;
           b.dismissal = p.wicket_type || p.type || 'out';
           if (fielderName) b.dismissal_fielder = fielderName;
-          if (bowlName && wt !== 'retiredout') b.dismissal_bowler = bowlName;
+          if (bowlName && wt !== 'retiredout' && (bowlerCredited(wt) || wt === 'runout')) b.dismissal_bowler = bowlName; // E64 NEW-2: not for the rare outs (run-out unchanged)
         }
       }
       if (bowlId) {
         const w = ensure(bowlId, bowlSide, bowlName);
         if (!p.is_extra) w.bowl_balls += 1;
-        // Run-outs / retirements (hurt or out) aren't credited to the bowler.
-        if (wt !== 'runout' && wt !== 'retired' && wt !== 'retiredhurt' && wt !== 'retiredout' && wt !== 'retirednotout') w.bowl_wickets += 1;
+        // Run-outs, retirements and (E64 NEW-2, the Laws) obstructing / handled / hit twice / timed out / other
+        // aren't credited to the bowler — still a team wicket and the batter's out.
+        if (bowlerCredited(wt)) w.bowl_wickets += 1;
       }
       // The fielder is on the BOWLING side — crediting them to the batting side
       // would put a catch in the batting card, which is how a fielding stat gets

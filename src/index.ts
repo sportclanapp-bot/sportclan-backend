@@ -52,7 +52,7 @@ import adminRoutes from './routes/admin.routes';
 import jobsRoutes from './routes/jobs.routes';
 import { revalidateAlways } from './middleware/revalidate';
 import { authenticateToken } from './middleware/auth.middleware';
-import { clientIpKey, rateLimitKey, refreshUserId, isSendOtp } from './middleware/rateLimitKey';
+import { clientIpKey, rateLimitKey, refreshUserId } from './middleware/rateLimitKey';
 import { rateLimitBypassed } from './middleware/rateLimitBypass';
 
 import { sanitizeErrorResponses, globalErrorHandler } from './middleware/errorSanitizer';
@@ -72,7 +72,7 @@ import {
   runWeeklyDigest,
 } from './controllers/features.controller';
 import { dbTimingMiddleware } from './utils/dbTiming';
-import { AUTH_PER_IP_15MIN, makeBudgetLimiters, makeIpCeilingLimiter } from './utils/budgetLimiters';
+import { makeAuthLimiter, makeBudgetLimiters, makeIpCeilingLimiter } from './utils/budgetLimiters';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -156,22 +156,8 @@ app.use(globalLimiter);
 app.use(scoringLimiter);
 app.use(ipCeilingLimiter);
 
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: AUTH_PER_IP_15MIN, // E64-003: 300 (was 20); the per-account password lock stays (auth.controller)
-  // Stays per-IP on purpose: there is no verified identity on a login attempt,
-  // and this is the limiter that actually stops credential stuffing.
-  // Audit #9: a refresh or sign-out with a VALID refresh token isn't a login
-  // attempt — it is budgeted per user (refreshLimiter) and skips this one.
-  // Q13 (21 Nov 2026): asking for a code is not a sign-in try. It has its own limiter (sendOtpLimiter,
-  // SEND_OTP_PER_IP_HOUR) plus the per-number limits; counted here as well, the 21st code asked for on a
-  // club's Wi-Fi within 15 minutes was refused as 'Too many sign-in tries', long before the 50 an hour.
-  skip: (req) => rateLimitBypassed(req) || !!refreshUserId(req) || isSendOtp(req),
-  standardHeaders: true,
-  legacyHeaders: false,
-  handler: limitReply('auth'), // F034: a sentence with the wait, not the default HTML
-  store: new RedisRateLimitStore('auth', 'blocking'),
-});
+// E64-003 / E64 gaps G-07: built in utils/budgetLimiters (makeAuthLimiter) so its test runs the real limiter.
+const authLimiter = makeAuthLimiter(new RedisRateLimitStore('auth', 'blocking'));
 
 /**
  * 28 Sep: the endpoints that CHECK a reset code get their own limits, per IP

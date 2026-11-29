@@ -10,7 +10,7 @@
  *                  point and a script hammering points is still stopped.
  */
 import rateLimit, { type Store } from 'express-rate-limit';
-import { budgetUserId, clientIpKey, rateLimitKey, refreshUserId } from '../middleware/rateLimitKey';
+import { budgetUserId, clientIpKey, rateLimitKey, refreshUserId, isSendOtp } from '../middleware/rateLimitKey';
 import { rateLimitBypassed } from '../middleware/rateLimitBypass';
 import { isScoringWrite, SCORING_PER_USER_MAX } from './scoringBudget';
 import { limitReply } from './limitReply';
@@ -25,6 +25,26 @@ export const PER_IP_MAX = 200;
  * requester / 100 from anywhere (auth.controller, audit #20) and 5 wrong codes (utils/otpCheck).
  */
 export const AUTH_PER_IP_15MIN = 300;
+
+/**
+ * The /auth limiter (moved here from index.ts for E64 gaps G-07, unchanged, so a test can run the real one):
+ * AUTH_PER_IP_15MIN sign-in tries per connection in 15 minutes. Stays per-IP on purpose: there is no verified
+ * identity on a login attempt, and this is the limiter that actually stops credential stuffing.
+ * Audit #9: a refresh or sign-out with a VALID refresh token isn't a login attempt — it is budgeted per user
+ * (refreshLimiter) and skips this one. Q13 (21 Nov 2026): asking for a code is not a sign-in try (its own
+ * limiter, sendOtpLimiter). F034: the reply is a sentence with the wait.
+ */
+export function makeAuthLimiter(store?: Store) {
+  return rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: AUTH_PER_IP_15MIN, // E64-003: 300 (was 20); the per-account password lock stays (auth.controller)
+    skip: (req) => rateLimitBypassed(req) || !!refreshUserId(req) || isSendOtp(req),
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: limitReply('auth'),
+    ...(store ? { store } : {}),
+  });
+}
 /** Abuse ceiling for AUTHENTICATED traffic from one address, so per-user keying
  *  cannot be farmed by minting many accounts behind one IP. Generous enough that
  *  a full team on one Wi-Fi never reaches it. */

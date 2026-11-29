@@ -315,10 +315,19 @@ export async function validateScoringEvent(
     }
     const sos = ss.super_overs ?? [];
     const last = sos[sos.length - 1];
-    if (last?.done && last.winner) {
+    // E64 gaps (L3 review): a wicket off its own extra (a run-out while running a bye that was the super over's 6th
+    // ball, or off a wide / no-ball that ended it) belongs to that super over even though its balls are done — it
+    // is no further ball. Only when the event just before it is that extra, in the same super over.
+    let offItsExtra = false;
+    if (event_type === 'wicket' && payload?.is_extra === true && payload?.off != null && soNo === sos.length && last?.done) {
+      const { data: prev } = await supabase.from('match_events').select('event_type, payload').eq('match_id', matchId).order('created_at', { ascending: false }).limit(1).maybeSingle();
+      const pv = (Array.isArray(prev) ? prev[prev.length - 1] : prev) as { event_type?: string; payload?: Record<string, unknown> } | null;
+      offItsExtra = pv?.event_type === 'extra' && superOverNumber(pv.payload) === soNo && pv.payload?.team_side === payload.team_side;
+    }
+    if (!offItsExtra && last?.done && last.winner) {
       return refuse(409, { error: 'The super over has decided the match — end it.', code: 'SUPER_OVER_DECIDED' });
     }
-    if (soNo > sos.length + 1 || (soNo === sos.length + 1 && sos.length > 0 && !last?.done) || soNo < sos.length || (soNo === sos.length && last?.done)) {
+    if (!offItsExtra && (soNo > sos.length + 1 || (soNo === sos.length + 1 && sos.length > 0 && !last?.done) || soNo < sos.length || (soNo === sos.length && last?.done))) {
       return refuse(409, { error: sos.length && !last?.done ? `Finish super over ${sos.length} first.` : 'That super over isn’t the one being played.', code: 'SUPER_OVER_OUT_OF_ORDER' });
     }
   }

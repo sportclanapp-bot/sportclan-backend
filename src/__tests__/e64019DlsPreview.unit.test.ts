@@ -98,6 +98,16 @@ describe('E64-019 the DLS calculator previews; applying is a separate step', () 
     expect(upd.score_summary.dls_target).toBe(r.body.revisedTarget);
   });
 
+  // E64 gaps G-07 (audit M12): the target itself, worked out by hand (not by calculateDLSTarget):
+  // resources = 100 × (1 − 0.96^overs) × 1.0 (no wickets). Team 1: 22 in 4 overs → r1 = 15.0653.
+  //  · 3 overs left when play stopped, all 3 still to play: nothing lost → 22 + 1 = 23 (the normal target).
+  //  · stopped with 3 left, resumed with 1: lost = r(3) − r(1) = 11.5264 − 4 = 7.5264 → r2 = 7.5389,
+  //    ratio 0.50042 → ceil(22 × 0.50042) + 1 = ceil(11.009) + 1 = 13.
+  test('the revised target, by hand: 23 with nothing lost, 13 with two of the three overs lost', async () => {
+    expect((await call({ ...body, preview: true })).body.revisedTarget).toBe(23);
+    expect((await call({ ...body, team2_overs_remaining: 1, preview: true })).body.revisedTarget).toBe(13);
+  });
+
   test('preview and apply give the same target', async () => {
     const p = await call({ ...body, preview: true });
     const a = await call(body);

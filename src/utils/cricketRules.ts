@@ -224,15 +224,21 @@ export function outBatterOf(p: { batsman_id?: unknown; batsman_name?: unknown; o
 }
 
 /**
- * F141 · a wicket off a wide or a no-ball (Laws 21, 22): the wide or no-ball is its own extra
- * event (penalty and runs), then the wicket, `is_extra` (no ball of the over), says `off`.
+ * F141 · a wicket off a wide or a no-ball (Laws 21, 22) — and (E64 gaps G-05) a run-out while running byes /
+ * leg-byes: the extra is its own event (a wide / no-ball's penalty and runs; a bye's runs, a ball of the over), then
+ * the wicket, `is_extra` (no further ball), says `off`.
  * Off a wide a batter can be stumped, run out, out hit wicket or obstructing the field; off a no-ball
  * run out, obstructing the field or hit the ball twice (P2-001, Laws 21.18 / 22.7; handled the ball is
  * part of obstructing since 2017). Only a run-out can be of the non-striker. Null when the wicket is possible.
  */
-export const WICKET_OFF: Readonly<Record<'wide' | 'no_ball', readonly string[]>> = {
+export type WicketOff = 'wide' | 'no_ball' | 'bye' | 'leg_bye';
+export const WICKET_OFF: Readonly<Record<WicketOff, readonly string[]>> = {
   wide: ['stumped', 'runout', 'hitwicket', 'obstructingthefield', 'handledtheball'],
   no_ball: ['runout', 'obstructingthefield', 'handledtheball', 'hittheballtwice'],
+  // E64 gaps G-05 (Dipak approved, 30 Nov 2026): run out while the batters run byes / leg-byes — the bye is the
+  // delivery (its runs are extras), the run-out follows it as no further ball.
+  bye: ['runout'],
+  leg_bye: ['runout'],
 };
 /**
  * E64 · NEW-2 (Dipak, 29 Nov 2026: the Laws of Cricket): the ways out that are NOT the bowler's wicket — run out,
@@ -245,9 +251,9 @@ export function bowlerCredited(wicketType: unknown): boolean {
   return !NOT_THE_BOWLERS.has(String(wicketType ?? '').toLowerCase().replace(/[^a-z]/g, ''));
 }
 /** P2-001: the balls besides a fair one this dismissal can come off (empty: a fair ball only). */
-export function offBallsFor(kind: unknown): ('wide' | 'no_ball')[] {
+export function offBallsFor(kind: unknown): WicketOff[] {
   const k = String(kind ?? '').toLowerCase().replace(/[^a-z]/g, '');
-  return (['wide', 'no_ball'] as const).filter((o) => WICKET_OFF[o].includes(k));
+  return (['wide', 'no_ball', 'bye', 'leg_bye'] as const).filter((o) => WICKET_OFF[o].includes(k));
 }
 const OFF_BALL_WORDS: Record<string, string> = { runout: 'Run out', stumped: 'Stumped', hitwicket: 'Hit wicket', obstructingthefield: 'Obstructing the field', handledtheball: 'Handled the ball', hittheballtwice: 'Hit the ball twice' };
 /** The question the pad asks after the kind: "Run out off which ball?". */
@@ -258,9 +264,9 @@ export function offBallTitle(kind: unknown): string {
 export function wicketShapeProblem(p: { wicket_type?: unknown; off?: unknown; batsman_id?: unknown; out_batsman_id?: unknown; is_extra?: unknown } | null | undefined): string | null {
   const k = String(p?.wicket_type ?? '').toLowerCase().replace(/[^a-z]/g, '');
   if (p?.off != null) {
-    if (p.off !== 'wide' && p.off !== 'no_ball') return 'A wicket can be off a wide or a no-ball — nothing else.';
-    if (!WICKET_OFF[p.off].includes(k)) return p.off === 'wide' ? 'Off a wide a batter can only be stumped, run out, out hit wicket or obstructing the field.' : 'Off a no-ball a batter can only be run out, out obstructing the field or hit the ball twice.';
-    if (p.is_extra !== true) return 'A wicket off a wide or a no-ball is no ball of the over.';
+    if (p.off !== 'wide' && p.off !== 'no_ball' && p.off !== 'bye' && p.off !== 'leg_bye') return 'A wicket can be off a wide, a no-ball, byes or leg-byes — nothing else.';
+    if (!WICKET_OFF[p.off].includes(k)) return p.off === 'wide' ? 'Off a wide a batter can only be stumped, run out, out hit wicket or obstructing the field.' : p.off === 'no_ball' ? 'Off a no-ball a batter can only be run out, out obstructing the field or hit the ball twice.' : 'Off byes or leg-byes a batter can only be run out.';
+    if (p.is_extra !== true) return 'A wicket off a wide, a no-ball, byes or leg-byes is no ball of the over.';
   }
   if (p?.out_batsman_id != null) {
     if (k !== 'runout') return 'Only a run-out can be of the batter at the other end.';

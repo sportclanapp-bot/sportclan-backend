@@ -2814,7 +2814,9 @@ export async function answerUmpireOffer(req: Request, res: Response) {
     if (error) return res.status(500).json({ error: sanitizeError(error) });
     if (!data) return res.status(409).json({ error: hasOfficial(off) });
     try {
-      await notifyUser({ userId: offerBy, type: 'match_official_named', title: `You’re the ${off.toLowerCase()}`, body: `Your offer was accepted: you’re the ${off.toLowerCase()} for ${label}. You can score it in the app.`, data: { matchId: id, screen: 'MatchDetail' } });
+      // E64-025: when and where.
+      const slot = fixtureSlotWords((data as { scheduled_at?: string | null }).scheduled_at, (data as { ground_label?: string | null }).ground_label);
+      await notifyUser({ userId: offerBy, type: 'match_official_named', title: `You’re the ${off.toLowerCase()}`, body: `Your offer was accepted: you’re the ${off.toLowerCase()} for ${label}${slot ? ` on ${slot}` : ''}. You can score it in the app.`, data: { matchId: id, screen: 'MatchDetail' } });
     } catch { /* best-effort */ }
     return res.json({ match: data, accepted: true });
   } catch (e) {
@@ -3054,7 +3056,7 @@ export async function setMatchOfficials(req: Request, res: Response) {
           userId: v,
           type: 'match_official_assigned',
           title: k === 'umpire_id' ? `You’re the ${offLc}` : 'You’re the scorer',
-          body: `You’ve been named ${k === 'umpire_id' ? offLc : 'scorer'} for ${label}. You can score it in the app.`,
+          body: `You’ve been named ${k === 'umpire_id' ? offLc : 'scorer'} for ${label}${slot ? ` on ${slot}` : ''}. You can score it in the app.`, // E64-025: when and where
           data: { matchId: id, screen: 'MatchDetail' },
         });
       } catch {

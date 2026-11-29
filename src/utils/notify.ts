@@ -51,6 +51,7 @@ const PREF_CATEGORY: Record<string, string> = {
   // challenge is a direct, actionable request to one person — the sibling of a
   // team join request — and must always arrive.)
   match_scheduled: 'matches',
+  knockout_next: 'matches', // E64-025: through to the next round — match news
   tournament_updated: 'matches',
   score_update: 'matches',
   smart_match: 'matches',

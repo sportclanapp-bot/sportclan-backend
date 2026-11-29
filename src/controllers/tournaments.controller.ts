@@ -89,6 +89,7 @@ import { settingsRefusal, storedSettings, settingsOf, tiebreakRefusal, storedTie
 import { CONSOLATION_ONLY, consolationWaiting, drawLinkProblem, enterInto, luckyLosers, onKnockoutDecided, qualifyingPending } from '../utils/drawLinks';
 import { promoteWaitlist } from '../utils/waitlist';
 import { tellOrganisers } from '../utils/organiserNotices';
+import { fixtureSlotWords } from '../utils/fixtureSlot';
 import { drawOrder } from '../utils/drawOrder';
 import { sharedScheduleFor } from '../utils/sharedCourts';
 import { fillEntryLineups, doublesRulesSport } from '../utils/entryLineups';
@@ -4174,6 +4175,88 @@ async function advanceTournamentWinnerInner(matchId: string): Promise<void> {
       .eq('tournament_id', m.tournament_id).eq('team_id', other).eq('status', 'withdrawn').maybeSingle();
     if (gone) await walkoverOnWithdraw(m.tournament_id, other);
   }
+  // E64-025: the winners hear their next match — who, when and where (a bye's winner isn't told;
+  // it hasn't played). Best-effort: the bracket has moved on whatever happens here.
+  if (m.team_a_id && m.team_b_id) {
+    try { await tellThroughToNext(m as NextNoticeFrom, winnerId, winnerName ?? null); } catch { /* best-effort */ }
+  }
+}
+
+type NextNoticeFrom = { id: string; tournament_id: string; next_match_id: string | null; next_slot: string | null };
+
+/**
+ * E64-025 · after a knockout win: "Through to the Quarter-final · Hadapsar Hawks v Lonavala Lions ·
+ * Sun 6 Dec · 5:20 pm · Baner 1" to the winning team's players (and captain). When the other side
+ * isn't decided yet it says whose winner they'll meet; when it is (the second team to arrive), the
+ * team already waiting hears its opponent too. The final's winner is the champion (its own notice).
+ */
+async function tellThroughToNext(m: NextNoticeFrom, winnerId: string, winnerName: string | null): Promise<void> {
+  if (!m.next_match_id) return;
+  const { data: next } = await supabase.from('matches')
+    .select('id, tournament_id, round, status, team_a_id, team_b_id, team_a_name, team_b_name, scheduled_at, ground_label, bracket, third_place, voided_at')
+    .eq('id', m.next_match_id).maybeSingle();
+  // Taken by walkover meanwhile (the other side withdrew): that win sends its own notice.
+  if (!next || next.status !== 'scheduled' || (next as { voided_at?: string | null }).voided_at) return;
+  const mine = m.next_slot === 'A' ? 'a' : 'b';
+  const theirs = mine === 'a' ? 'b' : 'a';
+  if ((next as Record<string, unknown>)[`team_${mine}_id`] !== winnerId) return; // overwritten meanwhile
+  const [{ data: t }, { data: top }] = await Promise.all([
+    supabase.from('tournaments').select('name, settings').eq('id', m.tournament_id).maybeSingle(),
+    // The bracket's last round (its final), among the same bracket's matches.
+    (() => {
+      let q: any = supabase.from('matches').select('round').eq('tournament_id', m.tournament_id).is('group_label', null).is('voided_at', null);
+      q = (next as { bracket?: string | null }).bracket ? q.eq('bracket', (next as { bracket: string }).bracket) : q.is('bracket', null);
+      return q.order('round', { ascending: false }).limit(1).maybeSingle();
+    })(),
+  ]);
+  const tName = (t as { name?: string | null } | null)?.name ?? 'the tournament';
+  const qualifying = !!settingsOf(t as { settings?: unknown }).qualifying;
+  const round = Number((next as { round?: number | null }).round ?? 0);
+  const lastRound = Math.max(round, Number((top as { round?: number | null } | null)?.round ?? round));
+  const stage = knockoutRoundWords(lastRound - round, round, qualifying);
+  const slot = fixtureSlotWords((next as { scheduled_at?: string | null }).scheduled_at, (next as { ground_label?: string | null }).ground_label);
+  const meId = winnerId;
+  const meName = winnerName ?? ((next as Record<string, unknown>)[`team_${mine}_name`] as string | null) ?? 'Your team';
+  const otherId = ((next as Record<string, unknown>)[`team_${theirs}_id`] as string | null) ?? null;
+  const otherName = ((next as Record<string, unknown>)[`team_${theirs}_name`] as string | null) ?? null;
+  const where = slot ? ` · ${slot}` : '';
+  const membersOf = async (teamId: string) => {
+    const rows = await allRows<{ user_id: string | null }>(() => supabase.from('team_members').select('user_id').eq('team_id', teamId));
+    return rows.map((r) => r.user_id).filter((x): x is string => !!x);
+  };
+  const data = { tournamentId: m.tournament_id, matchId: next.id as string };
+  if (otherId) {
+    await notifyUsers(await membersOf(meId), {
+      type: 'knockout_next', title: `Through to the ${stage} · ${tName}`,
+      body: `${meName} v ${otherName ?? 'your opponent'}${where}.`, data,
+    });
+    // The team that was waiting now knows its opponent.
+    await notifyUsers(await membersOf(otherId), {
+      type: 'knockout_next', title: `Your ${stage} opponent · ${tName}`,
+      body: `${otherName ?? 'Your team'} v ${meName}${where}.`, data,
+    });
+    return;
+  }
+  // Not decided yet: whose winner — the match feeding the other place.
+  const { data: feeder } = await supabase.from('matches').select('id, team_a_name, team_b_name, team_a_id, team_b_id')
+    .eq('next_match_id', next.id).eq('next_slot', theirs.toUpperCase()).neq('id', m.id).is('voided_at', null).limit(1).maybeSingle();
+  const fa = (feeder as { team_a_name?: string | null } | null)?.team_a_name;
+  const fb = (feeder as { team_b_name?: string | null } | null)?.team_b_name;
+  const known = (x: string | null | undefined) => !!x && x !== 'TBD' && x !== 'BYE';
+  const opp = known(fa) && known(fb) ? `the winner of ${fa} v ${fb}` : 'an opponent still to be decided';
+  await notifyUsers(await membersOf(meId), {
+    type: 'knockout_next', title: `Through to the ${stage} · ${tName}`,
+    body: `${meName} v ${opp}${where}. We’ll tell you when your opponent is decided.`, data,
+  });
+}
+
+/** E64-025: the round a knockout match is in, as a notice says it ("Quarter-final", "Round of 16"). */
+export function knockoutRoundWords(fromEnd: number, round: number, qualifying = false): string {
+  if (qualifying) return fromEnd <= 0 ? 'final qualifying round' : `qualifying round ${round}`;
+  if (fromEnd <= 0) return 'Final';
+  if (fromEnd === 1) return 'Semi-final';
+  if (fromEnd === 2) return 'Quarter-final';
+  return `Round of ${2 ** (fromEnd + 1)}`;
 }
 
 type SemiRow = { tournament_id: string; next_match_id: string | null; match_no: number | null; team_a_id: string | null; team_b_id: string | null; team_a_name: string | null; team_b_name: string | null };

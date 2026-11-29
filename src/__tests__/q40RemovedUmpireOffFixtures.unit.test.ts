@@ -38,7 +38,7 @@ beforeEach(() => {
 test('the organiser removes the umpire → off every unfinished fixture (events too), finished ones kept', async () => {
   const r = res();
   await removeTournamentOfficial({ userId: ORG, params: { id: T, officialId: 'o1' } } as any, r);
-  expect(r.body).toEqual({ success: true, fixtures_cleared: 3 });
+  expect(r.body).toMatchObject({ success: true, fixtures_cleared: 3 }); // E64-024: + the fixtures (unofficiated)
   const byId = Object.fromEntries(db.tables.matches.map((x: any) => [x.id, x]));
   expect([byId.m1.umpire_id, byId.m2.umpire_id, byId.m4.scorer_id]).toEqual([null, null, null]);
   expect(byId.m3.umpire_id).toBe(UMP); // finished: the record keeps who umpired
@@ -49,6 +49,6 @@ test('someone who still holds another official role in the tournament keeps thei
   db.tables.tournament_officials.push({ id: 'o2', tournament_id: T, user_id: UMP, role: 'scorer' });
   const r = res();
   await removeTournamentOfficial({ userId: ORG, params: { id: T, officialId: 'o1' } } as any, r);
-  expect(r.body).toEqual({ success: true, fixtures_cleared: 0 });
+  expect(r.body).toMatchObject({ success: true, fixtures_cleared: 0 });
   expect(db.tables.matches.find((x: any) => x.id === 'm1')?.umpire_id).toBe(UMP);
 });

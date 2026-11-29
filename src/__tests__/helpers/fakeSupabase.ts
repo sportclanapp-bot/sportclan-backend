@@ -10,6 +10,8 @@ type Row = Record<string, any>;
 type Filter = (r: Row) => boolean;
 /** A column, or an embedded table's ("match.sport_id"), as PostgREST filters them. */
 const at = (r: Row, c: string): any => {
+  // E64-024: a json key as text ("data->>matchId"), as PostgREST filters it.
+  if (c.includes('->>')) { const [col, key] = c.split('->>'); const v = r[col!]?.[key!]; return v == null ? null : String(v); }
   if (!c.includes('.')) return r[c];
   // Through a list (an embedded one-to-many): every value along it.
   return c.split('.').reduce((o: any, k) => (Array.isArray(o) ? o.flatMap((x) => { const v = x?.[k]; return Array.isArray(v) ? v : [v]; }) : o?.[k]), r);

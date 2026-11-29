@@ -193,6 +193,26 @@ type RowBuild = { refusal: Record<string, unknown> } | { row: Record<string, unk
  * parent of a tournament with events (`parent` — the events carry the format,
  * size and rules, so those aren't asked of it) and each event.
  */
+/** E64-002: a tournament's (and its events') unplayed matches take its city. */
+export async function moveUnplayedMatchesToCity(tournamentId: string, isParent: boolean, cityId: string | null): Promise<void> {
+  const ids = [tournamentId];
+  if (isParent) {
+    const evs = await allRows<{ id: string }>(() => supabase.from('tournaments').select('id').eq('parent_id', tournamentId));
+    ids.push(...evs.map((e) => e.id));
+  }
+  for (let i = 0; i < ids.length; i += IN_CHUNK) {
+    await supabase.from('matches').update({ city_id: cityId }).in('tournament_id', ids.slice(i, i + IN_CHUNK))
+      .in('status', ['scheduled', 'live']).is('voided_at', null);
+  }
+}
+
+/** E64-002: a city of the list by its id (null for one that isn't there). */
+async function cityById(cityId: unknown): Promise<{ id: string; name: string } | null> {
+  if (typeof cityId !== 'string' || !isUuid(cityId)) return null;
+  const { data } = await supabase.from('cities').select('id, name').eq('id', cityId).maybeSingle();
+  return (data as { id: string; name: string } | null) ?? null;
+}
+
 async function tournamentRowFrom(body: Record<string, any>, kind: 'single' | 'parent' | 'event'): Promise<RowBuild> {
   const {
     sport_id,
@@ -246,6 +266,14 @@ async function tournamentRowFrom(body: Record<string, any>, kind: 'single' | 'pa
   // Validate format (SC-37) — unknown enum previously 500'd on insert.
   if (!isValidTournamentFormat(format)) {
     return bad({ error: `Invalid format. Must be one of: ${TOURNAMENT_FORMATS.join(', ')}` });
+  }
+  // E64-002: the city is one from the list, stored with its name (a bad id failed the insert: a 500).
+  // An event takes its tournament's, already checked.
+  let cityName: string | null = city || null;
+  if (kind !== 'event' && city_id != null && city_id !== '') {
+    const found = await cityById(city_id);
+    if (!found) return bad({ error: 'That city isn’t on the list. Pick it from the list.', code: 'INVALID_CITY' });
+    cityName = found.name;
   }
   const parent = kind === 'parent';
   const haBad = parent ? null : homeAwayRefusal(format, home_away);
@@ -360,7 +388,7 @@ async function tournamentRowFrom(body: Record<string, any>, kind: 'single' | 'pa
       description: description || null,
       format,
       city_id: city_id || null,
-      city: city || null,
+      city: cityName,
       venue: venue || null,
       start_date: start_date || null,
       end_date: end_date || null,
@@ -1727,7 +1755,7 @@ export async function updateTournament(req: Request, res: Response) {
     const { id } = req.params;
     const { data: tournament } = await supabase
       .from('tournaments')
-      .select('created_by, status, name, start_date, end_date, venue, format, fixtures_generated, sport_id, settings, tiebreaker_rules, sport_metadata, num_groups, group_size, qualifiers_per_group, max_teams, registration_deadline, parent_id, is_parent, event_label, entry_kind, daily_start_time, daily_end_time, match_duration_minutes, buffer_minutes, ground_count, ground_names, updated_at')
+      .select('created_by, status, name, start_date, end_date, venue, city_id, format, fixtures_generated, sport_id, settings, tiebreaker_rules, sport_metadata, num_groups, group_size, qualifiers_per_group, max_teams, registration_deadline, parent_id, is_parent, event_label, entry_kind, daily_start_time, daily_end_time, match_duration_minutes, buffer_minutes, ground_count, ground_names, updated_at')
       .eq('id', id)
       .maybeSingle();
     if (!tournament) return res.status(404).json({ error: 'Tournament not found' });
@@ -2066,6 +2094,16 @@ export async function updateTournament(req: Request, res: Response) {
     for (const k of ['start_date', 'end_date', 'registration_deadline', 'city_id', 'daily_start_time', 'daily_end_time', 'prize_pool']) {
       if (update[k] === '') update[k] = null; // BUILD 1.15: a cleared prize is no prize, not a cast error
     }
+    // E64-002: a city from the list, with its name; cleared, the name goes too. (An event's was taken
+    // out above — it's its tournament's.)
+    if ('city_id' in update) {
+      if (update.city_id == null) update.city = null;
+      else {
+        const found = await cityById(update.city_id);
+        if (!found) return res.status(400).json({ error: 'That city isn’t on the list. Pick it from the list.', code: 'INVALID_CITY' });
+        update.city = found.name;
+      }
+    }
     // SC-86: don't let a tournament be marked completed while matches are still
     // scheduled/live — that crowns a champion with an unplayed bracket.
     if (update.status === 'completed' && (await hasUnplayedFixtures(id))) {
@@ -2096,6 +2134,11 @@ export async function updateTournament(req: Request, res: Response) {
     }
     if (crownedChampion) {
       inBackground(notifyTournamentChampion(id, crownedChampion.id, crownedChampion.name, tournament.name ?? null), 'notifyTournamentChampion'); // audit #99
+    }
+    // E64-002: a new city goes to the matches still to be played (and its events' too), so they're
+    // its nearby matches; a played one keeps the city it was played in.
+    if ('city_id' in update && (update.city_id ?? null) !== ((tournament as { city_id?: string | null }).city_id ?? null)) {
+      try { await moveUnplayedMatchesToCity(String(id), !!fam.is_parent, update.city_id ?? null); } catch { /* the tournament's own city is saved */ }
     }
 
     // Attribution: this cancel/complete was authorized ONLY by is_admin (not the

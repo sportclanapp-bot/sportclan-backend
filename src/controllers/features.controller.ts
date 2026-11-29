@@ -835,6 +835,9 @@ async function potwCandidates(hide: boolean): Promise<PotwCandidate[]> {
 // GET /matches/nearby?city_id=X
 // ────────────────────────────────────────────────────────────────────────────
 
+/** E64-002: a scheduled match stays "nearby" this long after its start (DISCOVERY_GRACE_HOURS, SC-441). */
+const NEARBY_GRACE_HOURS = 6;
+
 export async function getNearbyMatches(req: Request, res: Response) {
   const userId = req.userId;
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
@@ -854,16 +857,27 @@ export async function getNearbyMatches(req: Request, res: Response) {
     const endOfWeek = new Date(now.getTime() + 7 * 86400000);
     const endOfMonth = new Date(now.getTime() + 30 * 86400000);
 
-    let nearbyQ = supabase
-      .from('matches')
-      .select('id, sport_id, team_a_name, team_b_name, scheduled_at, venue, status, is_open, players_needed')
-      .eq('city_id', cityId)
-      .in('status', ['scheduled', 'live'])
-      .order('scheduled_at', { ascending: true })
-      .limit(50);
-    if (await hideTestFor(userId)) nearbyQ = excludeTest(nearbyQ); // B03 (V245, D3)
-    const { data: matches, error } = await nearbyQ;
-    if (error) return res.status(500).json({ error: sanitizeError(error) });
+    // E64-002: a tournament's fixtures carry its city now (63 for a 64-team draw). This read stopped at
+    // 50, oldest first — a fixture left unplayed weeks ago took a place, and a day of 32 fixtures pushed
+    // the rest out. Now every match of the next 30 days (past 1,000 rows), live ones whenever they began,
+    // scheduled ones from the 6-hour grace on (as the other discovery lists, SC-441).
+    const hideTest = await hideTestFor(userId);
+    const cols = 'id, sport_id, tournament_id, team_a_name, team_b_name, scheduled_at, venue, status, is_open, players_needed';
+    const inCity = (status: string) => {
+      const q = supabase.from('matches').select(cols).eq('city_id', cityId).eq('status', status).lte('scheduled_at', endOfMonth.toISOString());
+      return hideTest ? excludeTest(q) : q; // B03 (V245, D3)
+    };
+    const graceIso = new Date(now.getTime() - NEARBY_GRACE_HOURS * 3600_000).toISOString();
+    let matches: Array<{ sport_id: string; scheduled_at: string | null }>;
+    try {
+      const [live, scheduled] = await Promise.all([
+        allRows<{ sport_id: string; scheduled_at: string | null }>(() => inCity('live')),
+        allRows<{ sport_id: string; scheduled_at: string | null }>(() => inCity('scheduled').gte('scheduled_at', graceIso)),
+      ]);
+      matches = [...live, ...scheduled].sort((a, b) => String(a.scheduled_at ?? '').localeCompare(String(b.scheduled_at ?? '')));
+    } catch (error) {
+      return res.status(500).json({ error: sanitizeError(error as never) });
+    }
 
     // SC-335: drop matches in out-of-scope sports (kabaddi/athletics).
     const activeIds = await activeSportIds();

@@ -547,6 +547,12 @@ export async function createMatch(req: Request, res: Response) {
     if (team_a_id && team_b_id && team_a_id === team_b_id) {
       return res.status(400).json({ error: 'A team can’t play itself — pick two different teams.', code: 'SAME_TEAM' });
     }
+    // E64-002: a match added to a tournament is in the tournament's city (unless it says another).
+    let matchCityId = city_id || null;
+    if (!matchCityId && tournament_id) {
+      const { data: tc } = await supabase.from('tournaments').select('city_id').eq('id', tournament_id).maybeSingle();
+      matchCityId = (tc as { city_id?: string | null } | null)?.city_id ?? null;
+    }
     const { data, error } = await supabase
       .from('matches')
       .insert({
@@ -558,7 +564,7 @@ export async function createMatch(req: Request, res: Response) {
         team_b_name: singlesSides ? singlesSides.bName : sides?.b ?? null,
         scheduled_at: scheduled_at || null,
         venue: cleanVenue,
-        city_id: city_id || null,
+        city_id: matchCityId,
         format: storedFormat,
         overs: storedOvers,
         // BUILD 2.1: every new match carries its rules as data.

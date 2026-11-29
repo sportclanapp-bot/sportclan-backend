@@ -4,6 +4,7 @@ import { deciderAfterResult } from './decider.controller';
 import { hubHolderElsewhere, hubRefusal } from '../utils/hubReadOnly';
 import { inBackground } from '../utils/background';
 import { matchNamesForNotice } from '../utils/matchNames';
+import { addOnce, resultFollowerIds } from '../utils/follows';
 import { countParticipantsByMatch, countsForUser, isByeMatch } from '../utils/matchCounts';
 import { requestKeyOf, isUniqueClash } from '../utils/idempotency';
 import { escapeLike, orIlikeContains } from '../utils/likeSearch';
@@ -4695,6 +4696,10 @@ export async function completeMatch(req: Request, res: Response) {
           // a chief referee — is told to its organisers too (they heard nothing).
           const organisers = match.tournament_id && (walkover || defaulted || retired) ? await tournamentOrganiserIds(match.tournament_id as string).catch(() => [] as string[]) : [];
           const audience = Array.from(new Set([...players, ...followers, ...organisers]));
+          // E64-023: whoever follows the tournament or either team hears it too (once each). Gated
+          // by the Matches switch like the rest (match_result is a Matches notice); notifyUsers
+          // sends a big fan-out in chunks.
+          addOnce(audience, await resultFollowerIds(match));
           if (audience.length > 0) {
             const names = await matchNamesForNotice(match);
             void notifyUsers(audience, {

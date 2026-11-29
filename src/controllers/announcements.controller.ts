@@ -3,6 +3,7 @@
  *   GET    /tournaments/:id/announcements?offset=&limit=   newest first, paged (20)
  *   POST   /tournaments/:id/announcements { body }         the organiser posts (1–1000 characters);
  *          every entrant's players, the co-organisers and the officials get it as a push
+ *          (E64-023: and the tournament's followers, once each)
  *   DELETE /tournaments/:id/announcements/:aid             the organiser takes one down (soft delete)
  * A tournament made of events: an announcement on the tournament reaches every
  * event's entrants, and each event's page shows the tournament's announcements too.
@@ -14,6 +15,7 @@ import { selectAllIn } from '../utils/selectAll';
 import { isTournamentOrganiser } from '../utils/tournamentAuth';
 import { familyIds, rootTournamentId } from '../utils/tournamentEvents';
 import { notifyUsers } from '../utils/notify';
+import { tournamentFollowerIds, notifyFollowers } from '../utils/follows';
 
 export const BODY_MAX = 1000;
 const PAGE = 20;
@@ -87,13 +89,20 @@ export async function postAnnouncement(req: Request, res: Response) {
     const root = await rootTournamentId(id);
     const scope = id === root ? ids : [id];
     const audience = (await tournamentAudience(root, scope, ids)).filter((u) => u !== userId);
-    void notifyUsers(audience, {
+    const notice = {
       type: 'tournament_announcement',
       title: `📣 ${(t as { name?: string }).name ?? 'Tournament'}`,
       body: body.length > 180 ? `${body.slice(0, 177)}…` : body,
       data: { tournamentId: id },
-    }, { actorId: userId });
-    return res.status(201).json({ announcement: row, told: audience.length });
+    };
+    void notifyUsers(audience, notice, { actorId: userId });
+    // E64-023: and the tournament's followers (on the tournament made of events: every event's too),
+    // never twice to someone already told above; a follower's copy minds their Matches switch.
+    const followers = (await tournamentFollowerIds(id, { wholeFamily: id === root })).filter((u) => u !== userId);
+    const inAudience = new Set(audience);
+    const newFollowers = followers.filter((u) => !inAudience.has(u));
+    if (newFollowers.length) void notifyFollowers(newFollowers, audience, notice, { actorId: userId }).catch(() => undefined);
+    return res.status(201).json({ announcement: row, told: audience.length + newFollowers.length });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }

@@ -187,12 +187,6 @@ function groupsEditRefusal(
 
 type RowBuild = { refusal: Record<string, unknown> } | { row: Record<string, unknown> };
 
-/**
- * A create body's checks and the row it inserts (everything but the entry code
- * and the creator). Badminton gap 1: the same checks make a tournament, the
- * parent of a tournament with events (`parent` — the events carry the format,
- * size and rules, so those aren't asked of it) and each event.
- */
 /** E64-002: a tournament's (and its events') unplayed matches take its city. */
 export async function moveUnplayedMatchesToCity(tournamentId: string, isParent: boolean, cityId: string | null): Promise<void> {
   const ids = [tournamentId];
@@ -213,6 +207,12 @@ async function cityById(cityId: unknown): Promise<{ id: string; name: string } |
   return (data as { id: string; name: string } | null) ?? null;
 }
 
+/**
+ * A create body's checks and the row it inserts (everything but the entry code
+ * and the creator). Badminton gap 1: the same checks make a tournament, the
+ * parent of a tournament with events (`parent` — the events carry the format,
+ * size and rules, so those aren't asked of it) and each event.
+ */
 async function tournamentRowFrom(body: Record<string, any>, kind: 'single' | 'parent' | 'event'): Promise<RowBuild> {
   const {
     sport_id,

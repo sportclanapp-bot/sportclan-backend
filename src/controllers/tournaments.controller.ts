@@ -73,6 +73,7 @@ import { withWalkoverScore, walkoverScoreless } from '../utils/walkoverScore';
 import { DEFAULT_OVERS } from '../utils/cricketRules';
 import { legacyFromRules, rulesOf, stageRules, tournamentRulesRefusal, normalizeRules, STAGE_KEYS, SPORT_SLOT_MINUTES, slotMinutes, type MatchRules, type Stage } from '../utils/matchRules';
 import { lengthKey } from '../utils/matchLength';
+import { groundClashes, type GroundClash } from '../utils/groundClash';
 import { groupsDrawRefusal, planGroups } from '../utils/groupsPlan';
 import {
   buildSchedule, timeToMinutes, keyOf, formatSlotIst,
@@ -2718,7 +2719,7 @@ export async function updateFixtures(req: Request, res: Response) {
 
     const { data: tournament } = await supabase
       .from('tournaments')
-      .select('created_by')
+      .select('created_by, sport_id, match_duration_minutes, match_rules')
       .eq('id', id)
       .maybeSingle();
     if (!tournament) return res.status(404).json({ error: 'Tournament not found' });
@@ -2730,6 +2731,13 @@ export async function updateFixtures(req: Request, res: Response) {
     const results: any[] = [];
     const blocked: string[] = [];
     const warnings: string[] = []; // SC-scheduling: soft team-double-book warnings (never block)
+    // E64-014: a fixture put on a ground another fixture holds at that time (saved, and said).
+    const clashes: GroundClash[] = [];
+    let lengthMin: number | null = null;
+    const matchMinutes = async (): Promise<number> => {
+      if (lengthMin == null) lengthMin = tournamentMatchMinutes(tournament, normSportSlug((await getSport(String((tournament as { sport_id?: string }).sport_id)))?.slug));
+      return lengthMin;
+    };
     // B08-F10: an item the server did not apply says why. It used to be dropped
     // silently — the modal closed as if it had saved.
     const skipped: Array<{ id: string | null; reason: string }> = [];
@@ -2898,6 +2906,24 @@ export async function updateFixtures(req: Request, res: Response) {
           }
         }
       }
+      // E64-014: a move onto a ground another fixture of this tournament holds at that time (their
+      // slots overlap: they start less than a match length apart). SOFT, like the team double-book:
+      // saved — an older app's save works as before — and said in `warnings` (every app shows them)
+      // and `clashes` (the new editor asked "Save anyway?" first, so it doesn't say it twice).
+      if (('scheduled_at' in patch || 'ground_label' in patch) && data.scheduled_at && data.ground_label) {
+        try {
+          const len = await matchMinutes();
+          const t0 = Date.parse(String(data.scheduled_at));
+          const near = await allRows(() => supabase
+            .from('matches')
+            .select('id, scheduled_at, ground_label, status, voided_at, team_a_name, team_b_name')
+            .eq('tournament_id', id)
+            .neq('id', fixtureId)
+            .gt('scheduled_at', new Date(t0 - len * 60_000).toISOString())
+            .lt('scheduled_at', new Date(t0 + len * 60_000).toISOString()));
+          for (const c of groundClashes(data, near, len)) { clashes.push(c); warnings.push(c.message); }
+        } catch { /* a warning only — the move is saved */ }
+      }
       if (clearing) {
         // B08-F10: take the old winner back out of the next round while that
         // match hasn't started (SC-23 above refused it otherwise).
@@ -2948,6 +2974,7 @@ export async function updateFixtures(req: Request, res: Response) {
       fixtures: results,
       blocked: blocked.length ? blocked : undefined,
       warnings: warnings.length ? warnings : undefined,
+      clashes: clashes.length ? clashes : undefined, // E64-014
       skipped: skipped.length ? skipped : undefined,
     });
   } catch {
@@ -4406,6 +4433,12 @@ export function withNewPoints(slug: string | null | undefined, format: string | 
   if (sportKeyOf(slug) !== 'football' || settings?.points) return settings;
   if (!['league', 'round_robin', 'groups_knockout', 'swiss'].includes(String(format ?? ''))) return settings;
   return { ...(settings ?? { v: 1 }), points: storedPoints(pointsPresetFor('football')) };
+}
+
+/** E64-014: a tournament's match length, as the scheduler reads it — its own, else its format's, else its sport's standard, else an hour. */
+export function tournamentMatchMinutes(t: { match_duration_minutes?: unknown; match_rules?: unknown }, sportSlug: string | null | undefined): number {
+  const fromFormat = sportSlug ? slotMinutes(sportSlug, (t.match_rules as { default?: Partial<MatchRules> } | null)?.default ?? null) : null;
+  return Number(t.match_duration_minutes) || fromFormat || (sportSlug ? SPORT_SLOT_MINUTES[lengthKey(sportSlug)] : null) || 60;
 }
 
 export function buildTournamentScheduleConfig(

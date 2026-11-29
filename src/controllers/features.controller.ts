@@ -495,7 +495,7 @@ export function seatsWords(seats: ClearedSeat[], officialWord: string): string {
   const first = seats[0]!;
   const role = first.seat === 'umpire' ? officialWord.toLowerCase() : 'scorer';
   const rest = seats.length - 1;
-  return `the ${role} for ${first.label}${first.when ? ` on ${first.when}` : ''}${rest > 0 ? ` or ${rest === 1 ? '1 other match' : `${rest} other matches`}` : ''}`;
+  return `the ${role} for ${first.label}${first.when ? ` on ${first.when}` : ''}${rest > 0 ? ` or ${plural(rest, 'other match', 'other matches')}` : ''}`;
 }
 
 export async function removeTournamentOfficial(req: Request, res: Response) {
@@ -546,7 +546,7 @@ export async function removeTournamentOfficial(req: Request, res: Response) {
         const { data: me } = await supabase.from('users').select('name').eq('id', userId).maybeSingle();
         await tellOrganisers(id, userId, {
           type: 'removed_as_official',
-          title: `${seats.length === 1 ? 'A fixture has' : `${seats.length} fixtures have`} no ${seats.some((x) => x.seat === 'umpire') ? officialWord.toLowerCase() : 'scorer'}`,
+          title: `${seats.length === 1 ? 'A fixture has' : `${plural(seats.length, 'fixture', 'fixtures')} have`} no ${seats.some((x) => x.seat === 'umpire') ? officialWord.toLowerCase() : 'scorer'}`,
           body: `${(me as { name?: string } | null)?.name ?? 'An official'} stepped down from ${tName}: ${seats.map((x) => x.label).join(', ')} ${seats.length === 1 ? 'has' : 'have'} nobody in that seat now. Name someone on the match: ${officialWord} & scorer.`,
           data: { tournamentId: id, matchId: seats[0]!.match_id },
         });

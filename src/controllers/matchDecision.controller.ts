@@ -91,7 +91,16 @@ export async function decideMatch(req: Request, res: Response) {
     // decided from the score it stopped at: a replay carries on from it, a result stands on it.
     const ss = m.status === 'abandoned' ? withoutWalkover((m.score_summary ?? {}) as Record<string, any>) : { ...((m.score_summary ?? {}) as Record<string, any>) };
     const slug = normSportSlug((await getSport(String(m.sport_id)))?.slug);
-    const names = { A: m.team_a_name ?? 'Team A', B: m.team_b_name ?? 'Team B' };
+    // E64 gaps (phone case decide_stands): a match between registered teams stores no names (they're attached when
+    // read) — its decision read "Team A were ahead…". The teams' names, as completion does (audit #81 / #87).
+    // A stored name counts only when it's a real one (not empty, not a bracket placeholder like TBD / BYE / Winner).
+    const known = (x: string | null | undefined): x is string => !!x && x !== 'TBD' && x !== 'BYE' && x !== 'Winner';
+    const reg = (!known(m.team_a_name) || !known(m.team_b_name)) && (m.team_a_id || m.team_b_id)
+      ? new Map((((await supabase.from('teams').select('id, name').in('id', [m.team_a_id, m.team_b_id].filter(Boolean) as string[])).data ?? []) as Array<{ id: string; name: string }>).map((t) => [t.id, t.name]))
+      : new Map<string, string>();
+    const nameOf = (stored: string | null | undefined, teamId: string | null | undefined, fallback: string) =>
+      (known(stored) ? stored : null) || (teamId ? reg.get(teamId) : null) || stored || fallback;
+    const names = { A: nameOf(m.team_a_name, m.team_a_id, 'Team A'), B: nameOf(m.team_b_name, m.team_b_id, 'Team B') };
     const bracket = await isKnockoutBracketMatch(m as never);
     let update: Record<string, unknown>;
 

@@ -36,6 +36,8 @@ const EXTRA: Record<string, string> = { Wd: 'wide', Nb: 'no-ball', B: 'bye', Lb:
 const WICKET: Record<string, string> = {
   bowled: 'bowled', caught: 'caught', lbw: 'lbw', run_out: 'run out', stumped: 'stumped',
   hit_wicket: 'hit wicket', hit_roof: 'hit the roof', one_tip_one_hand: 'one tip, one hand', six_and_out: 'six and out', retired_hurt: 'retired hurt', retired_out: 'retired out', retired_not_out: 'retired not out',
+  // NEW-2 (E64): the pad's "Other dismissals…".
+  obstructing_the_field: 'obstructing the field', handled_the_ball: 'handled the ball', hit_the_ball_twice: 'hit the ball twice', timed_out: 'timed out', other: 'out (other)',
 };
 const CARD: Record<string, string> = { yellow: 'yellow card', red: 'red card', green: 'green card' };
 

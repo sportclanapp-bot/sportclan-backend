@@ -34,6 +34,7 @@ import { supabase } from '../utils/supabase';
 import { DB_UNAVAILABLE, DB_UNAVAILABLE_STATUS } from '../utils/dbUnavailable';
 import { calculateElo } from '../utils/ratingEngine';
 import { notifyUser, notifyUsers, matchAudienceIds, matchFollowerIds, withMatchCreator } from '../utils/notify';
+import { addOnce, resultFollowerIds } from '../utils/follows';
 import { isTournamentOrganiser, canOfficiateMatch, canDefault, canGiveWalkover, tournamentOrganiserIds } from '../utils/tournamentAuth';
 import { familyLookupIds } from '../utils/tournamentEvents';
 import { blockedUserIds } from '../utils/blocks';
@@ -4664,6 +4665,10 @@ export async function completeMatch(req: Request, res: Response) {
           // a chief referee — is told to its organisers too (they heard nothing).
           const organisers = match.tournament_id && (walkover || defaulted || retired) ? await tournamentOrganiserIds(match.tournament_id as string).catch(() => [] as string[]) : [];
           const audience = Array.from(new Set([...players, ...followers, ...organisers]));
+          // E64-023: whoever follows the tournament or either team hears it too (once each). Gated
+          // by the Matches switch like the rest (match_result is a Matches notice); notifyUsers
+          // sends a big fan-out in chunks.
+          addOnce(audience, await resultFollowerIds(match));
           if (audience.length > 0) {
             const names = await matchNamesForNotice(match);
             void notifyUsers(audience, {

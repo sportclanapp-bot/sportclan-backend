@@ -83,7 +83,7 @@ import { escapeLike } from '../utils/likeSearch';
 import { isUuid } from '../utils/uuid';
 import { ENTRY_CAP_BODY, isEntryCapError } from '../utils/entryCap';
 import { notifyUnlessBlocked, notifyUsers, matchAudienceIds } from '../utils/notify';
-import { followFields } from '../utils/follows';
+import { followFields, tournamentFollowerIds, notifyFollowers } from '../utils/follows';
 import { possessive } from '../utils/possessive';
 import { TOURNAMENT_STATUSES, ALL_LIST_ORDER, bucketSlices, listStatusFilter, tournamentNameRefusal, tournamentDetailsRefusal } from '../utils/tournamentRules';
 import { settingsRefusal, storedSettings, settingsOf, tiebreakRefusal, storedTiebreaks, changedDrawKey, categoryProblem, swissCreateRefusal, ladderCreateRefusal, swissRoundsProblem, tableInputs, amateurDeclarationRefusal, waitlistOn } from '../utils/tournamentSettings';
@@ -2246,8 +2246,7 @@ async function notifyTournamentChampion(
     .eq('tournament_id', tournamentId)
     .eq('status', 'approved'));
   const teamIds = Array.from(new Set((entries ?? []).map((e) => e.team_id).filter(Boolean)));
-  if (teamIds.length === 0) return;
-  const members = await selectAllIn(teamIds, (c, f, to) => supabase
+  const members = teamIds.length === 0 ? [] : await selectAllIn(teamIds, (c, f, to) => supabase
     .from('team_members')
     .select('user_id, team_id')
     .in('team_id', c).order('id').range(f, to));
@@ -2278,6 +2277,14 @@ async function notifyTournamentChampion(
       data: { tournamentId },
     });
   }
+  // E64-023: and whoever follows the tournament (or the tournament it belongs to) — once, never a
+  // player told above. A follower's copy minds their Matches switch (notifyFollowers).
+  await notifyFollowers(await tournamentFollowerIds(tournamentId), [...champIds, ...otherIds], {
+    type: 'tournament_champion',
+    title: 'Tournament complete',
+    body: `${cName} won ${tName}.`,
+    data: { tournamentId },
+  });
 }
 
 // CHANGE NOTIF: a tournament's schedule/venue changed → tell everyone entered

@@ -8,10 +8,10 @@
  *
  * E64-020 (E2E cricket 64, 29 Nov 2026; Dipak refined Q32): the hub locks ONLY the matches it has
  * taken. One co-organiser opening the hub at one desk froze every umpire scoring on the other grounds
- * ("this phone can only view") until somebody found "Hand the hub to another phone". The lease now
- * lists its matches (`match_ids`, migration 172); a lease without a list (claimed before 172, or the
- * column not there yet) takes every SCHEDULED match with no umpire or scorer named — a match being
- * scored, or given to an umpire, stays with its phone.
+ * ("this phone can only view") until somebody found "Hand the hub to another phone". A hub takes, at
+ * the moment of each write, every SCHEDULED match with no umpire or scorer named (a match being scored,
+ * or given to an umpire — even later in the day — stays with its phone), plus the matches its phone
+ * took on purpose (`match_ids`, migration 172), minus the ones it gave back (`returned_ids`).
  */
 import { getHubLease } from './hubLease';
 import { supabase } from './supabase';
@@ -31,13 +31,17 @@ export function hubDefaultTakes(m: HubMatchRef): boolean {
   return m.status === 'scheduled' && !m.umpire_id && !m.scorer_id;
 }
 
+/** E64-020: the hub phone's own choices on its lease (absent before migration 172 = none). */
+export interface HubChoices { match_ids?: string[] | null; returned_ids?: string[] | null }
+
 /**
- * E64-020: is this match the hub's? Its list when it has one, else the default rule. No match named
- * (a caller that doesn't know which) keeps the old tournament-wide answer: yes.
+ * E64-020: is this match the hub's? Given back → no; taken on purpose → yes; else the rule. No match
+ * named (a caller that doesn't know which) keeps the old tournament-wide answer: yes.
  */
-export function hubTakesMatch(lease: { match_ids?: string[] | null }, m: HubMatchRef | null | undefined): boolean {
+export function hubTakesMatch(lease: HubChoices, m: HubMatchRef | null | undefined): boolean {
   if (!m) return true;
-  if (Array.isArray(lease.match_ids)) return lease.match_ids.includes(m.id);
+  if (Array.isArray(lease.returned_ids) && lease.returned_ids.includes(m.id)) return false;
+  if (Array.isArray(lease.match_ids) && lease.match_ids.includes(m.id)) return true;
   return hubDefaultTakes(m);
 }
 
@@ -52,7 +56,7 @@ export async function hubHolderElsewhere(
   const lease = await getHubLease(tournamentId);
   if (!lease) return null;
   if (lease.user_id === userId && !!deviceId && lease.device_id === deviceId) return null;
-  if (!hubTakesMatch(lease as { match_ids?: string[] | null }, match)) return null; // E64-020
+  if (!hubTakesMatch(lease as HubChoices, match)) return null; // E64-020
   const { data } = await supabase.from('users').select('name').eq('id', lease.user_id).maybeSingle();
   return { user_id: lease.user_id, name: (data as { name?: string | null } | null)?.name ?? null };
 }

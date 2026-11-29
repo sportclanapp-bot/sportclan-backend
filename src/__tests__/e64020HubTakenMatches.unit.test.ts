@@ -43,20 +43,21 @@ beforeEach(() => {
 });
 
 describe('E64-020 the rule', () => {
-  test('without a list: scheduled with nobody named is the hub’s; live, an umpire’s, or finished is not', () => {
+  test('nothing chosen: scheduled with nobody named is the hub’s; live, an umpire’s, or finished is not', () => {
     expect(hubDefaultTakes(m(M_OPEN))).toBe(true);
     expect(hubDefaultTakes(m(M_LIVE))).toBe(false);
     expect(hubDefaultTakes(m(M_UMP))).toBe(false);
     expect(hubDefaultTakes({ id: 'x', status: 'scheduled', scorer_id: UMP })).toBe(false);
     expect(hubDefaultTakes(m(M_DONE))).toBe(false);
   });
-  test('with a list: exactly the list', () => {
+  test('taken on purpose → the hub’s; given back → not, whatever the rule says', () => {
     expect(hubTakesMatch({ match_ids: [M_LIVE] }, m(M_LIVE))).toBe(true);
-    expect(hubTakesMatch({ match_ids: [M_LIVE] }, m(M_OPEN))).toBe(false);
-    expect(hubTakesMatch({ match_ids: [] }, m(M_OPEN))).toBe(false);
+    expect(hubTakesMatch({ returned_ids: [M_OPEN] }, m(M_OPEN))).toBe(false);
+    expect(hubTakesMatch({ match_ids: [], returned_ids: [] }, m(M_OPEN))).toBe(true);
+    expect(hubTakesMatch({ match_ids: [M_UMP], returned_ids: [M_UMP] }, m(M_UMP))).toBe(false); // given back wins
   });
   test('no match named: the old tournament-wide answer', () => {
-    expect(hubTakesMatch({ match_ids: [] }, null)).toBe(true);
+    expect(hubTakesMatch({}, null)).toBe(true);
   });
 });
 
@@ -73,53 +74,62 @@ describe('E64-020 who is refused', () => {
       error: 'The venue hub on Imran Shaikh’s phone is recording this match’s result, so this phone can only view it. Record it on the hub phone, or ask them to give the match back (Venue hub › Draw).',
     });
   });
-  test('a list overrides the default both ways', async () => {
-    db.tables.tournament_hub_leases.push(lease({ match_ids: [M_UMP] }));
+  test('an umpire named for a later-round match after the hub opened scores it (the rule is read at each write)', async () => {
+    db.tables.tournament_hub_leases.push(lease());
+    const later = { ...m(M_OPEN), umpire_id: UMP };
+    expect(await hubRefusal(T, UMP, 'ump-phone', later)).toBeNull();
+  });
+  test('the hub phone’s choices override the rule both ways', async () => {
+    db.tables.tournament_hub_leases.push(lease({ match_ids: [M_UMP], returned_ids: [M_OPEN] }));
     expect((await hubRefusal(T, UMP, 'ump-phone', m(M_UMP)))?.code).toBe(HUB_RUNNING);
     expect(await hubRefusal(T, UMP, 'ump-phone', m(M_OPEN))).toBeNull();
   });
   test('the hub phone itself records anything', async () => {
-    db.tables.tournament_hub_leases.push(lease({ match_ids: [] }));
+    db.tables.tournament_hub_leases.push(lease({ returned_ids: [M_OPEN] }));
     expect(await hubRefusal(T, ORG, 'hub', m(M_LIVE))).toBeNull();
+    expect(await hubRefusal(T, ORG, 'hub', m(M_OPEN))).toBeNull();
   });
 });
 
 describe('E64-020 claim and take / give back', () => {
-  test('a first claim lists the scheduled matches nobody was named to score', async () => {
+  test('a claim writes no list: the rule is read live', async () => {
     const r = res();
     await claimHub(req({}), r);
     expect(r.statusCode).toBe(200);
-    expect(r.body.lease.match_ids).toEqual([M_OPEN]);
-    expect(db.tables.tournament_hub_leases[0].match_ids).toEqual([M_OPEN]);
+    expect(db.tables.tournament_hub_leases[0].match_ids ?? null).toBeNull();
   });
-  test('claiming again keeps the list the organiser shaped', async () => {
-    db.tables.tournament_hub_leases.push(lease({ match_ids: [M_UMP] }));
+  test('claiming again keeps the choices made', async () => {
+    db.tables.tournament_hub_leases.push(lease({ match_ids: [M_UMP], returned_ids: [M_OPEN] }));
     const r = res();
     await claimHub(req({}), r);
-    expect(r.body.lease.match_ids).toEqual([M_UMP]);
+    expect(r.body.lease).toMatchObject({ match_ids: [M_UMP], returned_ids: [M_OPEN] });
   });
-  test('a newer app may name its matches when it claims (open ones of this tournament only)', async () => {
+  test('a newer app may name matches to take when it claims (open ones of this tournament only)', async () => {
     const r = res();
     await claimHub(req({ match_ids: [M_UMP, M_DONE, 'not-a-uuid'] }), r);
     expect(r.body.lease.match_ids).toEqual([M_UMP]);
   });
   test('take a match (a scorer’s phone died) and give one back (an umpire turned up)', async () => {
-    db.tables.tournament_hub_leases.push(lease({ match_ids: [M_OPEN] }));
+    db.tables.tournament_hub_leases.push(lease());
     const r = res();
     await setHubMatches(req({ take: [M_LIVE, M_DONE], give_back: [M_OPEN] }), r);
     expect(r.statusCode).toBe(200);
-    expect(r.body.lease.match_ids).toEqual([M_LIVE]);
-    expect(db.tables.tournament_hub_leases[0].match_ids).toEqual([M_LIVE]);
+    expect(r.body.lease).toMatchObject({ match_ids: [M_LIVE], returned_ids: [M_OPEN] });
+    expect(db.tables.tournament_hub_leases[0]).toMatchObject({ match_ids: [M_LIVE], returned_ids: [M_OPEN] });
+    // taking a given-back match again moves it back
+    const r2 = res();
+    await setHubMatches(req({ take: [M_OPEN] }), r2);
+    expect(r2.body.lease).toMatchObject({ match_ids: [M_LIVE, M_OPEN], returned_ids: [] });
   });
   test('only the phone holding the hub can change its matches', async () => {
-    db.tables.tournament_hub_leases.push(lease({ match_ids: [M_OPEN] }));
+    db.tables.tournament_hub_leases.push(lease());
     const r = res();
     await setHubMatches(req({ give_back: [M_OPEN] }, 'other-phone'), r);
     expect([r.statusCode, r.body.code]).toEqual([409, 'HUB_NOT_HELD']);
-    expect(db.tables.tournament_hub_leases[0].match_ids).toEqual([M_OPEN]);
+    expect(db.tables.tournament_hub_leases[0].returned_ids ?? null).toBeNull();
   });
   test('nothing asked → 400', async () => {
-    db.tables.tournament_hub_leases.push(lease({ match_ids: [M_OPEN] }));
+    db.tables.tournament_hub_leases.push(lease());
     const r = res();
     await setHubMatches(req({}), r);
     expect(r.statusCode).toBe(400);

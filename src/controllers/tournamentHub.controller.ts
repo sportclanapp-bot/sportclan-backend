@@ -14,7 +14,7 @@ import {
   getHubLease, claimHubLease, heartbeatHubLease, releaseHubLease, takeOverHubLease,
   isStale, STALE_AFTER_MS,
 } from '../utils/hubLease';
-import { hubDefaultTakes } from '../utils/hubReadOnly';
+import { type HubChoices } from '../utils/hubReadOnly';
 import { isUuid } from '../utils/uuid';
 
 const withStale = <T extends { heartbeat_at: string }>(lease: T | null) =>
@@ -117,14 +117,14 @@ async function openFixtures(tournamentId: string): Promise<Array<{ id: string; s
 }
 
 /**
- * E64-020: write the hub's match list. False when the column isn't there yet (live before migration 172):
- * the lease then has no list and the default rule applies, as for an older hub.
+ * E64-020: write the hub phone's choices. False when the columns aren't there yet (live before migration
+ * 172): the lease then has none and the rule alone applies, as for an older hub.
  */
-async function saveHubMatches(tournamentId: string, userId: string, deviceId: string, ids: string[]): Promise<boolean> {
+async function saveHubChoices(tournamentId: string, userId: string, deviceId: string, c: { match_ids: string[]; returned_ids: string[] }): Promise<boolean> {
   const { error } = await supabase.from('tournament_hub_leases')
-    .update({ match_ids: ids })
+    .update(c)
     .eq('tournament_id', tournamentId).eq('user_id', userId).eq('device_id', deviceId);
-  if (error) { console.warn('hub match list not saved (migration 172?):', error.message); return false; }
+  if (error) { console.warn('hub choices not saved (migration 172?):', error.message); return false; }
   return true;
 }
 
@@ -148,15 +148,15 @@ export async function claimHub(req: Request, res: Response) {
         lease: { ...withStale(held), holder },
       });
     }
-    // E64-020: a hub takes only some matches. A lease with no list yet gets one now: the matches this
-    // phone names (a newer app), else every scheduled match nobody has been named to score. Claiming
-    // again (the hub screen opened again) keeps the list the organiser has shaped since.
-    let lease = result.lease as (typeof result.lease & { match_ids?: string[] | null }) | null;
+    // E64-020: the hub takes, at each write, every scheduled match nobody is named to score, plus what its
+    // phone takes on purpose (match_ids may be sent here, or later through /hub-lease/matches). Claiming
+    // again (the hub screen opened again) keeps the choices made since.
+    let lease = result.lease as (typeof result.lease & HubChoices) | null;
     const asked = Array.isArray(req.body?.match_ids) ? (req.body.match_ids as unknown[]).filter(isUuid) as string[] : null;
-    if (lease && (asked || !Array.isArray(lease.match_ids))) {
-      const open = await openFixtures(id!);
-      const ids = asked ? open.filter((m) => asked.includes(m.id)).map((m) => m.id) : open.filter(hubDefaultTakes).map((m) => m.id);
-      if (await saveHubMatches(id!, userId, deviceId, ids)) lease = { ...lease, match_ids: ids };
+    if (lease && asked) {
+      const openIds = new Set((await openFixtures(id!)).map((m) => m.id));
+      const c = { match_ids: asked.filter((m) => openIds.has(m)), returned_ids: lease.returned_ids ?? [] };
+      if (await saveHubChoices(id!, userId, deviceId, c)) lease = { ...lease, ...c };
     }
     return res.json({ lease: withStale(lease) });
   } catch (e) {
@@ -308,7 +308,7 @@ export async function setHubMatches(req: Request, res: Response) {
     const deviceId = deviceIdOf(req);
     if (!deviceId) return res.status(400).json({ error: 'A device id is required.' });
     if (!(await mustOrganise(id!, userId, res))) return;
-    const lease = await getHubLease(id!) as (Awaited<ReturnType<typeof getHubLease>> & { match_ids?: string[] | null }) | null;
+    const lease = await getHubLease(id!) as (Awaited<ReturnType<typeof getHubLease>> & HubChoices) | null;
     if (!lease || lease.user_id !== userId || lease.device_id !== deviceId) {
       return res.status(409).json({ error: 'This phone isn’t running the venue hub for this tournament.', code: 'HUB_NOT_HELD', lease: withStale(lease) });
     }
@@ -316,14 +316,17 @@ export async function setHubMatches(req: Request, res: Response) {
     const take = list('take');
     const giveBack = new Set(list('give_back'));
     if (!take.length && !giveBack.size) return res.status(400).json({ error: 'Say which matches to take or give back.', code: 'NOTHING_TO_CHANGE' });
-    const open = await openFixtures(id!);
-    const openIds = new Set(open.map((m) => m.id));
-    const current = Array.isArray(lease.match_ids) ? lease.match_ids : open.filter(hubDefaultTakes).map((m) => m.id);
-    const next = [...new Set([...current, ...take.filter((m) => openIds.has(m))])].filter((m) => !giveBack.has(m));
-    if (!(await saveHubMatches(id!, userId, deviceId, next))) {
+    const openIds = new Set((await openFixtures(id!)).map((m) => m.id));
+    const took = take.filter((m) => openIds.has(m));
+    // A match taken leaves the given-back list and vice versa; given back wins if both are asked at once.
+    const c = {
+      match_ids: [...new Set([...(lease.match_ids ?? []), ...took])].filter((m) => !giveBack.has(m)),
+      returned_ids: [...new Set([...(lease.returned_ids ?? []).filter((m) => !took.includes(m)), ...giveBack])],
+    };
+    if (!(await saveHubChoices(id!, userId, deviceId, c))) {
       return res.status(409).json({ error: 'Choosing the hub’s matches isn’t available on this server yet.', code: 'HUB_MATCHES_UNAVAILABLE' });
     }
-    return res.json({ lease: withStale({ ...lease, match_ids: next }) });
+    return res.json({ lease: withStale({ ...lease, ...c }) });
   } catch (e) {
     console.error('setHubMatches error:', e instanceof Error ? e.message : e);
     return res.status(500).json({ error: 'Internal server error' });

@@ -931,7 +931,10 @@ export async function getNearbyMatches(req: Request, res: Response) {
     if (!cityId) return res.json({ today: [], thisWeek: [], thisMonth: [] });
 
     const now = new Date();
-    const endOfToday = new Date(now); endOfToday.setHours(23, 59, 59, 999);
+    // E64 final f: "today" is the IST calendar day (as SC-392's smart match). setHours(23, 59, 59, 999) was the
+    // host's day: on Render (UTC) today ran to 05:29 IST tomorrow, and from 00:00 to 05:30 IST today's matches
+    // fell into "this week".
+    const endOfToday = new Date(Date.parse(istDayStartIso(now)) + 86400000 - 1);
     const endOfWeek = new Date(now.getTime() + 7 * 86400000);
     const endOfMonth = new Date(now.getTime() + 30 * 86400000);
 

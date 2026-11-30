@@ -6,7 +6,7 @@ import { supabase } from '../utils/supabase';
 import { captureError } from '../utils/sentry';
 import { allRows, inParallel, selectAllIn } from '../utils/selectAll';
 import { settingsOf } from '../utils/tournamentSettings';
-import { writeSettingsGuarded } from '../utils/settingsKeys';
+import { writeSettings } from '../utils/settingsKeys';
 import { loadLeaders } from './features.controller';
 import { computedAwards } from './awards.controller';
 
@@ -112,8 +112,8 @@ export async function storeComputedAwards(tournamentId: string): Promise<StoredA
   if (!list) return null;
   const stored: StoredAwards = { at: new Date().toISOString(), list };
   // The settings as they are now (read just before the write), with the awards beside them. E64 final 45 (L3
-  // DC-7): the write lands only if the organiser's picked awards weren't saved in between (else read again).
-  await writeSettingsGuarded(tournamentId, (cur) => ({ ...cur, computed_awards: stored }));
+  // DC-7, FC-S1): the write lands only on the settings it was built from (their revision), else it reads again.
+  await writeSettings(tournamentId, (cur) => ({ ...cur, computed_awards: stored }));
   // L3 DC-1 / DC-6: a copy this process worked out before is dropped (the stored list is read from now on).
   onceComputed.delete(tournamentId);
   return stored;

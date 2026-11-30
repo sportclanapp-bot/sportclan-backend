@@ -1,54 +1,87 @@
 /**
- * E64 final item 45 (Dipak, 1 Dec 2026: fix the awards race; L3 DC-7). Two keys of tournaments.settings are
- * written on their own by different paths: `computed_awards` when a tournament completes (honours ·
- * storeComputedAwards, often in the background) and `awards` when the organiser saves picked awards (awards ·
- * setAwards). Each write is a read-merge-write of the whole settings object, so one landing between the other's
- * read and write was lost (the organiser's picks, or the stored computed winners).
+ * E64 final item 45 (Dipak, 1 Dec 2026: fix the awards race; L3 DC-7) and its L3 review (FC-S1, FC-S2).
  *
- * The write now lands only while those keys are still what was read (PostgREST compares `settings->key` as jsonb,
- * or `is null` for a missing key); a miss means the other path wrote meanwhile, so the settings are read again and
- * the merge redone. No migration: the filter works on the live database as it is. Stored values are never
- * recomputed here — a retry carries the other path's value over as it is.
+ * tournaments.settings is one jsonb object that many paths write a key of: the organiser's picked awards
+ * (`awards`), the computed award winners stored at completion (`computed_awards`), the edit screen, draws of lots,
+ * deciders, the squad lock, gender marks, Swiss rounds, box-league rounds, a redraw. Each read the object, changed
+ * its key and wrote the whole object back, so a write landing between another one's read and its write was lost.
+ *
+ * Every write of settings now goes through `writeSettings`: the object carries a revision stamp (`rev`, a short
+ * random token, new on every write), and a write lands only on the revision it was built from
+ * (`settings->>rev = <rev read>`, or `is null` before the first stamped write). A miss means someone wrote in between:
+ * the settings are read again and the change rebuilt on them, so every other path's keys are kept as they are now —
+ * never recomputed. The filter is a few dozen characters whatever the settings hold (FC-S1: comparing the award lists
+ * themselves put them in the request URL). No migration: it works on the live database as it is.
  */
+import { randomUUID } from 'crypto';
 import { supabase } from './supabase';
 import { settingsOf, type TournamentSettings } from './tournamentSettings';
 
-/** The settings keys written by one path while the others read-merge-write the whole object. */
-export const GUARDED_SETTINGS_KEYS = ['awards', 'computed_awards'] as const;
+/** The settings key holding the revision stamp. Server-owned: no client sends it (an unknown key is refused). */
+export const SETTINGS_REV = 'rev';
 
-type Filterable<Q> = { filter(column: string, operator: string, value: unknown): Q; is(column: string, value: null): Q };
-
-/** `q` (an update of tournaments) narrowed to the row whose guarded keys are still as in `raw` (the stored settings read). */
-export function keysUnchanged<Q extends Filterable<Q>>(q: Q, raw: unknown): Q {
-  const s = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
-  let out = q;
-  for (const k of GUARDED_SETTINGS_KEYS) {
-    out = s[k] === undefined ? out.is(`settings->${k}`, null) : out.filter(`settings->${k}`, 'eq', JSON.stringify(s[k]));
-  }
-  return out;
-}
-
-/** How many times a write is tried while the other path keeps writing (it writes once per save, so 2 is the usual most). */
+/** How many times a write is tried while others keep writing (each writes once per request, so 2 is the usual most). */
 export const SETTINGS_WRITE_TRIES = 5;
 
+const revOf = (raw: unknown): string | null => {
+  const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>)[SETTINGS_REV] : undefined;
+  return typeof r === 'string' && r ? r : null;
+};
+
+type Narrowable<Q> = { eq(column: string, value: unknown): Q; is(column: string, value: null): Q };
+
+/** `q` (an update of tournaments) narrowed to the settings revision in `raw` (the stored settings read). */
+export function sameRevision<Q extends Narrowable<Q>>(q: Q, raw: unknown): Q {
+  const r = revOf(raw);
+  return r === null ? q.is(`settings->>${SETTINGS_REV}`, null) : q.eq(`settings->>${SETTINGS_REV}`, r);
+}
+
+/** The row a write is built from: its settings, and its updated_at (for a caller that compares it). */
+export type SettingsRow = { settings?: unknown; updated_at?: string | null };
+
+export type SettingsWriteOptions = {
+  /** The row as the caller already read it: the first try is built on it, with no read of its own. */
+  read?: SettingsRow;
+  /** Other columns written in the same update. */
+  columns?: Record<string, unknown>;
+  /** The caller's own compare-and-set on the update (a miss re-reads; `build` then decides whether to go on). */
+  narrow?: (q: any) => any; // eslint-disable-line @typescript-eslint/no-explicit-any
+  /** Columns returned for the written row (default 'id'). */
+  select?: string;
+};
+
+export type SettingsWriteResult<R> =
+  | { ok: true; settings: TournamentSettings; row: R }
+  | { ok: false; reason: 'missing' | 'declined' };
+
 /**
- * Read tournaments.settings, build the new settings from them and write — landing only on the settings as read
- * (the guarded keys); read again and rebuild on a miss. `null`: no such tournament. Throws a write's error, or
- * when the keys changed on every try.
+ * Build the new settings from the stored ones and write them, landing only on the revision they were built from;
+ * on a miss read again and rebuild. `build` returns null to write nothing ('declined': e.g. its own condition no
+ * longer holds, or what is stored is newer). 'missing': no such tournament. Throws a write's error, or when the
+ * settings changed on every try.
  */
-export async function writeSettingsGuarded(
+export async function writeSettings<R = { id: string }>(
   tournamentId: string,
-  build: (cur: TournamentSettings) => TournamentSettings,
-): Promise<TournamentSettings | null> {
+  build: (cur: TournamentSettings, row: SettingsRow) => TournamentSettings | null,
+  opts: SettingsWriteOptions = {},
+): Promise<SettingsWriteResult<R>> {
   for (let i = 0; i < SETTINGS_WRITE_TRIES; i++) {
-    const { data: row, error: readErr } = await supabase.from('tournaments').select('settings').eq('id', tournamentId).maybeSingle();
-    if (readErr) throw readErr;
-    if (!row) return null;
-    const raw = (row as { settings?: unknown }).settings;
-    const next = build(settingsOf({ settings: raw }));
-    const { data, error } = await keysUnchanged(supabase.from('tournaments').update({ settings: next }).eq('id', tournamentId), raw).select('id');
+    let row: SettingsRow | null;
+    if (i === 0 && opts.read) row = opts.read;
+    else {
+      const { data, error } = await supabase.from('tournaments').select('settings, updated_at').eq('id', tournamentId).maybeSingle();
+      if (error) throw error;
+      row = (data as SettingsRow | null) ?? null;
+    }
+    if (!row) return { ok: false, reason: 'missing' };
+    const next = build(settingsOf({ settings: row.settings }), row);
+    if (!next) return { ok: false, reason: 'declined' };
+    const settings = { ...next, [SETTINGS_REV]: randomUUID().slice(0, 8) } as TournamentSettings;
+    let q = supabase.from('tournaments').update({ ...(opts.columns ?? {}), settings }).eq('id', tournamentId);
+    if (opts.narrow) q = opts.narrow(q);
+    const { data, error } = await sameRevision(q, row.settings).select(opts.select ?? 'id').maybeSingle();
     if (error) throw error;
-    if (Array.isArray(data) && data.length > 0) return next;
+    if (data) return { ok: true, settings, row: data as R };
   }
   throw new Error('The tournament’s settings kept changing; not saved.');
 }

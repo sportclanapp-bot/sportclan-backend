@@ -99,7 +99,7 @@ describe('migration 107', () => {
 });
 
 describe('who reads the log', () => {
-  test('only the edit-log endpoint (control: the three writers — edit, undo/delete, score after)', () => {
+  test('only the edit-log endpoint (control: the four writers — edit, undo/delete, score after, the F-36 confirmation)', () => {
     const src = path.join(__dirname, '..');
     const all = ['controllers', 'utils', 'routes'].flatMap((d) =>
       fs.readdirSync(path.join(src, d)).filter((f) => f.endsWith('.ts')).map((f) => fs.readFileSync(path.join(src, d, f), 'utf8'))).join('\n');
@@ -111,7 +111,11 @@ describe('who reads the log', () => {
     expect(code('controllers/matches.controller.ts')).toContain("from('match_event_audit').select('id', { count: 'exact', head: true }).eq('match_id', id).in('action', ['undo', 'delete'])");
     expect(code('controllers/matches.controller.ts')).toContain("from('match_event_audit').select('id', { count: 'exact', head: true }).eq('match_id', id).eq('action', 'edit')");
     expect(code('controllers/matchFeatures.controller.ts')).toMatch(/function getScoringEditLog[\s\S]*?from\('match_event_audit'\)\s*\.select/);
-    expect((all.match(/from\('match_event_audit'\)\.(insert|update)/g) ?? []).length).toBe(3);
+    // E64 final F-36 (1 Dec 2026): a fourth writer — the organiser's short-squad confirmation, a NEW row only
+    // (event_id null, action 'edit', the line in new_payload.text); still nothing deletes or rewrites the log.
+    expect((all.match(/from\('match_event_audit'\)\.(insert|update)/g) ?? []).length).toBe(4);
+    expect(code('controllers/matches.controller.ts')).toMatch(/from\('match_event_audit'\)\.insert\(\{\s*event_id: null, match_id: id, changed_by: userId, action: 'edit',\s*old_payload: \{ __note: 'short_squad_confirmed' \}/);
+    expect((all.match(/from\('match_event_audit'\)\.(delete|upsert)/g) ?? []).length).toBe(0);
   });
 });
 

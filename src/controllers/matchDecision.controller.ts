@@ -131,6 +131,9 @@ export async function decideMatch(req: Request, res: Response) {
       if (!winner && bracket) return res.status(409).json({ error: 'A knockout match can’t end level — award it or replay it.', code: 'LEVEL_KNOCKOUT' });
       ss.decision = { kind: 'stands', reason, by: userId, at: now };
       ss.result = standsResultText(slug, names, sc, winner);
+      // E64 decisions D-26 (G4-001): a side with no team row (typed names) has no winner_team_id, so its
+      // win is kept by side, as /complete keeps one (score_summary.winner_side). New results only.
+      if (winner && !(winner === 'A' ? m.team_a_id : m.team_b_id)) ss.winner_side = winner;
       update = { status: 'completed', winner_team_id: winner ? (winner === 'A' ? m.team_a_id : m.team_b_id) : null, result_type: winner ? 'decisive' : 'draw', score_summary: ss, completed_at: now };
     } else if (body.decision === 'awarded') {
       const side = body.winner_side === 'A' || body.winner_side === 'B' ? body.winner_side : null;
@@ -159,6 +162,7 @@ export async function decideMatch(req: Request, res: Response) {
       // Audit #72: an awarded match wasn't played — it scores like a walkover
       // (the walkover points, no averages from its score, no record change).
       summary.walkover = true;
+      if (!(side === 'A' ? m.team_a_id : m.team_b_id)) summary.winner_side = side; // E64 decisions D-26: typed names
       summary.result = `${names[side]} awarded the match${fin ? ` ${Math.max(fin.A, fin.B)}–${Math.min(fin.A, fin.B)}` : ''}`;
       update = { status: 'completed', winner_team_id: side === 'A' ? m.team_a_id : m.team_b_id, result_type: 'awarded', score_summary: summary, completed_at: now };
     } else {

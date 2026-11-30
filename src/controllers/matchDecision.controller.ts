@@ -138,6 +138,8 @@ export async function decideMatch(req: Request, res: Response) {
       // E64 decisions D-26 (G4-001): a side with no team row (typed names) has no winner_team_id, so its
       // win is kept by side, as /complete keeps one (score_summary.winner_side). New results only.
       if (winner && typedCasual(winner)) ss.winner_side = winner;
+      // L3 DC-8: a level result has no winner — a side already in the summary (an earlier /complete) is cleared.
+      else if (!winner && ss.winner_side != null) ss.winner_side = null;
       update = { status: 'completed', winner_team_id: winner ? (winner === 'A' ? m.team_a_id : m.team_b_id) : null, result_type: winner ? 'decisive' : 'draw', score_summary: ss, completed_at: now };
     } else if (body.decision === 'awarded') {
       const side = body.winner_side === 'A' || body.winner_side === 'B' ? body.winner_side : null;

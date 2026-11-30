@@ -40,6 +40,27 @@ export function crossGroupFirstRound<T extends { a: Slot; b: Slot }>(
       }
     }
   }
+  // E64 decisions D-25 (G2-004, Dipak 30 Nov 2026): a clash no swap of lower seeds can mend — typically after a
+  // withdrawal, when the only other match is a bye (A1 v A2 while B1 has the bye) — is mended by moving the bye:
+  // the clashing match's top seed takes the bye and the bye's holder plays the other team (A1 bye, B1 v A2). The
+  // bye stays with a top seed: the lowest-seeded holder gives it up first, and only when that leaves both
+  // matches clean; as a last resort the clash's lower seed takes it. Nothing changes when no bye mends it.
+  for (let i = 0; i < out.length; i++) {
+    if (!clash(out[i]!.a, out[i]!.b)) continue;
+    const byes = out.map((_, j) => j).filter((j) => j !== i && !!out[j]!.a && !out[j]!.b)
+      .sort((x, y) => seed(out[y]!.a) - seed(out[x]!.a) || y - x); // the lowest-seeded bye holder first
+    const tryMove = (toBye: Slot, plays: Slot): boolean => {
+      for (const j of byes) {
+        const holder = out[j]!.a;
+        if (clash(holder, plays)) continue;
+        out[j]!.a = toBye; out[i]!.a = holder; out[i]!.b = plays;
+        return true;
+      }
+      return false;
+    };
+    const top = out[i]!.a; const low = out[i]!.b;
+    if (!tryMove(top, low)) tryMove(low, top); // the clash's top seed takes the bye; else its lower seed
+  }
   return out;
 }
 

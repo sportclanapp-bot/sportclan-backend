@@ -83,7 +83,7 @@ import { boardWhite, tieTossOf, tieTossText, tieTrumpResultLines, tieTrumpText }
 import { timelineBoardIndex } from '../utils/chessTimelineBoard'; // N-R7-S114
 import { hasTrump, trumpsFor } from '../utils/tieTrumps';
 import { CRICKET_OVERS } from '../utils/cricketRules';
-import { allOutBySide, cricketFormatOf, isOfferedOvers, cricketStage, awardAllowed, isBallOfOver, isDismissal, penaltyRunsOf, validSuperOver, superOverWinner, superOverResultText, superOverPlayedText, tieFallbackText, boundariesOf, type SuperOverState, type TieFallback, typedScoreRefusal, typedScoreWinner, typedOversToBalls, type UnfinishedEnd } from '../utils/cricketRules';
+import { allOutBySide, cricketFormatOf, isOfferedOvers, cricketStage, chaseBalls, awardAllowed, isBallOfOver, isDismissal, penaltyRunsOf, validSuperOver, superOverWinner, superOverResultText, superOverPlayedText, tieFallbackText, boundariesOf, type SuperOverState, type TieFallback, typedScoreRefusal, typedScoreWinner, typedOversToBalls, type UnfinishedEnd } from '../utils/cricketRules';
 import { withRetirementSets, withWalkoverScore } from '../utils/walkoverScore';
 import { shootoutApplies, shootoutKicksOf, shootoutProblem, shootoutWinner, shootoutResultText } from '../utils/shootoutRules';
 
@@ -1736,7 +1736,7 @@ export function staleMatchOutcome(
     const r = rulesOf('cricket', match as never);
     const allOut = allOutBySide(lineup, r.players, r.lastManStands);
     const dlsTarget = cs?.dls_applied ? Number(cs?.dls_target ?? 0) || null : null;
-    const stage = cricketStage({ first: first === 'A' ? a : b, chase: first === 'A' ? b : a, overs: r.overs ?? null, firstAllOut: allOut[first], chaseAllOut: allOut[chaser], dlsTarget });
+    const stage = cricketStage({ first: first === 'A' ? a : b, chase: first === 'A' ? b : a, overs: r.overs ?? null, firstAllOut: allOut[first], chaseAllOut: allOut[chaser], dlsTarget, chaseBalls: dlsTarget ? chaseBalls(r.overs ?? null, cs) : null }); // D-31
     if (stage !== 'over') return null;
     const d = deriveResultText({ sport: 'cricket', teamAName: 'A', teamBName: 'B', aScore: a.runs, bScore: b.runs, aWickets: a.wickets, bWickets: b.wickets, aAllOut: allOut.A, bAllOut: allOut.B, tossWinnerSide: cs?.toss_winner_side ?? null, tossChoice: match.toss_choice ?? null, firstBattingSide: cs?.first_batting_side ?? null, dlsTarget });
     return { side: d.winnerSide };
@@ -4043,6 +4043,7 @@ export async function completeMatch(req: Request, res: Response) {
           firstAllOut: allOut[firstSide],
           chaseAllOut: allOut[firstSide === 'A' ? 'B' : 'A'],
           dlsTarget,
+          chaseBalls: dlsTarget ? chaseBalls(rulesOf('cricket', match).overs ?? null, cs) : null, // D-31: a DLS target cuts the chase
         });
         if (stage !== 'over') {
           if (unfinishedEnd !== 'award' && unfinishedEnd !== 'dls') {

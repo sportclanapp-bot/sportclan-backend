@@ -31,7 +31,7 @@ describe('dlsInputProblem', () => {
     [{ ...ok, team2Wickets: 10 }, 'Team 2 is all out — the innings is over, so there is no target to revise.'],
     [{ ...ok, team2OversLeft: -1 }, 'Overs remaining cannot be negative.'],
     [{ ...ok, team2OversLeft: 25 }, 'Team 2 cannot have more overs left than the match allows.'],
-    [{ ...ok, team2OversLeft: 0 }, 'No overs remain — there is nothing left to chase in.'],
+    [{ ...ok, team2OversLeft: 0 }, 'No overs remain and Team 2 hasn’t batted — there is no chase to decide. End it as no result, or award it.'], // D-32: refused only when the chase never started (nothing faced)
   ])('%o', (input, expected) => {
     expect(dlsInputProblem(input)).toBe(expected);
   });
@@ -53,7 +53,7 @@ describe('dlsInputProblem', () => {
       'Total overs must be at least 1 — there is nothing to reduce from.',
       'Team 2 is all out — the innings is over, so there is no target to revise.',
       'Team 2 cannot have more overs left than the match allows.',
-      'No overs remain — there is nothing left to chase in.',
+      'No overs remain and Team 2 hasn’t batted — there is no chase to decide. End it as no result, or award it.', // D-32
       'Wickets lost is between 0 and ${allOut}.', // F143: the side's own all-out
     ]) {
       expect(app).toContain(msg);

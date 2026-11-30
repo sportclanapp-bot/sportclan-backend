@@ -483,7 +483,10 @@ export async function applyDLS(req: Request, res: Response) {
     // who chases — NRR charges both sides these overs (ICC).
     if (chaser) {
       ss.dls_chaser = chaser;
-      ss.dls_overs = Math.min(Number(total_overs), Math.round((facedFromMatch + Number(team2_overs_remaining)) * 6) / 6);
+      // E64 decisions D-31 (G1-002): these are the chase's overs from now on (the pad and the end-of-match rule read
+      // them through cricketRules.chaseOvers) — the overs the calculator was given: what the chase had faced (as sent;
+      // an older app: the match's own count) + what is left.
+      ss.dls_overs = Math.min(Number(total_overs), Math.round((faced + Number(team2_overs_remaining)) * 6) / 6);
     }
     ss.dls_resources = { team1: result.resourcesTeam1, team2: result.resourcesTeam2 };
 

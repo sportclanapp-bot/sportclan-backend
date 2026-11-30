@@ -41,6 +41,22 @@ export function inningsOvers(overs: number | null | undefined): number {
   return Number.isFinite(n) && n > 0 ? n : DEFAULT_OVERS;
 }
 
+/**
+ * E64 decisions D-31 (G1-002, Dipak 30 Nov 2026): the overs the CHASE lasts. Once a DLS target is applied the
+ * chase is cut to the overs the calculator was given (what it had faced + what rain left), stored as
+ * score_summary.dls_overs; before that, or without one stored, the match's overs. Never more than the match's.
+ */
+export function chaseOvers(overs: number | null | undefined, summary: { dls_applied?: unknown; dls_overs?: unknown } | null | undefined): number {
+  const full = inningsOvers(overs);
+  const d = Number(summary?.dls_overs);
+  return summary?.dls_applied === true && Number.isFinite(d) && d > 0 ? Math.min(full, Math.round(d * 6) / 6) : full;
+}
+
+/** The chase's legal balls (D-31): chaseOvers in balls, a whole number. */
+export function chaseBalls(overs: number | null | undefined, summary: { dls_applied?: unknown; dls_overs?: unknown } | null | undefined): number {
+  return Math.round(chaseOvers(overs, summary) * 6);
+}
+
 /** Wickets that end an innings for a side with `players` in its line-up. */
 export function allOutWickets(players: number | null | undefined): number {
   const n = Math.floor(Number(players));
@@ -175,13 +191,16 @@ export function cricketStage(args: {
   firstAllOut: number;
   chaseAllOut: number;
   dlsTarget?: number | null;
+  /** D-31: the chase's balls when a DLS target cut it (chaseBalls); else the match's overs. */
+  chaseBalls?: number | null;
 }): CricketStage {
   if (!inningsFinished(args.first, args.overs, args.firstAllOut)) return 'first_innings';
   const dls = Math.floor(Number(args.dlsTarget));
   const target = Number.isFinite(dls) && dls > 0 ? dls : args.first.runs + 1;
+  const cut = Number(args.chaseBalls);
   const over = args.chase.runs >= target
     || args.chase.wickets >= args.chaseAllOut
-    || args.chase.balls >= inningsOvers(args.overs) * 6;
+    || args.chase.balls >= (Number.isFinite(cut) && cut > 0 ? cut : inningsOvers(args.overs) * 6);
   return over ? 'over' : 'chase';
 }
 

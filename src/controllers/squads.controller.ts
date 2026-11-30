@@ -24,7 +24,7 @@ import { isUuid } from '../utils/uuid';
 import { allRows, selectAllIn } from '../utils/selectAll';
 import { canOfficiateMatch, isTournamentOrganiser } from '../utils/tournamentAuth';
 import { rulesOf, tieSpecOf } from '../utils/matchRules';
-import { excludeDeletedEmbed } from '../utils/activeUser';
+import { deletedIdSet, excludeDeletedEmbed } from '../utils/activeUser';
 import { settingsOf, storedSettings, womenOnCourtProblem, type SquadRules } from '../utils/tournamentSettings';
 import { possessive } from '../utils/possessive';
 import { notifyUser } from '../utils/notify';
@@ -401,6 +401,29 @@ export async function lineupToStartProblem(match: RuleFixture): Promise<{ error:
     if (why) return { error: why, code: 'TOO_FEW_PLAYERS' };
   }
   return null;
+}
+
+/**
+ * E64 final F-36 (Dipak's decision 36 change): the sides short of players for a result typed at the venue hub — a
+ * side's line-up (a tie: its order), or with none its team's squad (its members), below the fewest players. Null when
+ * the rule doesn't apply or every side has enough.
+ */
+export async function shortSidesForResult(match: RuleFixture): Promise<{ min: number; short: Array<{ side: 'A' | 'B'; name: string; count: number; need: number }> } | null> {
+  const c = await fixtureSideCounts(match);
+  if (!c) return null;
+  const short: Array<{ side: 'A' | 'B'; name: string; count: number; need: number }> = [];
+  for (const s of c.sides) {
+    let count = s.count;
+    if (count === 0) {
+      const team = (s.side === 'A' ? match.team_a_id : match.team_b_id) as string;
+      const mem = await allRows<{ user_id: string | null }>(() => supabase.from('team_members').select('id, user_id').eq('team_id', team));
+      const ids = [...new Set(mem.map((m) => m.user_id).filter((u): u is string => !!u))];
+      const gone = await deletedIdSet(ids);
+      count = ids.filter((u) => !gone.has(u)).length;
+    }
+    if (count < s.need) short.push({ side: s.side, name: await sideNameFor(match, s.side, `Team ${s.side}`), count, need: s.need });
+  }
+  return short.length ? { min: c.min, short } : null;
 }
 
 /**

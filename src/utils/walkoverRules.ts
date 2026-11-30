@@ -53,3 +53,8 @@ export function lineupToStartRefusal(sideName: string, count: number, minPlayers
   return `${sideName} has ${count} player${count === 1 ? '' : 's'} in the line-up — this tournament needs at least ${min} a side. Add players before scoring.`;
 }
 
+/** E64 final F-36: a result entered with a side short of players — "Lions has 4 players; this tournament needs 6." */
+export function shortSquadLine(short: ReadonlyArray<{ name: string; count: number }>, minPlayers: number): string {
+  const has = (s: { name: string; count: number }) => `${s.name} has ${s.count > 0 ? `${s.count} player${s.count === 1 ? '' : 's'}` : 'no players'}`;
+  return `${short.map(has).join(' and ')}; this tournament needs ${minPlayers}.`;
+}

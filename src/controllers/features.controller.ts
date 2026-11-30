@@ -231,13 +231,23 @@ export async function getTournamentStandings(req: Request, res: Response) {
           (byGroupLive.get(g) ?? byGroupLive.set(g, []).get(g)!).push(row.teamId);
         }
         const groups = Array.from(byGroupLive.keys()).sort().map((g) => byGroupLive.get(g)!);
-        // D-22 (G2-001): the seeds straight into the knockout make room for more best next-placed teams —
-        // after the draw they are the approved entries with no group; before it, the number the draw will take.
+        // D-22 (G2-001 + L3 DA S1 / N3): the seeds straight into the knockout make room for more best next-placed
+        // teams. After the draw the knockout's own first round says how big it is (a seed who withdrew since leaves a
+        // place to fill), less the group qualifiers and the seeds still in (counted only when seeds were set, as the
+        // seeding does); before it, the number the draw will take.
+        const directSet = (st8.directSeeds ?? 0) > 0;
         const approvedN = ((entries ?? []) as Array<{ status?: string }>).filter((e) => e.status === 'approved').length;
-        const directN = (tournament as { fixtures_generated?: boolean }).fixtures_generated
-          ? ((entries ?? []) as Array<{ status?: string; group_label?: string | null }>).filter((e) => e.status === 'approved' && !e.group_label).length
-          : Math.min(st8.directSeeds ?? 0, Math.max(0, approvedN - 2));
-        const count = bestNextCount(st8, groups.map((gr) => gr.length), qpg, directN);
+        let count: number;
+        if ((tournament as { fixtures_generated?: boolean }).fixtures_generated && st8.bestNext == null) {
+          const { count: ko1n } = await supabase.from('matches').select('id', { count: 'exact', head: true })
+            .eq('tournament_id', id).eq('round', 1).is('group_label', null).is('bracket', null);
+          const directIn = directSet ? ((entries ?? []) as Array<{ status?: string; group_label?: string | null }>).filter((e) => e.status === 'approved' && !e.group_label).length : 0;
+          const qualifiers = groups.reduce((n, gr) => n + Math.min(gr.length, qpg), 0);
+          // no more than the groups that have a team in the next place (as bestNextCount caps the organiser's number)
+          count = Math.min(Math.max(0, (ko1n ?? 0) * 2 - qualifiers - directIn), groups.filter((gr) => gr.length > qpg).length);
+        } else {
+          count = bestNextCount(st8, groups.map((gr) => gr.length), qpg, directSet ? Math.min(st8.directSeeds ?? 0, Math.max(0, approvedN - 2)) : 0);
+        }
         const why: BestPlacedWhy = {};
         const best = new Set(bestPlacedAcrossGroups(groups, qpg, count, stats, tiebreakerRules, { ...extraFor(''), matches: tin.matches as any, pts }, why)); // Stage 11 · PB7: groups of different sizes compared fairly
         for (const row of standings) if (best.has(row.teamId)) (row as any).qualified = true;

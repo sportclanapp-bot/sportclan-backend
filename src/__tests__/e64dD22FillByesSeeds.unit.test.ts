@@ -104,10 +104,45 @@ describe('D-22 · the table says how many best next-placed go through', () => {
   };
   test('best_next: place 2, count 2; a2 and b2 marked qualifying', async () => {
     setup({ v: 1, bestThirds: true, directSeeds: 2 });
-    db.matches = db.matches.filter((m) => m.round === 0);
     const body = await table();
     expect(body.best_next).toMatchObject({ place: 2, count: 2 });
     const q = new Set((body.standings as Array<{ teamId: string; qualified?: boolean }>).filter((r) => r.qualified).map((r) => r.teamId));
     expect([...q].sort()).toEqual(['a1', 'a2', 'b1', 'b2', 'c1', 'd1']);
   });
+});
+
+describe('L3 review DA S1 · a seed straight through who withdraws leaves a place to fill, not a bye', () => {
+  // 4 groups of 3, top 2 through, 1 seed straight through: the draw made a bracket of 16 (8 + 1 → 16). The seed then
+  // withdrew. The bracket is still 16: its 8 open places take the best next-placed (all 4 thirds), 4 byes remain.
+  // (Counting from today's seeds said pow2(8) − 8 = 0: no third went through and 8 byes stayed.)
+  const third = (l: string) => [g(`${l}12`, l.toUpperCase(), `${l}1`, `${l}2`, `${l}1`), g(`${l}13`, l.toUpperCase(), `${l}1`, `${l}3`, `${l}1`), g(`${l}23`, l.toUpperCase(), `${l}2`, `${l}3`, `${l}2`)];
+  const setup16 = () => {
+    db.sports = [{ id: 'sp', slug: 'football' }];
+    db.tournaments = [{ id: T, sport_id: 'sp', status: 'live', format: 'groups_knockout', fixtures_generated: true, champion_team_id: null, tiebreaker_rules: [], num_groups: 4, group_size: 3, qualifiers_per_group: 2, settings: { v: 1, bestThirds: true, directSeeds: 1 } }];
+    db.tournament_entries = [{ ...entry('s1', null, 1), status: 'withdrawn' }, ...['a', 'b', 'c', 'd'].flatMap((l) => [1, 2, 3].map((n) => entry(`${l}${n}`, l.toUpperCase())))];
+    db.matches = [...['a', 'b', 'c', 'd'].flatMap(third), ...Array.from({ length: 8 }, (_, i) => ko(`r${i}`, i))];
+  };
+  test('seeding: the 8 qualifiers and all 4 thirds are in; 4 byes', async () => {
+    setup16();
+    await advanceTournamentWinner('d23');
+    const r1 = db.matches.filter((m) => m.round === 1);
+    const inKO = new Set(r1.flatMap((m) => [m.team_a_id, m.team_b_id]).filter(Boolean));
+    expect(inKO.size).toBe(12);
+    for (const t of ['a3', 'b3', 'c3', 'd3']) expect(inKO.has(t)).toBe(true);
+    expect(inKO.has('s1')).toBe(false);
+  });
+  test('the table: best_next counts the 4 places the thirds can take (the bracket\'s open places)', async () => {
+    setup16();
+    const body = await table2();
+    expect(body.best_next).toMatchObject({ place: 3, count: 4 }); // 8 open places, 4 thirds
+    const q = new Set((body.standings as Array<{ teamId: string; qualified?: boolean }>).filter((r) => r.qualified).map((r) => r.teamId));
+    for (const t of ['a3', 'b3', 'c3', 'd3']) expect(q.has(t)).toBe(true);
+  });
+  const table2 = async () => {
+    const r: any = { statusCode: 200, body: null };
+    r.status = (c: number) => { r.statusCode = c; return r; };
+    r.json = (b: unknown) => { r.body = b; return r; };
+    await getTournamentStandings({ params: { id: T }, query: {} } as any, r);
+    return r.body;
+  };
 });

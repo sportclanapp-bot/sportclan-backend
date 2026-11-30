@@ -101,6 +101,11 @@ describe('D-31 · the chase is cut to the calculator\'s overs', () => {
     await call({ team1_score: 12, total_overs: 2, team2_overs_remaining: 0.5, team2_wickets: 0, team2_overs_faced: 1 });
     expect(stored().dls_overs).toBe(1.5);
   });
+  test('L3 DB N3: a faced count below the balls the server has seen is raised to them (the cut can\'t fall below them)', async () => {
+    live = match(6); // the server has 6 balls of the chase
+    await call({ team1_score: 12, total_overs: 2, team2_overs_remaining: 0.5, team2_wickets: 0, team2_overs_faced: 0.5 });
+    expect(stored().dls_overs).toBe(1.5); // 1 over seen + 0.3 left (not 0.3 + 0.3)
+  });
   test('chaseOvers / chaseBalls: the cut once a target is applied; the match\'s overs otherwise; never more than the match', () => {
     expect([chaseOvers(2, null), chaseBalls(2, null)]).toEqual([2, 12]);
     expect(chaseBalls(2, { dls_applied: true, dls_overs: 1.5 })).toBe(9);
@@ -129,7 +134,7 @@ describe('D-32 · 0 overs remaining gives the par score', () => {
     expect(cricketStage({ first: { runs: 12, wickets: 0, balls: 12 }, chase: { runs: 4, wickets: 0, balls: 6 }, overs: 2, firstAllOut: 10, chaseAllOut: 10, dlsTarget: 7, chaseBalls: chaseBalls(2, stored()) })).toBe('over');
   });
   test('a chase that never started: still refused, with the way on', async () => {
-    const words = 'No overs remain and Team 2 hasn’t batted — there is no chase to decide. End it as no result, or award it.';
+    const words = 'No overs remain and Team 2 hasn’t faced a ball — there is no chase to decide. End it as no result, or award it.';
     expect(dlsInputProblem({ team1Score: 12, totalOvers: 2, team2OversLeft: 0, team2Wickets: 0, team2OversFaced: 0 })).toBe(words);
     live = match(0);
     const r = await call({ team1_score: 12, total_overs: 2, team2_overs_remaining: 0, team2_wickets: 0, team2_overs_faced: 0 });

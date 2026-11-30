@@ -446,7 +446,8 @@ export async function applyDLS(req: Request, res: Response) {
     const cr = rulesOf('cricket', (match ?? {}) as never);
     const chaser = chasingSide(ss.toss_winner_side ?? null, (match as { toss_choice?: string | null } | null)?.toss_choice ?? null, ss.first_batting_side ?? null);
     const facedFromMatch = chaser ? Number(ss[chaser]?.balls ?? 0) / 6 : 0;
-    const faced = team2_overs_faced != null && Number.isFinite(Number(team2_overs_faced)) ? Number(team2_overs_faced) : facedFromMatch;
+    // L3 DB N3: never less than the balls this server has already seen (the stored cut then can't fall below them).
+    const faced = team2_overs_faced != null && Number.isFinite(Number(team2_overs_faced)) ? Math.max(Number(team2_overs_faced), facedFromMatch) : facedFromMatch;
     const allOut = allOutBySide((lineup ?? []) as Array<{ team_side: string }>, cr.players, cr.lastManStands)[chaser ?? 'B'];
 
     // F-44: before the gate this endpoint answered anything it was asked,

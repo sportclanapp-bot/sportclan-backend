@@ -85,7 +85,8 @@ describe('E64-025 · through to the next round', () => {
     const sends = next();
     expect(sends).toHaveLength(2);
     expect(sends[0]!.ids).toEqual([cap(0), ply(0)].sort());
-    expect(sends[1]).toMatchObject({ ids: [FAN], title: 'Through to the Semi-final · Pune Cup' });
+    // E64 decisions D-29.3: a follower's copy is in the third person (the team's own words are the members').
+    expect(sends[1]).toMatchObject({ ids: [FAN], title: 'Hadapsar Hawks through to the Semi-final · Pune Cup' });
   });
 
   test('the second through: it hears its opponent, and the team waiting hears it too', async () => {

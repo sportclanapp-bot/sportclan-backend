@@ -4335,7 +4335,10 @@ async function tellThroughToNext(m: NextNoticeFrom, winnerId: string, winnerName
   const stage = knockoutRoundWords(lastRound - round, round, qualifying);
   const slot = fixtureSlotWords((next as { scheduled_at?: string | null }).scheduled_at, (next as { ground_label?: string | null }).ground_label);
   const meId = winnerId;
-  const meName = winnerName ?? ((next as Record<string, unknown>)[`team_${mine}_name`] as string | null) ?? 'Your team';
+  const meStored = ((next as Record<string, unknown>)[`team_${mine}_name`] as string | null) ?? null;
+  const meName = winnerName ?? meStored ?? 'Your team';
+  // D-29.3: the followers' copy names the team (a bracket placeholder is no name).
+  const meThird = winnerName?.trim() || (meStored && !['TBD', 'BYE', 'Winner'].includes(meStored.trim()) ? meStored.trim() : null) || 'A team';
   const otherId = ((next as Record<string, unknown>)[`team_${theirs}_id`] as string | null) ?? null;
   const otherName = ((next as Record<string, unknown>)[`team_${theirs}_name`] as string | null) ?? null;
   const where = slot ? ` · ${slot}` : '';
@@ -4344,22 +4347,36 @@ async function tellThroughToNext(m: NextNoticeFrom, winnerId: string, winnerName
     return rows.map((r) => r.user_id).filter((x): x is string => !!x);
   };
   const data = { tournamentId: m.tournament_id, matchId: next.id as string };
-  // E64-023 + E64-025: the team's followers hear its next match too (once each; never a member twice).
-  const tellTeam = async (teamId: string, payload: { type: string; title: string; body: string; data: Record<string, string> }) => {
+  // E64-023 + E64-025: the team's members hear its next match in the team's own words ("Your … opponent",
+  // "We'll tell you…"). E64 decisions D-29.3 (L3 G7 F-023-3): followers have no opponent — they get one
+  // third-person copy per fixture ("Hadapsar Hawks through to the Semi-final · Pune Cup"), never a second
+  // one for following both sides, and never one on top of a member's notice (a member of either side is
+  // told as a member only).
+  type Notice = { type: string; title: string; body: string; data: Record<string, string> };
+  const told: string[] = [];
+  const tellMembers = async (teamId: string, payload: Notice) => {
     const members = await membersOf(teamId);
+    told.push(...members);
     await notifyUsers(members, payload);
-    try { await notifyFollowers(await teamFollowerIds([teamId]), members, payload); } catch { /* best-effort */ }
+  };
+  const tellFollowers = async (teamIds: string[], body: string) => {
+    try {
+      await notifyFollowers(await teamFollowerIds(teamIds), told, {
+        type: 'match_next_round', title: `${meThird} through to the ${stage} · ${tName}`, body, data,
+      });
+    } catch { /* best-effort */ }
   };
   if (otherId) {
-    await tellTeam(meId, {
+    await tellMembers(meId, {
       type: 'match_next_round', title: `Through to the ${stage} · ${tName}`,
       body: `${meName} v ${otherName ?? 'your opponent'}${where}.`, data,
     });
     // The team that was waiting now knows its opponent.
-    await tellTeam(otherId, {
+    await tellMembers(otherId, {
       type: 'match_next_round', title: `Your ${stage} opponent · ${tName}`,
       body: `${otherName ?? 'Your team'} v ${meName}${where}.`, data,
     });
+    await tellFollowers([meId, otherId], `${meThird} v ${otherName ?? 'an opponent still to be decided'}${where}.`);
     return;
   }
   // Not decided yet: whose winner — the match feeding the other place.
@@ -4369,10 +4386,11 @@ async function tellThroughToNext(m: NextNoticeFrom, winnerId: string, winnerName
   const fb = (feeder as { team_b_name?: string | null } | null)?.team_b_name;
   const known = (x: string | null | undefined) => !!x && x !== 'TBD' && x !== 'BYE';
   const opp = known(fa) && known(fb) ? `the winner of ${fa} v ${fb}` : 'an opponent still to be decided';
-  await tellTeam(meId, {
+  await tellMembers(meId, {
     type: 'match_next_round', title: `Through to the ${stage} · ${tName}`,
     body: `${meName} v ${opp}${where}. We’ll tell you when your opponent is decided.`, data,
   });
+  await tellFollowers([meId], `${meThird} v ${opp}${where}.`);
 }
 
 /** E64-025: the round a knockout match is in, as a notice says it ("Quarter-final", "Round of 16"). */

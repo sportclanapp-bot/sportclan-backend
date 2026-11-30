@@ -7,7 +7,7 @@ import { matchEventsAll } from '../utils/matchEventsAll';
 import { checkLease } from '../utils/scoringLease';
 import { deviceIdOf } from '../utils/deviceHeader';
 import { isRangeError } from '../utils/pagination';
-import { matchSideNamesCached } from '../utils/matchNames';
+import { matchSideLabelsCached } from '../utils/matchNames';
 import { supabase } from '../utils/supabase';
 import { DB_UNAVAILABLE, DB_UNAVAILABLE_STATUS } from '../utils/dbUnavailable';
 import { pendingRankedOpponent } from '../utils/singles';
@@ -85,7 +85,7 @@ export async function fanoutMatchStart(matchId: string, actorId?: string): Promi
     if ((sent as unknown[] | null)?.length || !m) return;
     const slug = normSportSlug((await getSport((m as { sport_id: string }).sport_id))?.slug);
     // E64 decisions D-30: a match between registered teams stores no names (they're attached when read).
-    const side = await matchSideNamesCached(matchId, m as never);
+    const side = await matchSideLabelsCached(m as never);
     const { title, body } = matchStartPush({
       slug,
       teamAName: side.a ?? 'Team A',
@@ -1110,7 +1110,7 @@ export async function createEvent(req: Request, res: Response) {
         const summary: any = fresh?.score_summary || {};
         const side = (payload?.team_side as string) || 'A';
         // E64 decisions D-30: a registered team's name (none is stored on its match) — read once per match, kept.
-        const names = await matchSideNamesCached(matchId, (fresh ?? {}) as never);
+        const names = await matchSideLabelsCached((fresh ?? {}) as never);
         const teamName = (s: string) =>
           s === 'A' ? (names.a || 'Team A') : (names.b || 'Team B');
 
@@ -1170,7 +1170,7 @@ export async function createEvent(req: Request, res: Response) {
               .eq('match_id', matchId).eq('event_type', 'period_change'),
             supabase.from('matches').select('score_summary, team_a_id, team_b_id, team_a_name, team_b_name').eq('id', matchId).maybeSingle(),
           ]);
-          const names = await matchSideNamesCached(matchId, (fresh ?? {}) as never); // E64 decisions D-30
+          const names = await matchSideLabelsCached((fresh ?? {}) as never); // E64 decisions D-30
           const { title, body } = quarterPush({
             quarter: count ?? 1,
             regulation: rulesOf('basketball', match).periods ?? null, // BUILD 3.30

@@ -63,23 +63,36 @@ export async function matchLabel(m: MatchSides, fallback: string): Promise<strin
 }
 
 /**
- * E64 decisions D-30: the side names for a push sent many times a match (a wicket, a goal, a quarter).
- * Kept in memory per match for a few minutes, so a match between registered teams reads its teams once,
- * not on every ball (a match with both names typed reads nothing anyway). A renamed team shows its new
- * name once the entry expires.
+ * E64 decisions D-30 (L3 DC-4 / DC-10): the side names for a push sent many times a match (a wicket, a goal,
+ * a quarter). The match row's own typed names are used as they are (just read with the push — a name
+ * corrected mid-match shows at once); only a registered team's name is looked up, and that lookup is kept in
+ * memory by TEAM id for a few minutes, so it isn't read on every ball and a swapped team shows at once. A
+ * failed read, or a team not found, is never kept.
  */
-const SIDE_NAMES_TTL_MS = 10 * 60_000;
-const SIDE_NAMES_KEPT = 5000; // matches kept in memory at once (the oldest leaves first); not a limit on any list
-const sideNamesKept = new Map<string, { at: number; a: string | null; b: string | null }>();
-export async function matchSideNamesCached(matchId: string, m: MatchSides): Promise<{ a: string | null; b: string | null }> {
+const TEAM_NAME_TTL_MS = 10 * 60_000;
+const TEAM_NAMES_KEPT = 5000; // teams kept in memory at once (the oldest leaves first); not a limit on any list
+const teamNamesKept = new Map<string, { at: number; name: string }>();
+export async function matchSideLabelsCached(m: MatchSides): Promise<{ a: string | null; b: string | null }> {
   const now = Date.now();
-  const hit = sideNamesKept.get(matchId);
-  if (hit && now - hit.at < SIDE_NAMES_TTL_MS) return { a: hit.a, b: hit.b };
-  const got = await matchSideLabels(m);
-  sideNamesKept.delete(matchId);
-  sideNamesKept.set(matchId, { at: now, ...got });
-  if (sideNamesKept.size > SIDE_NAMES_KEPT) sideNamesKept.delete(sideNamesKept.keys().next().value as string);
-  return got;
+  const a = known(m.team_a_name); const b = known(m.team_b_name);
+  const need = [!a ? m.team_a_id : null, !b ? m.team_b_id : null].filter((x): x is string => !!x);
+  const kept = (id: string) => { const k = teamNamesKept.get(id); return k && now - k.at < TEAM_NAME_TTL_MS ? k.name : null; };
+  const missing = [...new Set(need.filter((id) => !kept(id)))];
+  if (missing.length) {
+    const { data, error } = await supabase.from('teams').select('id, name').in('id', missing);
+    if (!error) {
+      for (const t of (data ?? []) as Array<{ id: string; name: string | null }>) {
+        const nm = t.name?.trim();
+        if (!nm) continue;
+        teamNamesKept.delete(t.id);
+        teamNamesKept.set(t.id, { at: now, name: nm });
+        if (teamNamesKept.size > TEAM_NAMES_KEPT) teamNamesKept.delete(teamNamesKept.keys().next().value as string);
+      }
+    }
+  }
+  const side = (typed: string | null, id: string | null | undefined, stored: string | null | undefined) =>
+    typed ?? (id ? kept(id) : null) ?? (stored?.trim() || null);
+  return { a: side(a, m.team_a_id, m.team_a_name), b: side(b, m.team_b_id, m.team_b_name) };
 }
-/** Tests: forget the kept names. */
-export function forgetMatchSideNames(): void { sideNamesKept.clear(); }
+/** Tests: forget the kept team names. */
+export function forgetTeamNames(): void { teamNamesKept.clear(); }

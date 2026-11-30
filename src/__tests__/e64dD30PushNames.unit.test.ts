@@ -41,6 +41,8 @@ jest.mock('../utils/notify', () => ({ notifyUsers: jest.fn(async (_ids: string[]
 
 // eslint-disable-next-line import/first
 import { createEvent, fanoutMatchStart } from '../controllers/scoring.controller';
+// eslint-disable-next-line import/first
+import * as matchNames from '../utils/matchNames';
 
 const row = (m: string, extra: object = {}) => ({ id: m, created_by: ME, umpire_id: null, score_summary: { A: { runs: 45, wickets: 3, score: 45 }, B: { runs: 0, wickets: 0, score: 0 } }, sport_id: 'sp', status: 'live', is_ranked: false, tournament_id: null, voided_at: null, team_a_id: TA, team_b_id: TB, team_a_name: null, team_b_name: null, rules: null, ...extra });
 const call = async (m: string, body: object) => {
@@ -52,7 +54,7 @@ const call = async (m: string, body: object) => {
 };
 const flush = () => new Promise((r) => setTimeout(r, 0));
 const teamsReads = () => mockLog.filter((q) => q[0] === 'from:teams').length;
-beforeEach(() => { mockLog = []; mockTitles.length = 0; mockSlug = 'cricket'; });
+beforeEach(() => { mockLog = []; mockTitles.length = 0; mockSlug = 'cricket'; (matchNames as unknown as { forgetTeamNames?: () => void }).forgetTeamNames?.(); }); // L3 DC-4: names kept by team id
 
 test('the start push names the teams', async () => {
   mockSlug = 'basketball'; mockMatch = row(id(1));

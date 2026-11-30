@@ -69,7 +69,7 @@ import { allRows, selectAll, selectAllIn, IN_CHUNK } from '../utils/selectAll';
 import { backNext, backRoundName, backRounds, loserTarget, scheduleRound, deScheduleShape, backByes } from '../utils/doubleElim'; // Stage 11 · PB4; N-R7-253 the back draw on the schedule; N-R7-259 its byes
 import { isValidTournamentFormat, TOURNAMENT_FORMATS, LIMITS, isCount, firstTooLong, firstInvalidUrl, firstDisallowedImageUrl } from '../utils/validation';
 import { rankTeams, rankTeamsDetailed, computeStats, pointsFor, bestPlacedAcrossGroups, openKnockoutPlaces, bestNextCount, groupsKnockoutSize, type PointsModel } from '../utils/standings';
-import { placeGroupTiersApart, crossGroupFirstRound } from '../utils/koFirstRound';
+import { placeGroupTiersApart, crossGroupFirstRound, type ByeMove } from '../utils/koFirstRound';
 import { writeSettings } from '../utils/settingsKeys';
 import { getSport, normSportSlug } from '../utils/sportCache';
 import { withWalkoverScore, walkoverScoreless } from '../utils/walkoverScore';
@@ -3415,7 +3415,7 @@ function seededRound1(
  * kept apart, then cross-paired); the seeds straight through by name. A place the
  * best next-placed teams fill reads 'Best next-placed'; an empty one 'BYE'.
  */
-export function groupKnockoutPlaceholders(labels: string[], quals: number, koSize: number, direct: TeamSlot[] = [], bestNext = false): Array<{ a: string; b: string }> {
+export function groupKnockoutPlaceholders(labels: string[], quals: number, koSize: number, direct: TeamSlot[] = [], bestNext = false, byeMove: ByeMove = 'keepSlots'): Array<{ a: string; b: string }> {
   const word = (r: number) => (r === 0 ? 'Winner' : r === 1 ? 'Runner-up' : r === 2 ? '3rd' : `${r + 1}th`);
   const groupOf = (id: string) => (id.startsWith('ph:') ? id.split(':')[1] : undefined);
   const tiers = Array.from({ length: quals }, (_, r) => labels.map((l) => `ph:${l}:${r}`));
@@ -3424,7 +3424,7 @@ export function groupKnockoutPlaceholders(labels: string[], quals: number, koSiz
   const ordered = placeGroupTiersApart(direct.map((d) => d.id), tiers, groupOf, koSize);
   const seeds: TeamSlot[] = ordered.map((id) => ({ id, name: nameOf.get(id) ?? 'TBD' }));
   const seedNo = new Map(seeds.map((x, i) => [x.id, i + 1]));
-  const r1 = crossGroupFirstRound(seededRound1(seeds, koSize), groupOf, (id) => seedNo.get(id));
+  const r1 = crossGroupFirstRound(seededRound1(seeds, koSize), groupOf, (id) => seedNo.get(id), byeMove);
   const empty = bestNext ? 'Best next-placed' : 'BYE';
   return r1.map((m) => ({ a: m.a?.name ?? (m.b ? empty : 'TBD'), b: m.b?.name ?? (m.a ? empty : 'TBD') }));
 }
@@ -4672,6 +4672,19 @@ export async function walkoverOnWithdraw(tournamentId: string, teamId: string): 
 // When every group-stage match is complete, seed the knockout round-1 slots from
 // the group standings (top 2 per group, cross-paired to avoid an immediate
 // same-group rematch). Idempotent. SC-23 (groups→KO transition).
+/**
+ * E64 final L3 FC-N3: which bye move a groups → knockout first round was named with at the draw. Item 42 changed where
+ * a moved bye sits; a draw made before it shows the old places (for one group plus seeds straight in). When the
+ * stored names are the old layout's and not the new one's, the teams are placed the old way, so what the draw showed
+ * holds; otherwise (the same either way, a later draw, names that match neither) the new way.
+ */
+export function drawnByeMove(ko1: Array<{ team_a_name?: string | null; team_b_name?: string | null }>, labels: string[], quals: number, koSize: number, direct: TeamSlot[], bestNext: boolean): ByeMove {
+  const now = groupKnockoutPlaceholders(labels, quals, koSize, direct, bestNext, 'keepSlots');
+  const old = groupKnockoutPlaceholders(labels, quals, koSize, direct, bestNext, 'trade');
+  const shows = (ph: Array<{ a: string; b: string }>) => ph.length === ko1.length && ph.every((p, i) => (ko1[i]?.team_a_name ?? '') === p.a && (ko1[i]?.team_b_name ?? '') === p.b);
+  return shows(old) && !shows(now) ? 'trade' : 'keepSlots';
+}
+
 export async function maybeSeedKnockout(tournamentId: string): Promise<void> {
   const groupMatches = await allRows(() => supabase
     .from('matches')
@@ -4687,7 +4700,7 @@ export async function maybeSeedKnockout(tournamentId: string): Promise<void> {
 
   const ko1 = await allRows(() => supabase
     .from('matches')
-    .select('id, match_no, team_a_id, team_b_id')
+    .select('id, match_no, team_a_id, team_b_id, team_a_name, team_b_name')
     .eq('tournament_id', tournamentId)
     .is('group_label', null)
     .is('bracket', null) // Stage 11 · PB4: not the back draw's first round
@@ -4806,7 +4819,11 @@ export async function maybeSeedKnockout(tournamentId: string): Promise<void> {
   const groupOfTeam = new Map<string, string>();
   for (const label of labels) for (const id of groupTeams[label]) groupOfTeam.set(id, label);
   const seedNo = new Map(seeds.map((x, i) => [x.id, i + 1])); // N-R7-S12: a clash swaps with the nearest lower seed
-  const crossed = crossGroupFirstRound(seededRound1(seeds, ko1.length * 2), (id) => groupOfTeam.get(id), (id) => seedNo.get(id));
+  // E64 final L3 FC-N3: a first round named at the draw before item 42 (its stored places match the old bye move,
+  // not the new) gets its teams where those names said; any other draw follows item 42. Stored rows aren't rewritten.
+  const byeMove = drawnByeMove(ko1 as Array<{ team_a_name?: string | null; team_b_name?: string | null }>, labels, qualsPerGroup, ko1.length * 2,
+    direct.map((d) => ({ id: d.team_id, name: nameOf[d.team_id] ?? 'Team' })), bestNextOn);
+  const crossed = crossGroupFirstRound(seededRound1(seeds, ko1.length * 2), (id) => groupOfTeam.get(id), (id) => seedNo.get(id), byeMove);
   // BUILD 4.13: and same-club qualifiers apart, without undoing the cross-pairing.
   const clubOfTeam = new Map((entries ?? []).map((e: { team_id: string; club?: string | null }) => [e.team_id, e.club ?? null]));
   const round1 = settingsOf(trow as { settings?: unknown }).separateClubs

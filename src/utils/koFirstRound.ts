@@ -17,11 +17,21 @@
  */
 export type Slot = { id: string; name: string } | null;
 
+/**
+ * How a bye moves to mend a clash: 'keepSlots' (E64 final 42, the default) — the clash's top seed keeps its slot with
+ * the bye and its lower seed moves to the bye holder's slot; 'trade' (D-25 as first built, 30 Nov–1 Dec 2026) — the
+ * clash's top seed and the holder trade slots. The same matches either way; only where they sit differs. 'trade' is
+ * kept for a knockout whose first round was named at the draw (placeholders) before item 42 (L3 FC-N3), so its teams
+ * land where those names said they would.
+ */
+export type ByeMove = 'keepSlots' | 'trade';
+
 export function crossGroupFirstRound<T extends { a: Slot; b: Slot }>(
   round1: T[],
   groupOf: (teamId: string) => string | undefined,
   /** N-R7-S12: each team's seed (1 = best); a clash is repaired with the nearest lower seed first (a third swaps with a third). */
   seedOf?: (teamId: string) => number | undefined,
+  byeMove: ByeMove = 'keepSlots',
 ): T[] {
   const out = round1.map((m) => ({ ...m }));
   const clash = (a: Slot, b: Slot) => !!a && !!b && groupOf(a.id) !== undefined && groupOf(a.id) === groupOf(b.id);
@@ -62,6 +72,11 @@ export function crossGroupFirstRound<T extends { a: Slot; b: Slot }>(
       .sort((x, y) => seed(out[y]!.a) - seed(out[x]!.a) || y - x); // the lowest-seeded bye holder first
     for (const j of byes) {
       if (clash(out[j]!.a, plays)) continue;
+      if (byeMove === 'trade') { // as drawn before item 42: the top seed takes the holder's slot, the holder its
+        const holder = out[j]!.a;
+        out[j]!.a = out[i]!.a; out[i]!.a = holder;
+        break;
+      }
       out[j]!.b = plays; // the holder plays the clash's lower seed, in the holder's slot
       out[i]!.b = null; // the clash's top seed keeps its slot, now with the bye
       break;

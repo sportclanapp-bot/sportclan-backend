@@ -3333,8 +3333,9 @@ export async function abandonMatch(req: Request, res: Response) {
       // P2-010: and its followers (W-5: they're told a completed result, so an abandoned one too).
       const [players, followers] = await Promise.all([matchAudienceIds(id, match.team_a_id, match.team_b_id), matchFollowerIds(id)]);
       const ids = Array.from(new Set([...players, ...followers])).filter((uid) => uid !== userId);
-      const label = (match.team_a_name && match.team_b_name) ? `${match.team_a_name} vs ${match.team_b_name}` : 'Your match';
       if (ids.length > 0) {
+        // E64 gaps G1-004: registered teams store no names on the match — name them (this said "Your match" to followers too)
+        const label = (await matchNamesForNotice(match)) ?? 'Your match';
         await notifyUsers(ids, {
           type: 'match_abandoned',
           title: 'Match abandoned',

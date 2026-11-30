@@ -304,7 +304,12 @@ export function wicketShapeProblem(p: { wicket_type?: unknown; off?: unknown; ba
     const obstructing = k === 'obstructingthefield';
     if (k !== 'runout' && !obstructing) return 'Only a run-out or obstructing the field can be of the batter at the other end.';
     if (typeof p.out_batsman_id !== 'string' || !p.out_batsman_id || p.out_batsman_id === p.batsman_id) return obstructing ? 'Name the batter at the other end who was out obstructing the field.' : 'Name the batter at the other end who was run out.';
-    if (obstructing && typeof p.non_striker_id === 'string' && p.non_striker_id && p.out_batsman_id !== p.non_striker_id) return 'The batter out obstructing the field is the striker or the non-striker.';
+    // L3 FB-N2: the batter named is the one at the other end. Obstructing (new with decision 39, whose apps send both
+    // batters on every ball) must name both; a run-out is checked whenever the ball names the non-striker (apps from
+    // F141 to N-R7-269 sent a run-out's out_batsman_id with no non_striker_id, and are still taken).
+    const nonStriker = typeof p.non_striker_id === 'string' && p.non_striker_id ? p.non_striker_id : null;
+    if (obstructing && (!nonStriker || typeof p.batsman_id !== 'string' || !p.batsman_id)) return 'Name both batters for obstructing the field by the batter at the other end.';
+    if (nonStriker && p.out_batsman_id !== nonStriker) return obstructing ? 'The batter out obstructing the field is the striker or the non-striker.' : 'The batter run out is the striker or the non-striker.';
   }
   return null;
 }

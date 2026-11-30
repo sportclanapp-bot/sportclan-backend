@@ -64,8 +64,10 @@ export function describeEvent(type: string | null | undefined, p: P | null | und
       return over > 0 ? `${kind} + ${over}` : kind;
     }
     case 'wicket': {
+      // F141 / E64 final 39 (L3 FB-S1): the batter out — the non-striker can be (run out, obstructing the field).
+      const out = typeof x.out_batsman_name === 'string' && x.out_batsman_name.trim() ? x.out_batsman_name.trim() : who;
       const how = WICKET[String(x.wicket_type ?? x.type ?? '')] ?? (x.wicket_type ? words(String(x.wicket_type)) : null);
-      return `wicket${who ? ` — ${who}` : ''}${how ? ` (${how})` : ''}`;
+      return `wicket${out ? ` — ${out}` : ''}${how ? ` (${how})` : ''}`;
     }
     case 'declaration': return `${team} declared`;
     // Goals, points, baskets — every "score" shape

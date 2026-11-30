@@ -5,6 +5,8 @@
  * refused already (NEEDS_DECISIVE_WINNER); a result recorded with no play isn't
  * checked; a series is checked by its own games.
  */
+import { UNNAMED_SIDE } from './unnamedSide';
+
 type Side = 'A' | 'B';
 type Summary = { A?: { score?: number; points?: number }; B?: { score?: number; points?: number }; periods?: unknown[] } | null | undefined;
 export function basketballEndRefusal(summary: Summary, winnerSide: Side | null | undefined, names: { A?: string | null; B?: string | null }): { error: string; code: string } | null {
@@ -14,6 +16,6 @@ export function basketballEndRefusal(summary: Summary, winnerSide: Side | null |
   if (!played) return null;
   if (a === b) return null;
   const leader: Side = a > b ? 'A' : 'B';
-  if (winnerSide && winnerSide !== leader) return { error: `The score says ${names[leader] ?? `Team ${leader}`} won this match.`, code: 'WINNER_NOT_LEADER' };
+  if (winnerSide && winnerSide !== leader) return { error: `The score says ${names[leader] ?? UNNAMED_SIDE[leader]} won this match.`, code: 'WINNER_NOT_LEADER' };
   return null;
 }

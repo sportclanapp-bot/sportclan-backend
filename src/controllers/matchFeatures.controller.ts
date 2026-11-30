@@ -21,7 +21,8 @@ import { notifyUser } from '../utils/notify';
 import { leaseRefusal } from '../utils/leaseCore';
 import { isUuid } from '../utils/uuid';
 import { rulesOf, legacyFromRules } from '../utils/matchRules';
-import { allOutBySide, inningsFinished, reduceOversRefusal } from '../utils/cricketRules';
+import { allOutBySide, inningsFinished, reduceOversRefusal, wicketShapeProblem } from '../utils/cricketRules';
+import { isKnownWicketType } from '../utils/cricketEventTypes';
 import { chasingSide } from '../utils/matchResult';
 import { isOlderApp, updateRequired } from '../utils/clientVersion';
 import { matchSideTexts } from '../utils/matchNames'; // E64 final h
@@ -556,7 +557,8 @@ export async function reduceOvers(req: Request, res: Response) {
 // ────────────────────────────────────────────────────────────────────────────
 
 /** Fields an edit may not touch: who did it and for which side (undo and re-score instead). */
-const IDENTITY_FIELDS = new Set(['team_side', 'player_id', 'player_name', 'batsman_id', 'batsman_name', 'bowler_id', 'bowler_name', 'non_striker_id', 'fielder_id', 'assist_id', 'out_player_id', 'kind', 'super_over', 'game', 'board', 'rubber']);
+// E64 final (L3 FB-N1): + the batter a wicket puts out (out_batsman_id / _name) — who is out is not an edit.
+const IDENTITY_FIELDS = new Set(['team_side', 'player_id', 'player_name', 'batsman_id', 'batsman_name', 'bowler_id', 'bowler_name', 'non_striker_id', 'fielder_id', 'assist_id', 'out_player_id', 'out_batsman_id', 'out_batsman_name', 'kind', 'super_over', 'game', 'board', 'rubber']);
 /** Count fields: whole numbers, 0 or more (no top — the no-caps rule). penalty_runs may be negative. */
 const COUNT_FIELDS = new Set(['runs', 'value', 'points', 'extras', 'byes', 'leg_byes', 'minutes', 'seconds']);
 
@@ -612,6 +614,13 @@ export async function editMatchEvent(req: Request, res: Response) {
     if (refused && (refused.code === 'UNKNOWN_FIELD' || refused.code === 'FIELD_NOT_EDITABLE') && isOlderApp(req)) { const u = updateRequired('edit this event'); return res.status(u.status).json(u.body); }
     if (refused) return res.status(400).json(refused);
     const newPayload = { ...oldPayload, ...changes };
+    // E64 final (L3 FB-N1): an edited wicket is still one that can happen — the same checks as scoring it
+    // ("Nat b Bo" from an obstructing wicket edited to bowled; a kind nobody can name).
+    if ((event as { event_type?: string }).event_type === 'wicket') {
+      if (newPayload.wicket_type != null && !isKnownWicketType(newPayload.wicket_type)) return res.status(400).json({ error: 'That isn’t a way a batter can be out.', code: 'BAD_WICKET_TYPE' });
+      const shape = wicketShapeProblem(newPayload);
+      if (shape) return res.status(400).json({ error: shape, code: 'BAD_WICKET' });
+    }
 
     // Audit log — first, with the score before (scoring edit log). No log
     // row, no change: the same rule as undo and delete (#7).

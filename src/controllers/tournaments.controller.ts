@@ -1,4 +1,5 @@
 import { inBackground } from '../utils/background';
+import { matchSideNames } from '../utils/matchNames';
 import { sportKeyOf, storedPoints, pointsPresetFor, type TournamentSettings } from '../utils/tournamentSettings';
 import { requestKeyOf, isUniqueClash } from '../utils/idempotency';
 import { swissMaxRounds, swissDefaultTiebreaks } from '../utils/tournamentSettings';
@@ -4417,7 +4418,11 @@ async function tellThroughToNext(m: NextNoticeFrom, winnerId: string, winnerName
   const meStored = ((next as Record<string, unknown>)[`team_${mine}_name`] as string | null) ?? null;
   const meName = winnerName ?? meStored ?? 'Your team';
   // D-29.3: the followers' copy names the team (a bracket placeholder is no name).
-  const meThird = winnerName?.trim() || (meStored && !['TBD', 'BYE', 'Winner'].includes(meStored.trim()) ? meStored.trim() : null) || 'A team';
+  // L3 DC-5: both sides' names as the followers read them — the typed or stored name, else the registered
+  // team's (looked up: a team match stores none). "A team" only when neither can be found.
+  const looked = await matchSideNames(next as never).catch(() => ({ a: null, b: null }));
+  const meThird = winnerName?.trim() || looked[mine] || 'A team';
+  const otherThird = looked[theirs];
   const otherId = ((next as Record<string, unknown>)[`team_${theirs}_id`] as string | null) ?? null;
   const otherName = ((next as Record<string, unknown>)[`team_${theirs}_name`] as string | null) ?? null;
   const where = slot ? ` · ${slot}` : '';
@@ -4455,7 +4460,8 @@ async function tellThroughToNext(m: NextNoticeFrom, winnerId: string, winnerName
       type: 'match_next_round', title: `Your ${stage} opponent · ${tName}`,
       body: `${otherName ?? 'Your team'} v ${meName}${where}.`, data,
     });
-    await tellFollowers([meId, otherId], `${meThird} v ${otherName ?? 'an opponent still to be decided'}${where}.`);
+    // L3 DC-5: the opponent is known here (its slot is filled), so it is never "still to be decided".
+    await tellFollowers([meId, otherId], `${meThird} v ${otherThird ?? 'their opponent'}${where}.`);
     return;
   }
   // Not decided yet: whose winner — the match feeding the other place.

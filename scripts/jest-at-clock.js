@@ -13,7 +13,8 @@ if (!Number.isNaN(at)) {
   const offset = at - RealDate.now();
   function AtDate(...args) {
     if (!new.target) return new RealDate(RealDate.now() + offset).toString();
-    return args.length === 0 ? new RealDate(RealDate.now() + offset) : new RealDate(...args);
+    // E64 final L3 FC-S4: built for the caller's class (new.target), so `class X extends Date` keeps its prototype.
+    return Reflect.construct(RealDate, args.length === 0 ? [RealDate.now() + offset] : args, new.target);
   }
   AtDate.prototype = RealDate.prototype;
   Object.setPrototypeOf(AtDate, RealDate);

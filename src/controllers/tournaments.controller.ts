@@ -674,25 +674,32 @@ export async function listTournaments(req: Request, res: Response) {
     // The same filters for every query below (the list, and the "All" buckets).
     // N-RWG4-10 (launch test plan): "Mine" is every tournament this person organises — the ones they
     // made AND the ones they co-organise (an event's organisers are its parent's). It was created_by only.
+    // E64 decisions D-29.6 (L3 G7 F-029-1): every co-organiser row, paged (it stopped at 1000).
     const coOrganised = orgId
-      ? ((await supabase.from('tournament_organisers').select('tournament_id').eq('user_id', orgId)).data ?? []).map((r: { tournament_id: string }) => r.tournament_id).filter((x: string) => isUuid(x))
+      ? [...new Set((await allRows<{ tournament_id: string }>(() => supabase.from('tournament_organisers').select('id, tournament_id').eq('user_id', orgId)))
+        .map((r) => r.tournament_id).filter((x) => isUuid(x)))]
       : [];
-    const filtered = (q: any, st: string | null) => {
+    // Everything but whose list it is.
+    const scoped = (q: any, st: string | null) => {
       if (resolvedSportId) q = q.eq('sport_id', resolvedSportId);
       if (city_id) q = q.eq('city_id', city_id);
       if (st) q = q.eq('status', st);
-      if (orgId) q = coOrganised.length
-        ? q.or(`created_by.eq.${orgId},id.in.(${coOrganised.join(',')}),parent_id.in.(${coOrganised.join(',')})`)
-        : q.eq('created_by', orgId);
       // B03 (V245, D3): test tournaments are hidden from real viewers' lists (E64-029: someone else's organised list too).
       if (mine !== '1' && hide) q = excludeTest(q);
       return grouped ? q.is('parent_id', null) : q.eq('is_parent', false);
     };
+    const filtered = (q: any, st: string | null) => scoped(orgId ? q.eq('created_by', orgId) : q, st);
     // D2 (visual review): list cards show "🏆 <champion>" on a completed tournament.
     const COLS = '*, champion:teams!champion_team_id(id, name, short_name)';
     let rows: Array<Record<string, unknown>>;
     let count: number | null;
-    if (!status && mine !== '1') {
+    if (orgId && coOrganised.length) {
+      // D-29.6: made OR co-organised (or an event of one) — the ids went into one `.or(id.in.(…))` URL, which
+      // fails long before 1,000 of them. Now: the made ones, and the co-organised ids in chunks (by id and by
+      // parent), each read paged with only the columns the order needs; merged, ordered and paged here as the
+      // database orders them; then the page's rows read whole.
+      ({ rows, count } = await organisedPage(orgId, coOrganised, scoped, status, !status && mine !== '1', p, COLS));
+    } else if (!status && mine !== '1') {
       // Profile & Settings tidy-up: "All" runs live → upcoming → completed →
       // cancelled (it led with the newest-made, often cancelled, tournament).
       // Within a bucket: live and completed by start date (latest first),
@@ -729,6 +736,51 @@ export async function listTournaments(req: Request, res: Response) {
   } catch (e) {
     return res.status(500).json({ error: 'Internal server error' });
   }
+}
+
+type OrgLight = { id: string; status: string | null; start_date: string | null; created_at: string | null };
+
+/** Nulls last, either way (PostgREST `nullsFirst: false`). */
+const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0); // byte order, as the database's ids and ISO dates
+const byDate = (a: string | null, b: string | null, asc: boolean): number => {
+  if (a == null || b == null) return a == null ? (b == null ? 0 : 1) : -1;
+  return asc ? cmp(a, b) : cmp(b, a);
+};
+/** The list order the database gives (listTournaments): "All" in status buckets, else newest made first. */
+export function organisedOrder(rows: OrgLight[], buckets: boolean): OrgLight[] {
+  const tail = (a: OrgLight, b: OrgLight) => byDate(a.created_at, b.created_at, false) || cmp(a.id, b.id);
+  if (!buckets) return [...rows].sort(tail);
+  const rank = (st: string | null) => (ALL_LIST_ORDER as readonly string[]).indexOf(st ?? '');
+  return rows.filter((r) => rank(r.status) >= 0).sort((a, b) => rank(a.status) - rank(b.status)
+    || (a.status === 'upcoming' ? byDate(a.start_date, b.start_date, true) : a.status === 'cancelled' ? 0 : byDate(a.start_date, b.start_date, false))
+    || tail(a, b));
+}
+
+/**
+ * E64 decisions D-29.6: one page of the tournaments a person organises — made, co-organised, or an event of a
+ * co-organised one — with no list of ids in one URL and no 1,000-row stop. Same rows, order and total as
+ * the single query gave.
+ */
+async function organisedPage(
+  orgId: string, coOrganised: string[], scoped: (q: any, st: string | null) => any, status: string | null,
+  buckets: boolean, p: { from: number; to: number }, cols: string,
+): Promise<{ rows: Array<Record<string, unknown>>; count: number }> {
+  const LIGHT = 'id, status, start_date, created_at';
+  const light = () => supabase.from('tournaments').select(LIGHT);
+  const [made, byId, byParent] = await Promise.all([
+    allRows<OrgLight>(() => scoped(light().eq('created_by', orgId), status)),
+    selectAllIn<OrgLight>(coOrganised, (c, f, to) => scoped(light().in('id', c), status).order('id', { ascending: true }).range(f, to)),
+    selectAllIn<OrgLight>(coOrganised, (c, f, to) => scoped(light().in('parent_id', c), status).order('id', { ascending: true }).range(f, to)),
+  ]);
+  const all = new Map<string, OrgLight>();
+  for (const r of [...made, ...byId, ...byParent]) all.set(r.id, r);
+  const ordered = organisedOrder([...all.values()], buckets);
+  const pageIds = ordered.slice(p.from, p.to + 1).map((r) => r.id);
+  const full = pageIds.length
+    ? await selectAllIn<Record<string, unknown>>(pageIds, (c, f, to) => (supabase.from('tournaments').select(cols) as any).in('id', c).order('id', { ascending: true }).range(f, to))
+    : [];
+  const byKey = new Map(full.map((r) => [r.id as string, r]));
+  return { rows: pageIds.map((id) => byKey.get(id)).filter((r): r is Record<string, unknown> => !!r), count: ordered.length };
 }
 
 /** Badminton gap 1: each parent on a list page carries its events' labels and kinds. */

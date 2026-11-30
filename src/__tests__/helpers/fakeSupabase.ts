@@ -78,9 +78,15 @@ export function fakeDb(seed: Record<string, Row[]> = {}, opts: { maxRows?: numbe
       contains(c: string, v: unknown) { filters.push((r) => jsonContains(at(r, c), v)); return b; },
       ilike(c: string, p: string) { const re = new RegExp(`^${p.replace(/%/g, '.*')}$`, 'i'); filters.push((r) => re.test(String(at(r, c) ?? ''))); return b; },
       // F117 (Round 3): a simple 'a.eq.x,b.eq.y' (any of them) is applied; anything fancier stays a no-op, as before.
+      // E64 decisions D-29.6: 'a.in.(x,y)' parts too (split on the commas outside brackets), as PostgREST reads them.
       or(expr?: string) {
-        const parts = String(expr ?? '').split(',').map((x) => x.match(/^([\w.>-]+)\.(eq|is)\.(.*)$/));
-        if (parts.length && parts.every(Boolean)) filters.push((r) => parts.some((m) => (m![2] === 'is' && m![3] === 'null' ? (at(r, m![1]) ?? null) === null : String(at(r, m![1])) === m![3])));
+        const raw: string[] = []; let depth = 0; let cur = '';
+        for (const ch of String(expr ?? '')) { if (ch === '(') depth++; if (ch === ')') depth--; if (ch === ',' && depth === 0) { raw.push(cur); cur = ''; } else cur += ch; }
+        raw.push(cur);
+        const parts = raw.map((x) => x.match(/^([\w.>-]+)\.(eq|is|in)\.(.*)$/));
+        const hit = (r: Row, m: RegExpMatchArray) => (m[2] === 'is' && m[3] === 'null' ? (at(r, m[1]!) ?? null) === null
+          : m[2] === 'in' ? m[3]!.replace(/^\(|\)$/g, '').split(',').includes(String(at(r, m[1]!))) : String(at(r, m[1]!)) === m[3]);
+        if (parts.length && parts.every(Boolean)) filters.push((r) => parts.some((m) => hit(r, m!)));
         return b;
       },
       order(c: string, o?: { ascending?: boolean }) { order.push([c, o?.ascending !== false]); return b; },

@@ -92,7 +92,10 @@ export async function computeAwardsOf(tournamentId: string): Promise<StoredAward
 }
 
 /** A completed tournament that was stored before D-29.4 has nothing stored: worked out once per process (it doesn't change). */
-const onceComputed = new Map<string, Promise<StoredAward[] | null>>();
+const onceComputed = new Map<string, { at: number; p: Promise<StoredAward[] | null> }>();
+/** L3 DC-6: how many tournaments' copies are kept in memory (the oldest leaves first; not a limit on any list), and for how long. */
+export const COMPUTED_AWARDS_KEPT = 2000;
+const COMPUTED_AWARDS_TTL_MS = 6 * 3600_000;
 /** Tests: forget what this process worked out. */
 export function forgetComputedAwards(): void { onceComputed.clear(); }
 
@@ -120,12 +123,14 @@ export async function storeComputedAwards(tournamentId: string): Promise<StoredA
 function computedOf(t: TAward): Promise<StoredAward[] | null> {
   const s = (settingsOf(t as { settings?: unknown }) as { computed_awards?: Partial<StoredAwards> }).computed_awards;
   if (s && Array.isArray(s.list)) return Promise.resolve(s.list);
-  let p = onceComputed.get(t.id);
-  if (!p) {
-    p = computeAwardsOf(t.id);
-    onceComputed.set(t.id, p);
-    p.catch(() => onceComputed.delete(t.id)); // a failed one is tried again next time
-  }
+  const hit = onceComputed.get(t.id);
+  if (hit && Date.now() - hit.at < COMPUTED_AWARDS_TTL_MS) return hit.p;
+  const p = computeAwardsOf(t.id);
+  const entry = { at: Date.now(), p };
+  onceComputed.delete(t.id);
+  onceComputed.set(t.id, entry);
+  if (onceComputed.size > COMPUTED_AWARDS_KEPT) onceComputed.delete(onceComputed.keys().next().value as string);
+  p.catch(() => { if (onceComputed.get(t.id) === entry) onceComputed.delete(t.id); }); // a failed one is tried again next time
   return p;
 }
 

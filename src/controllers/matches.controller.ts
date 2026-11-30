@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { isLateWalkover, lateWalkoverRefusal } from '../utils/walkoverRules';
 import { voidClosedOn } from '../utils/voidClosedOn';
 import { deciderAfterResult } from './decider.controller';
 import { hubHolderElsewhere, hubRefusal } from '../utils/hubReadOnly';
@@ -3496,7 +3497,7 @@ export async function completeMatch(req: Request, res: Response) {
       // who was chasing, and a cricket win is described by wickets or by runs
       // depending on the answer. It was missing, so a successful chase reported
       // "won by N runs". See the note at the derivation call below.
-      .select('id, sport_id, team_a_id, team_b_id, status, created_by, umpire_id, scorer_id, team_a_name, team_b_name, is_ranked, tournament_id, round, group_label, next_match_id, score_summary, toss_choice, format, overs, rules, voided_at, winner_team_id')
+      .select('id, sport_id, team_a_id, team_b_id, status, created_by, umpire_id, scorer_id, team_a_name, team_b_name, is_ranked, tournament_id, round, group_label, next_match_id, score_summary, toss_choice, format, overs, rules, voided_at, winner_team_id, scheduled_at')
       .eq('id', id)
       .maybeSingle();
     timer.mark('load');
@@ -3518,6 +3519,13 @@ export async function completeMatch(req: Request, res: Response) {
     // referee who doesn't score the fixture no longer does (the rule no screen used is dropped).
     if (!system && walkoverIn === true && !retired && !defaulted && !!match.tournament_id && !(await canGiveWalkover(match, userId))) {
       return res.status(403).json({ error: 'Only the umpire or the organiser can give a walkover.', code: 'NOT_REFEREE_WALKOVER' });
+    }
+    // E64 decisions D-24 (G2-003): "late, past the grace time" is a walkover only once the fixture's start time +
+    // the tournament's grace has passed (the app sends walkover_reason_code 'late'; an older app, its words).
+    if (!system && walkoverIn === true && !retired && !defaulted && !!match.tournament_id && isLateWalkover(req.body?.walkover_reason_code, walkover_reason)) {
+      const st = (await tournamentSettingsOf(match.tournament_id as string)) as { graceMinutes?: number } | null;
+      const tooEarly = lateWalkoverRefusal((match as { scheduled_at?: string | null }).scheduled_at ?? null, st?.graceMinutes ?? null);
+      if (tooEarly) return res.status(409).json({ error: tooEarly, code: 'WALKOVER_TOO_EARLY' });
     }
     // Q32 (Dipak, 21 Nov 2026: A) · F119 b: while the tournament's venue hub runs on another phone, this
     // one only views — a second phone's result is refused in words (it was answered 'already completed').

@@ -15,6 +15,8 @@
  * Any sport whose entries are teams. Soft deletes only (removed_at).
  */
 import { Request, Response } from 'express';
+import { shortLineupRefusal } from '../utils/walkoverRules';
+import { matchSideNames } from '../utils/matchNames';
 import { supabase } from '../utils/supabase';
 import { isUuid } from '../utils/uuid';
 import { allRows, selectAllIn } from '../utils/selectAll';
@@ -319,6 +321,12 @@ function tooManyStarters(
   return null;
 }
 
+/** D-24: a side's name for a refusal — the stored name, else the registered team's (a team fixture stores none). */
+async function sideNameFor(match: { team_a_id?: string | null; team_b_id?: string | null; team_a_name?: string | null; team_b_name?: string | null }, side: 'A' | 'B', fallback: string): Promise<string> {
+  const { a, b } = await matchSideNames(match);
+  return (side === 'A' ? a : b) ?? fallback;
+}
+
 /**
  * F3 · a team sheet's problem, or null: a player not in their team's saved
  * squad, or more starters (not marked 'sub') than the players a side the rules
@@ -351,8 +359,20 @@ export async function teamSheetProblem(
   }
   const crowd = tooManyStarters(incoming, current, sport, playersASide, sideName);
   if (crowd) return crowd;
-  // Stage 14 · VB11: a co-ed event's women on court — each side's starters (not marked 'sub'), by their profiles.
   const t = await loadT(match.tournament_id);
+  // E64 decisions D-24 (G2-003): the tournament's fewest players is enforced — a side's line-up (its players, not
+  // subs or a team tie's rows) below it is refused. A side with nobody in the line-up yet isn't checked.
+  const minPlayers = t ? settingsOf(t as { settings?: unknown }).minPlayers : null;
+  if (minPlayers) {
+    const merged = new Map(current.map((c) => [c.user_id, c]));
+    for (const p of incoming) merged.set(p.user_id, { user_id: p.user_id, team_side: p.team_side, role: p.role ?? null });
+    for (const side of ['A', 'B'] as const) {
+      const n = [...merged.values()].filter((c) => c.team_side === side && c.role !== 'sub' && !(typeof c.role === 'string' && c.role.startsWith('tie:'))).length;
+      const why = shortLineupRefusal(await sideNameFor(match, side, sideName[side]), n, minPlayers);
+      if (why) return { error: why, code: 'TOO_FEW_PLAYERS' };
+    }
+  }
+  // Stage 14 · VB11: a co-ed event's women on court — each side's starters (not marked 'sub'), by their profiles.
   const cat = t ? settingsOf(t as { settings?: unknown }).category : null;
   if (cat?.minWomen) {
     const merged = new Map(current.map((c) => [c.user_id, c]));

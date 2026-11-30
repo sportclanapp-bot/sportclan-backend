@@ -3875,6 +3875,9 @@ export async function recrownAfterVoidChange(matchId: string): Promise<void> {
       else if (!m.next_match_id) await completeBracketIfDone(m.tournament_id as string);
       return;
     }
+    // E64 decisions L3 DC-1: a completed tournament's results changed (a match voided, restored or cancelled):
+    // its stored computed awards are worked out again, whatever kind of match it was.
+    if (t.status === 'completed') await storeAwardsAtCompletion(m.tournament_id as string);
     if (m.next_match_id || m.group_label) return;
     if (t.status !== 'completed') return;
     if (t.format === 'league' || t.format === 'round_robin' || (t.format === 'swiss' && (m as { bracket?: string | null }).bracket !== 'ko')) return;
@@ -4241,10 +4244,16 @@ export async function swissAfterResult(tournamentId: string): Promise<void> {
 }
 
 export async function advanceTournamentWinner(matchId: string): Promise<void> {
-  await advanceTournamentWinnerInner(matchId);
-  // Badminton gap 7: whoever moved on is in the next fixture's line-up.
+  // E64 decisions L3 DC-1: a result recorded (or corrected, or decided) in a tournament that had already
+  // completed changes its leader boards — its stored computed awards are worked out again. (A tournament
+  // this result completes stores them where it's crowned.)
   const { data: tm } = await supabase.from('matches').select('tournament_id').eq('id', matchId).maybeSingle();
-  if ((tm as { tournament_id?: string } | null)?.tournament_id) await fillEntryLineups((tm as { tournament_id: string }).tournament_id);
+  const tid = (tm as { tournament_id?: string } | null)?.tournament_id ?? null;
+  const { data: before } = tid ? await supabase.from('tournaments').select('status').eq('id', tid).maybeSingle() : { data: null };
+  await advanceTournamentWinnerInner(matchId);
+  if (tid && (before as { status?: string } | null)?.status === 'completed') await storeAwardsAtCompletion(tid);
+  // Badminton gap 7: whoever moved on is in the next fixture's line-up.
+  if (tid) await fillEntryLineups(tid);
 }
 
 async function advanceTournamentWinnerInner(matchId: string): Promise<void> {

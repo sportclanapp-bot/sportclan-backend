@@ -111,7 +111,8 @@ export async function storeComputedAwards(tournamentId: string): Promise<StoredA
   const { data: cur } = await supabase.from('tournaments').select('settings').eq('id', tournamentId).maybeSingle();
   const { error } = await supabase.from('tournaments').update({ settings: { ...settingsOf(cur as { settings?: unknown } | null), computed_awards: stored } }).eq('id', tournamentId);
   if (error) throw error;
-  onceComputed.set(tournamentId, Promise.resolve(list));
+  // L3 DC-1 / DC-6: a copy this process worked out before is dropped (the stored list is read from now on).
+  onceComputed.delete(tournamentId);
   return stored;
 }
 

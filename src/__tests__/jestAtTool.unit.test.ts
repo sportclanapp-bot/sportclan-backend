@@ -17,3 +17,11 @@ test('FC-S4: a Date subclass built under the moved clock keeps its prototype (ne
   expect(`${r.stderr}`).toMatch(/Tests:\s+1 passed/);
   expect(r.status).toBe(0);
 }, 120_000);
+
+test('FC-N1: a full time without its offset is refused (it would mean 23:30 here and 23:30 UTC under TZ=UTC)', () => {
+  const r = run(['2026-12-01T23:30:00', ...fixture('subclass')]);
+  expect(r.status).toBe(2);
+  expect(r.stderr).toMatch(/offset/);
+  expect(r.stderr).not.toMatch(/Tests:/);
+  expect(run(['2026-12-01T18:00:00Z', ...fixture('subclass')]).status).toBe(0);
+}, 120_000);

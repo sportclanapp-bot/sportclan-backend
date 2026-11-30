@@ -41,6 +41,8 @@ import { setTrump, trumpsFor } from '../utils/tieTrumps';
 import { ageOn } from '../utils/tournamentSettings';
 import { notifyUsers } from '../utils/notify';
 import { matchSideLabels } from '../utils/matchNames';
+import { shortLineupRefusal } from '../utils/walkoverRules';
+import { fewestPlayersFor, tieOrderNeeds } from './squads.controller';
 
 type Side = 'A' | 'B';
 type Lineup = Record<string, string[]>;
@@ -149,8 +151,11 @@ export async function getTieLineup(req: Request, res: Response) {
     // Stage 11 follow-up: the trump picks, seen as the orders are.
     const trumps = spec.trump ? await trumpsFor(id) : null;
     const shownTrumps = { ...(seeA && trumps?.A ? { A: trumps.A } : {}), ...(seeB && trumps?.B ? { B: trumps.B } : {}) };
+    // E64 final F-44: the different players each side's order needs (the tournament's fewest players), or null.
+    const minP = m.tournament_id ? await fewestPlayersFor(m.tournament_id) : null;
     return res.json({
       order,
+      min_players: minP ? { A: tieOrderNeeds(spec, letterSideOf('A', toss), minP), B: tieOrderNeeds(spec, letterSideOf('B', toss), minP) } : null,
       // Stage 9 · T3: each match's name, singles/doubles and any combined age.
       rubbers: spec.rubbers,
       repeat_players: spec.repeatPlayers === true,
@@ -242,6 +247,18 @@ export async function setTieLineup(req: Request, res: Response) {
         if (missing >= 0) return res.status(400).json({ error: `${nm(missing)}’s profile doesn’t list their date of birth, and ${r.label} is for pairs ${r.pairAgeMin}+ combined.`, code: 'PAIR_AGE' });
         const sum = (ages[0] as number) + (ages[1] as number);
         if (sum < (r.pairAgeMin as number)) return res.status(400).json({ error: `${r.label} is for pairs ${r.pairAgeMin}+ combined, and ${nm(0)} and ${nm(1)} add up to ${sum}.`, code: 'PAIR_AGE' });
+      }
+    }
+    // E64 final F-44 (Dipak's decision 44 change, 1 Dec 2026): a tournament's fewest players holds for a team tie's
+    // order too — the different players a side names across its matches (never more than its order can name).
+    if (m.tournament_id) {
+      const min = await fewestPlayersFor(m.tournament_id);
+      const need = min ? tieOrderNeeds(spec, letters, min) : 0;
+      const named = new Set(Object.values(lineup as Lineup).flat()).size;
+      if (need && named < need) {
+        const nm = await matchSideLabels(m as never);
+        const why = shortLineupRefusal((side === 'A' ? nm.a : nm.b) ?? (side === 'A' ? m.team_a_name : m.team_b_name) ?? `Team ${side}`, named, need);
+        if (why) return res.status(409).json({ error: why, code: 'TOO_FEW_PLAYERS', min_players: need });
       }
     }
     const before = await lineupsOf(id);

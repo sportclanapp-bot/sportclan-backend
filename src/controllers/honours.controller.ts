@@ -151,7 +151,13 @@ async function computedOfUser(userId: string): Promise<AwardHonour[]> {
     : [];
   const computed: AwardHonour[] = [];
   await inParallel(done.filter((t) => !t.is_parent), async (t) => {
-    const list = await computedOf(t);
+    // E64 decisions D-29.5 (F-028-2): one tournament that fails is left out (logged), not every award.
+    let list: StoredAward[] | null;
+    try { list = await computedOf(t); } catch (err) {
+      console.warn('[awards] a tournament\'s computed awards could not be read; left out:', t.id, (err as Error)?.message); // eslint-disable-line no-console
+      captureError(err as Error, { where: 'awardHonoursOfUser', tournamentId: t.id });
+      return;
+    }
     for (const a of list ?? []) {
       if (a.user_ids.includes(userId)) computed.push({ tournament_id: t.id, tournament_name: tName(t), title: a.title, value: a.value, computed: true, date: tDate(t) });
     }
@@ -160,8 +166,9 @@ async function computedOfUser(userId: string): Promise<AwardHonour[]> {
 }
 
 export async function awardHonoursOfUser(userId: string): Promise<AwardHonour[]> {
-  const picked = await pickedOfUser(userId);
-  const computed = await computedOfUser(userId);
+  // D-29.5: the organiser's awards and the computed ones are read apart — one failing doesn't drop the other.
+  const keep = (where: string) => (err: unknown) => { captureError(err as Error, { where }); return [] as AwardHonour[]; };
+  const [computed, picked] = await Promise.all([computedOfUser(userId).catch(keep('awardHonoursOfUser.computed')), pickedOfUser(userId).catch(keep('awardHonoursOfUser.picked'))]);
   return [...computed, ...picked].sort((a, b) => (b.date ?? '').localeCompare(a.date ?? '')
     || (a.computed === b.computed ? 0 : a.computed ? -1 : 1) || a.tournament_name.localeCompare(b.tournament_name) || a.title.localeCompare(b.title));
 }

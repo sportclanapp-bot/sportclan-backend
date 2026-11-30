@@ -24,6 +24,7 @@ import { rulesOf, legacyFromRules } from '../utils/matchRules';
 import { allOutBySide, inningsFinished, reduceOversRefusal } from '../utils/cricketRules';
 import { chasingSide } from '../utils/matchResult';
 import { isOlderApp, updateRequired } from '../utils/clientVersion';
+import { matchSideTexts } from '../utils/matchNames'; // E64 final h
 
 /**
  * Shared gate for match-mutating feature endpoints (DLS, event edit/delete,
@@ -798,7 +799,7 @@ export async function getScoringEditLog(req: Request, res: Response) {
     const { id } = req.params;
     const { data: match } = await supabase
       .from('matches')
-      .select('id, sport_id, team_a_name, team_b_name, created_by, umpire_id, scorer_id, tournament_id')
+      .select('id, sport_id, team_a_id, team_b_id, team_a_name, team_b_name, created_by, umpire_id, scorer_id, tournament_id') // E64 final h: + the team ids (their names)
       .eq('id', id)
       .maybeSingle();
     if (!match) return res.status(404).json({ error: 'Match not found' });
@@ -826,7 +827,9 @@ export async function getScoringEditLog(req: Request, res: Response) {
     const nameOf = new Map((users ?? []).map((u: { id: string; name: string | null }) => [u.id, u.name || 'Someone']));
 
     const sport = normSportSlug((await getSport(match.sport_id as string))?.slug);
-    const ctx: LogContext = { sport, teamA: match.team_a_name ?? 'Team A', teamB: match.team_b_name ?? 'Team B' };
+    // E64 final h (audit #2: "Team A 1/0 → Team A 4/0" on a match between registered teams): the teams' names.
+    const sideText = await matchSideTexts(match as never);
+    const ctx: LogContext = { sport, teamA: sideText.A, teamB: sideText.B };
     // Cricket: an edited ball still on the match reads "ball 4.3".
     let labels = new Map<string, string>();
     if (sport === 'cricket' && list.some((r) => r.action === 'edit' && r.event_id)) {

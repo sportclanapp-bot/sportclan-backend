@@ -49,9 +49,9 @@ test('an empty or placeholder stored name gives way to the team\'s name', async 
   expect(db.t('matches')[0]!.score_summary.result).toMatch(/^Deccan Daredevils awarded the match/);
   expect(told[0]).toMatch(/^Shivajinagar Strikers vs Deccan Daredevils \| /);
 });
-test('a missing team row falls back to Team A / Team B without failing', async () => {
+test('a missing team row falls back to the unnamed side\'s words (E64 final h: not "Team A") without failing', async () => {
   db = fakeDb({ matches: [{ ...casual }], teams: [{ id: TB, name: 'Deccan Daredevils' }] });
   const r = await run({ decision: 'stands', reason: 'Rain' });
   expect(r.statusCode).toBe(200);
-  expect(db.t('matches')[0]!.score_summary.result).toBe('Team A were ahead by 6 runs when play stopped (result stands)');
+  expect(db.t('matches')[0]!.score_summary.result).toBe('Home team were ahead by 6 runs when play stopped (result stands)'); // E64 final h
 });

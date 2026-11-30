@@ -7,7 +7,7 @@ import { matchEventsAll } from '../utils/matchEventsAll';
 import { checkLease } from '../utils/scoringLease';
 import { deviceIdOf } from '../utils/deviceHeader';
 import { isRangeError } from '../utils/pagination';
-import { matchSideLabelsCached } from '../utils/matchNames';
+import { matchSideLabelsCached, matchSideTexts, matchSideTextsCached, sideTexts } from '../utils/matchNames';
 import { supabase } from '../utils/supabase';
 import { DB_UNAVAILABLE, DB_UNAVAILABLE_STATUS } from '../utils/dbUnavailable';
 import { pendingRankedOpponent } from '../utils/singles';
@@ -86,11 +86,11 @@ export async function fanoutMatchStart(matchId: string, actorId?: string): Promi
     if ((sent as unknown[] | null)?.length || !m) return;
     const slug = normSportSlug((await getSport((m as { sport_id: string }).sport_id))?.slug);
     // E64 decisions D-30: a match between registered teams stores no names (they're attached when read).
-    const side = await matchSideLabelsCached(m as never);
+    const side = await matchSideTextsCached(m as never); // E64 final h: never "Team A"
     const { title, body } = matchStartPush({
       slug,
-      teamAName: side.a ?? 'Team A',
-      teamBName: side.b ?? 'Team B',
+      teamAName: side.A,
+      teamBName: side.B,
     });
     await fanoutScoreUpdate(matchId, title, body, actorId, 'match_start');
   } catch (err) {
@@ -777,7 +777,7 @@ export async function validateScoringEvent(
       const rows = (parts ?? []) as Array<{ team_side?: string | null }>;
       const problem = doublesLineupProblem(slug, rules,
         { A: rows.filter((r) => r.team_side === 'A').length, B: rows.filter((r) => r.team_side === 'B').length },
-        { A: match.team_a_name ?? 'Team A', B: match.team_b_name ?? 'Team B' }, 'start');
+        await matchSideTexts(match as never), 'start'); // E64 final h
       if (problem) return refuse(409, { error: problem, code: 'DOUBLES_TWO_A_SIDE' });
     }
   }
@@ -1117,9 +1117,8 @@ export async function createEvent(req: Request, res: Response) {
         const summary: any = fresh?.score_summary || {};
         const side = (payload?.team_side as string) || 'A';
         // E64 decisions D-30: a registered team's name (none is stored on its match) — read once per match, kept.
-        const names = await matchSideLabelsCached((fresh ?? {}) as never);
-        const teamName = (s: string) =>
-          s === 'A' ? (names.a || 'Team A') : (names.b || 'Team B');
+        const names = sideTexts(await matchSideLabelsCached((fresh ?? {}) as never)); // E64 final h: never "Team A"
+        const teamName = (s: string) => (s === 'A' ? names.A : names.B);
 
         if (event_type === 'wicket') {
           // F-15: the app sends batsman_id / batsman_name. This read batter_name,
@@ -1177,13 +1176,13 @@ export async function createEvent(req: Request, res: Response) {
               .eq('match_id', matchId).eq('event_type', 'period_change'),
             supabase.from('matches').select('score_summary, team_a_id, team_b_id, team_a_name, team_b_name').eq('id', matchId).maybeSingle(),
           ]);
-          const names = await matchSideLabelsCached((fresh ?? {}) as never); // E64 decisions D-30
+          const names = sideTexts(await matchSideLabelsCached((fresh ?? {}) as never)); // E64 decisions D-30; final h
           const { title, body } = quarterPush({
             quarter: count ?? 1,
             regulation: rulesOf('basketball', match).periods ?? null, // BUILD 3.30
             summary: (fresh?.score_summary ?? {}) as never,
-            teamAName: names.a || 'Team A',
-            teamBName: names.b || 'Team B',
+            teamAName: names.A,
+            teamBName: names.B,
           });
           inBackground(fanoutScoreUpdate(matchId, title, body, userId), 'fanoutScoreUpdate'); // audit #99
         }

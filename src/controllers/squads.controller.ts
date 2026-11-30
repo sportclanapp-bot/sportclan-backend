@@ -18,7 +18,7 @@ import { Request, Response } from 'express';
 import { lineupToStartRefusal, shortLineupRefusal } from '../utils/walkoverRules';
 import { getSport } from '../utils/sportCache';
 import { letterSideOf, positionsOf, tieTossOf, type TieSpec } from '../utils/tieCore';
-import { matchSideNames } from '../utils/matchNames';
+import { matchSideNames, matchSideTexts } from '../utils/matchNames';
 import { supabase } from '../utils/supabase';
 import { isUuid } from '../utils/uuid';
 import { allRows, selectAllIn } from '../utils/selectAll';
@@ -441,7 +441,7 @@ export async function teamSheetProblem(
   stored?: Array<{ user_id: string; team_side: string; role?: string | null }>,
 ): Promise<{ error: string; code: string } | null> {
   const sideTeam = { A: match.team_a_id ?? null, B: match.team_b_id ?? null };
-  const sideName = { A: match.team_a_name ?? 'Team A', B: match.team_b_name ?? 'Team B' };
+  const sideName = await matchSideTexts(match); // E64 final h: a registered team's name, never "Team A"
   // Q66 (Dipak, 21 Nov 2026: A): a casual match refuses more starters than the players a side too
   // (same words as a tournament fixture); subs work as before. The squad and women-on-court rules
   // below stay a tournament's.

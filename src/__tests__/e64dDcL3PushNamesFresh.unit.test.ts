@@ -81,7 +81,7 @@ test('a registered team\'s name is read once and kept (not once a ball)', async 
 test('a failed read is not kept: the next push reads again and names the team', async () => {
   mockMatch = row({ team_a_id: TA, team_b_id: TB });
   mockTeamsFail = true;
-  expect(await push('A')).toBe('Ravi out for 4 | Team A 45/3');
+  expect(await push('A')).toBe('Ravi out for 4 | Home team 45/3'); // E64 final h: not "Team A"
   mockTeamsFail = false;
   expect(await push('A')).toBe('Ravi out for 4 | Shivajinagar Strikers 45/3');
 });

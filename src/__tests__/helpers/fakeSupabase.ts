@@ -12,8 +12,9 @@ type Filter = (r: Row) => boolean;
 const at = (r: Row, c: string): any => {
   // E64-024: a json key as text ("data->>matchId"), as PostgREST filters it.
   if (c.includes('->>')) { const [col, key] = c.split('->>'); const v = r[col!]?.[key!]; return v == null ? null : String(v); }
-  // E64 decisions L3 DC-3: a json key as json ("settings->awards").
-  if (c.includes('->')) { const [col, key] = c.split('->'); return r[col!]?.[key!]; }
+  // E64 decisions L3 DC-3: one json key as json ("settings->awards"). A longer path ("settings->swiss->koDrawn")
+  // stays unresolved, as before (tests written against that keep their meaning).
+  if (c.split('->').length === 2) { const [col, key] = c.split('->'); return r[col!]?.[key!]; }
   if (!c.includes('.')) return r[c];
   // Through a list (an embedded one-to-many): every value along it.
   return c.split('.').reduce((o: any, k) => (Array.isArray(o) ? o.flatMap((x) => { const v = x?.[k]; return Array.isArray(v) ? v : [v]; }) : o?.[k]), r);

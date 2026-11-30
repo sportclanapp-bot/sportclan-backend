@@ -5304,7 +5304,9 @@ export async function generateFixtures(req: Request, res: Response) {
       if (doubleElim) await insertDoubleElim(base, koRound1, (r, m) => schedGK.assignments.get(keyOf(r, m))); // Stage 11 · PB4
       else await insertSingleElim(base, koRound1, (r, m) => schedGK.assignments.get(keyOf(r, m)), thirdPlace);
       // N-R7-149: the knockout's first round says whose places they are ('Winner A' v 'Runner-up B') until the groups are played.
-      if (!doubleElim) {
+      // E64 decisions D-23 (G2-002, Dipak 30 Nov 2026): a double elimination's main draw too (it read TBD v TBD) —
+      // its first round is the same single-elimination round (bracket null), seeded the same way by maybeSeedKnockout.
+      {
         const st0 = settingsOf(tournament as { settings?: unknown });
         const ph = groupKnockoutPlaceholders(plan.groups.map((g) => g.label), qualsPerGroup, koSize, [...directIds].map((tid) => slotOf.get(tid)!).filter(Boolean), !!(st0.bestThirds || st0.bestNext != null));
         const ko1 = await allRows<{ id: string; match_no: number }>(() => supabase.from('matches').select('id, match_no').eq('tournament_id', id).is('group_label', null).is('bracket', null).eq('round', 1), 'match_no');

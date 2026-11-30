@@ -108,12 +108,19 @@ export async function storeComputedAwards(tournamentId: string): Promise<StoredA
   const { data } = await supabase.from('tournaments').select('id, is_parent, status').eq('id', tournamentId).maybeSingle();
   const t = data as { id: string; is_parent?: boolean | null; status?: string | null } | null;
   if (!t || t.is_parent || t.status !== 'completed') return null;
+  // E64 final L3 FC-S3: stamped BEFORE the leader boards are read, so of two runs at once (two result corrections a
+  // second apart) the one that read the later results has the later stamp — and a run never stores over a newer one.
+  const at = new Date().toISOString();
   const list = await computeAwardsOf(tournamentId);
   if (!list) return null;
-  const stored: StoredAwards = { at: new Date().toISOString(), list };
+  const stored: StoredAwards = { at, list };
   // The settings as they are now (read just before the write), with the awards beside them. E64 final 45 (L3
   // DC-7, FC-S1): the write lands only on the settings it was built from (their revision), else it reads again.
-  await writeSettings(tournamentId, (cur) => ({ ...cur, computed_awards: stored }));
+  const w = await writeSettings(tournamentId, (cur) => {
+    const have = (cur as { computed_awards?: Partial<StoredAwards> }).computed_awards?.at;
+    return typeof have === 'string' && have > at ? null : { ...cur, computed_awards: stored };
+  });
+  if (!w.ok) return null; // a newer run stored its list: kept
   // L3 DC-1 / DC-6: a copy this process worked out before is dropped (the stored list is read from now on).
   onceComputed.delete(tournamentId);
   return stored;

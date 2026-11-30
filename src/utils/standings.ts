@@ -770,12 +770,16 @@ function pow2(n: number): number {
 
 /**
  * How many places in a groups → knockout bracket the direct qualifiers leave
- * empty (byes): the bracket holds nextPow2(groups × qualifiers), and a group
- * smaller than the qualifier count sends fewer.
+ * empty (byes): the bracket holds nextPow2(groups × qualifiers + seeds straight
+ * through), and a group smaller than the qualifier count sends fewer.
+ * E64 decisions D-22 (G2-001, Dipak 30 Nov 2026): the seeds who skip the groups
+ * count — they make the bracket bigger (groupsKnockoutSize) and take places in
+ * it; leaving them out said "no open places" while byes were left.
  */
-export function openKnockoutPlaces(groupSizes: number[], qualifiersPerGroup: number): number {
+export function openKnockoutPlaces(groupSizes: number[], qualifiersPerGroup: number, directSeeds = 0): number {
   const direct = groupSizes.reduce((n, size) => n + Math.min(size, qualifiersPerGroup), 0);
-  return Math.max(0, pow2(groupSizes.length * qualifiersPerGroup) - direct);
+  const seeds = Math.max(0, directSeeds);
+  return Math.max(0, pow2(groupSizes.length * qualifiersPerGroup + seeds) - direct - seeds);
 }
 
 /**
@@ -863,10 +867,10 @@ export function bestPlacedAcrossGroups(
  * (no more than the groups that have a team in that place), else — with "best
  * next-placed" on — as many as fill the knockout's byes (BUILD 4.5), else none.
  */
-export function bestNextCount(s: { bestThirds?: boolean; bestNext?: number }, groupSizes: number[], qualifiersPerGroup: number): number {
+export function bestNextCount(s: { bestThirds?: boolean; bestNext?: number }, groupSizes: number[], qualifiersPerGroup: number, directSeeds = 0): number {
   const eligible = groupSizes.filter((n) => n > qualifiersPerGroup).length;
   if (s.bestNext != null) return Math.max(0, Math.min(s.bestNext, eligible));
-  if (s.bestThirds) return openKnockoutPlaces(groupSizes, qualifiersPerGroup);
+  if (s.bestThirds) return openKnockoutPlaces(groupSizes, qualifiersPerGroup, directSeeds); // D-22: with the seeds straight through
   return 0;
 }
 

@@ -231,7 +231,13 @@ export async function getTournamentStandings(req: Request, res: Response) {
           (byGroupLive.get(g) ?? byGroupLive.set(g, []).get(g)!).push(row.teamId);
         }
         const groups = Array.from(byGroupLive.keys()).sort().map((g) => byGroupLive.get(g)!);
-        const count = bestNextCount(st8, groups.map((gr) => gr.length), qpg);
+        // D-22 (G2-001): the seeds straight into the knockout make room for more best next-placed teams —
+        // after the draw they are the approved entries with no group; before it, the number the draw will take.
+        const approvedN = ((entries ?? []) as Array<{ status?: string }>).filter((e) => e.status === 'approved').length;
+        const directN = (tournament as { fixtures_generated?: boolean }).fixtures_generated
+          ? ((entries ?? []) as Array<{ status?: string; group_label?: string | null }>).filter((e) => e.status === 'approved' && !e.group_label).length
+          : Math.min(st8.directSeeds ?? 0, Math.max(0, approvedN - 2));
+        const count = bestNextCount(st8, groups.map((gr) => gr.length), qpg, directN);
         const why: BestPlacedWhy = {};
         const best = new Set(bestPlacedAcrossGroups(groups, qpg, count, stats, tiebreakerRules, { ...extraFor(''), matches: tin.matches as any, pts }, why)); // Stage 11 · PB7: groups of different sizes compared fairly
         for (const row of standings) if (best.has(row.teamId)) (row as any).qualified = true;

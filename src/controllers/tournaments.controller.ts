@@ -4661,7 +4661,7 @@ export async function maybeSeedKnockout(tournamentId: string): Promise<void> {
   const st8 = settingsOf(trow as { settings?: unknown });
   if (st8.bestThirds || st8.bestNext != null) {
     const open = ko1.length * 2 - seeds.length;
-    const count = Math.min(open, bestNextCount(st8, labels.map((l) => groupTeams[l].length), qualsPerGroup));
+    const count = Math.min(open, bestNextCount(st8, labels.map((l) => groupTeams[l].length), qualsPerGroup, direct.length)); // D-22: the seeds straight through count
     const ranked = labels.map((label) => rankTeams(groupTeams[label], tableMatches, tiebreakerRules, pts, extraFor(label)).filter((id) => !outIds.has(id))); // audit #54
     for (const id of bestPlacedAcrossGroups(ranked, qualsPerGroup, count, globalStats, tiebreakerRules, { ...extraFor(''), matches: tableMatches, pts })) seeds.push({ id, name: nameOf[id] ?? 'Team' });
   }

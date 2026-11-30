@@ -102,7 +102,8 @@ test('no race: one write each, nothing re-read', async () => {
 });
 
 test('settings that change on every try: the awards aren\'t saved over them (a refusal, the other write kept)', async () => {
-  const bump = (n: number) => async () => { db.t('tournaments')[0]!.settings = { ...settings(), computed_awards: { at: `t${n}`, list: [] } }; };
+  // L3 FC-S1: every writer stamps a new revision (`rev`) with its write, so the other writer here does too.
+  const bump = (n: number) => async () => { db.t('tournaments')[0]!.settings = { ...settings(), rev: `r${n}`, computed_awards: { at: `t${n}`, list: [] } }; };
   interleave = Array.from({ length: 20 }, (_, n) => bump(n));
   const r = await saveAwards(PICKED);
   expect(r.statusCode).toBe(500);

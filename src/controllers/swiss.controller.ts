@@ -17,6 +17,7 @@
 import { deleteMatching } from '../utils/softDelete';
 import type { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
+import { writeSettings } from '../utils/settingsKeys';
 import { isTournamentOrganiser, isPairingsArbiter, swissDeskPeople } from '../utils/tournamentAuth';
 import { byeAskRounds, settingsOf } from '../utils/tournamentSettings';
 import { byeWords, entryPlayers, type ByeKind } from '../utils/swissByeRequests';
@@ -144,7 +145,8 @@ async function writeBye(ctx: Ctx, id: string, team: string, r: number, kind: Swi
     const again = swissPairRound({ ...ctx, sw }, r);
     sw = { ...sw, draft: { round: r, pairs: again.round.pairs, bye: again.round.bye } };
   }
-  await supabase.from('tournaments').update({ settings: { ...ctx.settings, swiss: sw }, updated_at: new Date().toISOString() }).eq('id', id);
+  // E64 final L3 FC-S2: beside the settings as stored when written (another write's keys kept).
+  await writeSettings(id, (cur) => ({ ...cur, swiss: sw }), { columns: { updated_at: new Date().toISOString() } });
   return reqs;
 }
 
@@ -294,7 +296,7 @@ export async function swapSwissPairing(req: Request, res: Response) {
     const next = swapIn(ctx.sw.draft.pairs, ctx.sw.draft.bye);
     const inRound = [...next.pairs.flatMap((p) => [p.white, p.black]), ...(next.bye ? [next.bye] : [])];
     if (!inRound.includes(a) || !inRound.includes(b)) return res.status(400).json({ error: 'Both players must be in this round’s pairings.', code: 'NOT_IN_ROUND' });
-    await supabase.from('tournaments').update({ settings: { ...ctx.settings, swiss: { ...ctx.sw, draft: { round: r, ...next } } }, updated_at: new Date().toISOString() }).eq('id', id);
+    await writeSettings(id, (cur) => ({ ...cur, swiss: { ...ctx.sw, draft: { round: r, ...next } } }), { columns: { updated_at: new Date().toISOString() } }); // E64 final L3 FC-S2
     return res.json({ ok: true, warnings: warningsFor(ctx, r, next.pairs) });
   }
   // A published round: only the latest, and only before any of its games has started.
@@ -335,10 +337,11 @@ export async function publishSwissRound(req: Request, res: Response) {
   // Claim it: the draft goes, the round is paired.
   const { draft: _gone, ...rest } = ctx.sw;
   void _gone;
-  const { data: claim } = await supabase.from('tournaments')
-    .update({ settings: { ...settingsOf(ctx.t as { settings?: unknown }), swiss: { ...rest, paired: draft.round } }, updated_at: new Date().toISOString() })
-    .eq('id', id).eq('settings->swiss->draft->>round', String(draft.round)).select('id');
-  if (!claim || claim.length === 0) return res.status(409).json({ error: 'That round was just published.', code: 'ALREADY_PUBLISHED' });
+  // E64 final L3 FC-S2: beside the settings as stored when written (another write's keys kept); still one claim.
+  const claim = await writeSettings(id, (cur) => ({ ...cur, swiss: { ...rest, paired: draft.round } }), {
+    columns: { updated_at: new Date().toISOString() }, narrow: (q) => q.eq('settings->swiss->draft->>round', String(draft.round)),
+  });
+  if (!claim.ok) return res.status(409).json({ error: 'That round was just published.', code: 'ALREADY_PUBLISHED' });
   const extras = swissPairRound(ctx, draft.round);
   await swissInsertRound(ctx, draft.round, { ...extras, round: { pairs: draft.pairs, bye: draft.bye } });
   await fillEntryLineups(id); // as after an automatic round

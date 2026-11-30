@@ -69,7 +69,9 @@ import { allRows, selectAll, selectAllIn, IN_CHUNK } from '../utils/selectAll';
 import { backNext, backRoundName, backRounds, loserTarget, scheduleRound, deScheduleShape, backByes } from '../utils/doubleElim'; // Stage 11 · PB4; N-R7-253 the back draw on the schedule; N-R7-259 its byes
 import { isValidTournamentFormat, TOURNAMENT_FORMATS, LIMITS, isCount, firstTooLong, firstInvalidUrl, firstDisallowedImageUrl } from '../utils/validation';
 import { rankTeams, rankTeamsDetailed, computeStats, pointsFor, bestPlacedAcrossGroups, openKnockoutPlaces, bestNextCount, groupsKnockoutSize, type PointsModel } from '../utils/standings';
-import { placeGroupTiersApart, crossGroupFirstRound } from '../utils/koFirstRound';
+import { placeGroupTiersApart, crossGroupFirstRound, type ByeMove } from '../utils/koFirstRound';
+import { writeSettings } from '../utils/settingsKeys';
+import { awardsProfanity } from '../utils/awardWords';
 import { getSport, normSportSlug } from '../utils/sportCache';
 import { withWalkoverScore, walkoverScoreless } from '../utils/walkoverScore';
 import { DEFAULT_OVERS } from '../utils/cricketRules';
@@ -293,6 +295,9 @@ async function tournamentRowFrom(body: Record<string, any>, kind: 'single' | 'pa
   // BUILD Stage 4: the tournament-wide settings, checked by the shared validator.
   const setBad = parent ? null : settingsRefusal(createSportSlug, format, settings);
   if (setBad) return bad(setBad);
+  // E64 final L3 FC-N4: awards given here pass the same word check as on the awards screen (N-R7-S122).
+  const createWords = parent ? [] : awardsProfanity((settings as { awards?: unknown } | null | undefined)?.awards);
+  if (createWords.length) return bad({ error: 'PROFANITY_DETECTED', detected_words: createWords });
   // Stage 9 · T16: ladders and box leagues are for the one-on-one and pair sports.
   const lbBad = parent ? null : ladderCreateRefusal(createSportSlug, format);
   if (lbBad) return bad(lbBad);
@@ -2141,6 +2146,9 @@ export async function updateTournament(req: Request, res: Response) {
     // Badminton gaps 1–2: what a tournament made of events, and an event, may change.
     const fam = tournament as { parent_id?: string | null; is_parent?: boolean | null; event_label?: string | null; entry_kind?: string | null };
     let parentRow: Record<string, unknown> | null = null;
+    // E64 final L3 FC-S2: how this edit's settings are made from the stored ones (applied again to the settings as
+    // they are when written, if another write landed since they were read).
+    let buildSettings: ((cur: ReturnType<typeof settingsOf>) => ReturnType<typeof settingsOf>) | null = null;
     if (fam.is_parent) {
       // The events carry format, size, fee, category and rules — each its own.
       for (const k of EVENT_KEYS) delete update[k];
@@ -2150,9 +2158,13 @@ export async function updateTournament(req: Request, res: Response) {
         if (elBad) return res.status(400).json(elBad);
         const limits = storedEventLimits(req.body.event_limits);
         const cur = ((tournament as { settings?: Record<string, unknown> | null }).settings ?? {}) as Record<string, unknown>;
-        const next: Record<string, unknown> = { v: 1, ...cur };
-        if (limits) next.eventLimits = limits; else delete next.eventLimits;
-        update.settings = next;
+        const withLimits = (c: Record<string, unknown>) => {
+          const next: Record<string, unknown> = { v: 1, ...c };
+          if (limits) next.eventLimits = limits; else delete next.eventLimits;
+          return next;
+        };
+        update.settings = withLimits(cur);
+        buildSettings = (c) => withLimits(c as Record<string, unknown>) as ReturnType<typeof settingsOf>;
       }
       delete update.event_label;
       delete update.entry_kind;
@@ -2257,6 +2269,9 @@ export async function updateTournament(req: Request, res: Response) {
       const fmt = 'format' in update ? update.format : (tournament as { format?: string }).format;
       const bad = settingsRefusal(slug, fmt, update.settings);
       if (bad) return res.status(400).json(bad);
+      // E64 final L3 FC-N4: awards given in an edit pass the same word check as on the awards screen (N-R7-S122).
+      const words = awardsProfanity((update.settings as { awards?: unknown } | null)?.awards);
+      if (words.length) return res.status(400).json({ error: 'PROFANITY_DETECTED', detected_words: words });
       // Oct 2026: a Swiss's rounds against its size (one fewer than the players at most).
       const sw = (update.settings as { swiss?: { rounds?: unknown } } | null)?.swiss;
       if (sw && sw.rounds !== undefined) {
@@ -2296,6 +2311,7 @@ export async function updateTournament(req: Request, res: Response) {
         return res.status(409).json({ error: 'The draw is made, so that setting can’t change.', code: 'SETTINGS_LOCKED', field: drawKey });
       }
       update.settings = storedSettings(incoming, current);
+      buildSettings = (c) => storedSettings(incoming, c);
     }
     // BUILD 1.11: home_away follows the format (a new one when it changes).
     {
@@ -2337,10 +2353,29 @@ export async function updateTournament(req: Request, res: Response) {
     update.updated_at = new Date().toISOString();
     // N-R7-S162: with expected_updated_at the write only lands on the row this organiser read (a save
     // in between makes it miss: 409, never a silent overwrite).
-    let write = supabase.from('tournaments').update(update).eq('id', id);
-    if (expectedUpdatedAt && storedUpdatedAt) write = write.eq('updated_at', storedUpdatedAt);
-    const { data, error } = await write.select('*').maybeSingle();
-    if (error) return res.status(500).json({ error: sanitizeError(error) });
+    let data: Record<string, any> | null = null;
+    let error: unknown = null;
+    if ('settings' in update && buildSettings) {
+      // E64 final L3 FC-S2: the settings are written through writeSettings — built on the revision read with the
+      // tournament, and when another write (picked awards, the computed winners stored at completion, a draw of
+      // lots…) landed since, rebuilt on the settings as they are now, so this edit never drops its key.
+      const { settings: _edit, ...columns } = update;
+      void _edit;
+      try {
+        const w = await writeSettings<Record<string, any>>(String(id), buildSettings, {
+          read: { settings: (tournament as { settings?: unknown }).settings, updated_at: storedUpdatedAt },
+          columns,
+          narrow: expectedUpdatedAt && storedUpdatedAt ? (q) => q.eq('updated_at', storedUpdatedAt) : undefined,
+          select: '*',
+        });
+        data = w.ok ? w.row : null;
+      } catch (e) { error = e; }
+    } else {
+      let write = supabase.from('tournaments').update(update).eq('id', id);
+      if (expectedUpdatedAt && storedUpdatedAt) write = write.eq('updated_at', storedUpdatedAt);
+      ({ data, error } = await write.select('*').maybeSingle());
+    }
+    if (error) return res.status(500).json({ error: sanitizeError(error as never) });
     if (!data) {
       return expectedUpdatedAt
         ? res.status(409).json({ error: TOURNAMENT_CHANGED_WORDS, code: 'TOURNAMENT_CHANGED' })
@@ -3387,7 +3422,7 @@ function seededRound1(
  * kept apart, then cross-paired); the seeds straight through by name. A place the
  * best next-placed teams fill reads 'Best next-placed'; an empty one 'BYE'.
  */
-export function groupKnockoutPlaceholders(labels: string[], quals: number, koSize: number, direct: TeamSlot[] = [], bestNext = false): Array<{ a: string; b: string }> {
+export function groupKnockoutPlaceholders(labels: string[], quals: number, koSize: number, direct: TeamSlot[] = [], bestNext = false, byeMove: ByeMove = 'keepSlots'): Array<{ a: string; b: string }> {
   const word = (r: number) => (r === 0 ? 'Winner' : r === 1 ? 'Runner-up' : r === 2 ? '3rd' : `${r + 1}th`);
   const groupOf = (id: string) => (id.startsWith('ph:') ? id.split(':')[1] : undefined);
   const tiers = Array.from({ length: quals }, (_, r) => labels.map((l) => `ph:${l}:${r}`));
@@ -3396,7 +3431,7 @@ export function groupKnockoutPlaceholders(labels: string[], quals: number, koSiz
   const ordered = placeGroupTiersApart(direct.map((d) => d.id), tiers, groupOf, koSize);
   const seeds: TeamSlot[] = ordered.map((id) => ({ id, name: nameOf.get(id) ?? 'TBD' }));
   const seedNo = new Map(seeds.map((x, i) => [x.id, i + 1]));
-  const r1 = crossGroupFirstRound(seededRound1(seeds, koSize), groupOf, (id) => seedNo.get(id));
+  const r1 = crossGroupFirstRound(seededRound1(seeds, koSize), groupOf, (id) => seedNo.get(id), byeMove);
   const empty = bestNext ? 'Best next-placed' : 'BYE';
   return r1.map((m) => ({ a: m.a?.name ?? (m.b ? empty : 'TBD'), b: m.b?.name ?? (m.a ? empty : 'TBD') }));
 }
@@ -4108,9 +4143,11 @@ export async function swissRepairDraft(ctx: NonNullable<Awaited<ReturnType<typeo
   if (seated.every((id) => ctx.ids.includes(id))) return ctx;
   const again = swissPairRound(ctx, d.round);
   const sw = { ...ctx.sw, draft: { round: d.round, pairs: again.round.pairs, bye: again.round.bye } };
-  const settings = { ...ctx.settings, swiss: sw };
-  await supabase.from('tournaments').update({ settings, updated_at: new Date().toISOString() })
-    .eq('id', tournamentId).eq('settings->swiss->draft->>round', String(d.round));
+  // E64 final L3 FC-S2: the settings as stored now, with this draft (a settings write never drops another's key).
+  const w = await writeSettings(tournamentId, (cur) => ({ ...cur, swiss: sw }), {
+    columns: { updated_at: new Date().toISOString() }, narrow: (q) => q.eq('settings->swiss->draft->>round', String(d.round)),
+  });
+  const settings = w.ok ? w.settings : { ...ctx.settings, swiss: sw };
   return { ...ctx, settings, sw };
 }
 
@@ -4143,10 +4180,10 @@ export async function swissInsertRound(ctx: NonNullable<Awaited<ReturnType<typeo
 async function swissSeedKnockout(tournamentId: string): Promise<void> {
   const ctx = await swissContext(tournamentId);
   if (!ctx || ctx.sw.koDrawn) return;
-  const { data: claim } = await supabase.from('tournaments')
-    .update({ settings: { ...ctx.settings, swiss: { ...ctx.sw, koDrawn: true } }, updated_at: new Date().toISOString() })
-    .eq('id', tournamentId).is('settings->swiss->koDrawn', null).select('id');
-  if (!claim || claim.length === 0) return;
+  const claim = await writeSettings(tournamentId, (cur) => ({ ...cur, swiss: { ...ctx.sw, koDrawn: true } }), {
+    columns: { updated_at: new Date().toISOString() }, narrow: (q) => q.is('settings->swiss->koDrawn', null),
+  });
+  if (!claim.ok) return;
   const trow = ctx.t as { settings?: unknown; tiebreaker_rules?: unknown; match_rules?: unknown; entry_kind?: string | null };
   // Audit #58/#54: ranked on the table's teams (withdrawn players' games count); a withdrawn player isn't seeded.
   const tin = tableInputs(trow.settings, ctx.scoreIds, ctx.ms as any[], await withdrawnTeamIds(tournamentId));
@@ -4201,7 +4238,8 @@ async function swissKnockoutRedrawOnWithdraw(tournamentId: string, teamId: strin
   const { error } = await deleteMatching('matches', (q) => q.in('id', ko.map((m) => m.id)), (t as { created_by?: string | null }).created_by ?? null, 'unplayed Swiss knockout drawn again after a withdrawal');
   if (error) return false;
   const { koDrawn: _was, ...rest } = sw;
-  await supabase.from('tournaments').update({ settings: { ...settings, swiss: rest }, updated_at: new Date().toISOString() }).eq('id', tournamentId);
+  void _was;
+  await writeSettings(tournamentId, (cur) => ({ ...cur, swiss: rest }), { columns: { updated_at: new Date().toISOString() } });
   await swissSeedKnockout(tournamentId);
   return true;
 }
@@ -4227,14 +4265,11 @@ export async function swissAfterResult(tournamentId: string): Promise<void> {
   const swNext = sw.check
     ? { ...sw, draft: { round: next, pairs: result.round.pairs, bye: result.round.bye } }
     : { ...sw, paired: next };
-  const { data: claim } = await supabase
-    .from('tournaments')
-    .update({ settings: { ...ctx.settings, swiss: swNext }, updated_at: new Date().toISOString() })
-    .eq('id', tournamentId)
-    .eq('settings->swiss->>paired', String(paired))
-    .is('settings->swiss->draft', null)
-    .select('id');
-  if (!claim || claim.length === 0) return;
+  const claim = await writeSettings(tournamentId, (cur) => ({ ...cur, swiss: swNext }), {
+    columns: { updated_at: new Date().toISOString() },
+    narrow: (q) => q.eq('settings->swiss->>paired', String(paired)).is('settings->swiss->draft', null),
+  });
+  if (!claim.ok) return;
   if (sw.check) {
     // Tell the organisers and the pairings arbiters the round is ready to check (E-062 / E-067,
     // Round 6: the co-organisers too, and an event's arbiters, who are kept on its tournament).
@@ -4644,6 +4679,19 @@ export async function walkoverOnWithdraw(tournamentId: string, teamId: string): 
 // When every group-stage match is complete, seed the knockout round-1 slots from
 // the group standings (top 2 per group, cross-paired to avoid an immediate
 // same-group rematch). Idempotent. SC-23 (groups→KO transition).
+/**
+ * E64 final L3 FC-N3: which bye move a groups → knockout first round was named with at the draw. Item 42 changed where
+ * a moved bye sits; a draw made before it shows the old places (for one group plus seeds straight in). When the
+ * stored names are the old layout's and not the new one's, the teams are placed the old way, so what the draw showed
+ * holds; otherwise (the same either way, a later draw, names that match neither) the new way.
+ */
+export function drawnByeMove(ko1: Array<{ team_a_name?: string | null; team_b_name?: string | null }>, labels: string[], quals: number, koSize: number, direct: TeamSlot[], bestNext: boolean): ByeMove {
+  const now = groupKnockoutPlaceholders(labels, quals, koSize, direct, bestNext, 'keepSlots');
+  const old = groupKnockoutPlaceholders(labels, quals, koSize, direct, bestNext, 'trade');
+  const shows = (ph: Array<{ a: string; b: string }>) => ph.length === ko1.length && ph.every((p, i) => (ko1[i]?.team_a_name ?? '') === p.a && (ko1[i]?.team_b_name ?? '') === p.b);
+  return shows(old) && !shows(now) ? 'trade' : 'keepSlots';
+}
+
 export async function maybeSeedKnockout(tournamentId: string): Promise<void> {
   const groupMatches = await allRows(() => supabase
     .from('matches')
@@ -4659,7 +4707,7 @@ export async function maybeSeedKnockout(tournamentId: string): Promise<void> {
 
   const ko1 = await allRows(() => supabase
     .from('matches')
-    .select('id, match_no, team_a_id, team_b_id')
+    .select('id, match_no, team_a_id, team_b_id, team_a_name, team_b_name')
     .eq('tournament_id', tournamentId)
     .is('group_label', null)
     .is('bracket', null) // Stage 11 · PB4: not the back draw's first round
@@ -4778,7 +4826,11 @@ export async function maybeSeedKnockout(tournamentId: string): Promise<void> {
   const groupOfTeam = new Map<string, string>();
   for (const label of labels) for (const id of groupTeams[label]) groupOfTeam.set(id, label);
   const seedNo = new Map(seeds.map((x, i) => [x.id, i + 1])); // N-R7-S12: a clash swaps with the nearest lower seed
-  const crossed = crossGroupFirstRound(seededRound1(seeds, ko1.length * 2), (id) => groupOfTeam.get(id), (id) => seedNo.get(id));
+  // E64 final L3 FC-N3: a first round named at the draw before item 42 (its stored places match the old bye move,
+  // not the new) gets its teams where those names said; any other draw follows item 42. Stored rows aren't rewritten.
+  const byeMove = drawnByeMove(ko1 as Array<{ team_a_name?: string | null; team_b_name?: string | null }>, labels, qualsPerGroup, ko1.length * 2,
+    direct.map((d) => ({ id: d.team_id, name: nameOf[d.team_id] ?? 'Team' })), bestNextOn);
+  const crossed = crossGroupFirstRound(seededRound1(seeds, ko1.length * 2), (id) => groupOfTeam.get(id), (id) => seedNo.get(id), byeMove);
   // BUILD 4.13: and same-club qualifiers apart, without undoing the cross-pairing.
   const clubOfTeam = new Map((entries ?? []).map((e: { team_id: string; club?: string | null }) => [e.team_id, e.club ?? null]));
   const round1 = settingsOf(trow as { settings?: unknown }).separateClubs
@@ -5242,9 +5294,7 @@ export async function generateFixtures(req: Request, res: Response) {
       const sched = applyScheduleToRows(rows, schedCfg, fallbackStartIso);
       if (!sched.ok) { await releaseFixtureClaim(id); return res.status(400).json({ error: sched.error, code: 'SCHEDULE_CAPACITY' }); }
       if (rows.length) { const { error } = await supabase.from('matches').insert(rows).select('id'); if (error) throw new Error('fixture insert failed'); }
-      await supabase.from('tournaments')
-        .update({ status: statusAfterFixtures(tournament.start_date as string | null), settings: { ...settingsOf(tournament as { settings?: unknown }), box: { ...bx, round: 1 } } })
-        .eq('id', id);
+      await writeSettings(id, (cur) => ({ ...cur, box: { ...bx, round: 1 } }), { columns: { status: statusAfterFixtures(tournament.start_date as string | null) } });
       return res.json({ success: true, matchesCreated: rows.length, format });
     }
 
@@ -5271,9 +5321,7 @@ export async function generateFixtures(req: Request, res: Response) {
       for (const r of rows) if (r.score_summary?.bye) r.scheduled_at = rows.find((x) => !x.score_summary?.bye)?.scheduled_at ?? fallbackStartIso;
       const { error } = await supabase.from('matches').insert(rows).select('id');
       if (error) throw new Error('fixture insert failed');
-      await supabase.from('tournaments')
-        .update({ status: statusAfterFixtures(tournament.start_date as string | null), settings: { ...settingsOf(tournament as { settings?: unknown }), swiss: { ...(swSet ?? {}), rounds, paired: 1, tpn } } })
-        .eq('id', id);
+      await writeSettings(id, (cur) => ({ ...cur, swiss: { ...(swSet ?? {}), rounds, paired: 1, tpn } }), { columns: { status: statusAfterFixtures(tournament.start_date as string | null) } });
       // Stage 12 follow-up: requests still waiting for round 1 can't be met now.
       await declineStaleByeRequests(id, 1).catch(() => 0);
       return res.json({ success: true, matchesCreated: rows.length, format });
@@ -5764,10 +5812,10 @@ export async function nextBoxRound(req: Request, res: Response) {
     .eq('tournament_id', id).eq('round', round).in('status', ['scheduled', 'live']).is('voided_at', null);
   if (open) return res.status(409).json({ error: `${plural(open, 'match', 'matches')} of round ${round} still to play — play or void ${open === 1 ? 'it' : 'them'} first.`, code: 'BOX_ROUND_OPEN' });
   // One next round, even if two taps land together (a CAS on the round).
-  const { data: claimed } = await supabase.from('tournaments')
-    .update({ settings: { ...settingsOf(t), box: { ...bx, round: round + 1 } }, updated_at: new Date().toISOString() })
-    .eq('id', id).eq('settings->box->>round', String(round)).select('id');
-  if (!claimed || claimed.length === 0) return res.status(409).json({ error: 'The next round has already started.', code: 'BOX_ROUND_STARTED' });
+  const claimed = await writeSettings(String(id), (cur) => ({ ...cur, box: { ...bx, round: round + 1 } }), {
+    columns: { updated_at: new Date().toISOString() }, narrow: (q) => q.eq('settings->box->>round', String(round)),
+  });
+  if (!claimed.ok) return res.status(409).json({ error: 'The next round has already started.', code: 'BOX_ROUND_STARTED' });
   const tables = await boxTables(String(id), t);
   const joiners = await allRows<{ id: string; team_id: string }>(() => supabase.from('tournament_entries').select('id, team_id, entered_at')
     .eq('tournament_id', id).eq('status', 'approved').is('group_label', null).order('entered_at', { ascending: true }));

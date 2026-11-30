@@ -22,10 +22,13 @@ WHEN=$(node -e '
     const off = m[3] === "Z" ? 0 : (m[3][0] === "-" ? -1 : 1) * (Number(m[3].slice(1, 3)) * 60 + Number(m[3].slice(4, 6)));
     const day = new Date(Date.now() + off * 60000).toISOString().slice(0, 10);
     console.log(`${day}T${m[1]}:${m[2]}:00${m[3]}`);
-  } else if (!Number.isNaN(Date.parse(w)) && /T/.test(w)) console.log(w);
+  } else if (/T.*(Z|[+-]\d\d:\d\d)$/.test(w) && !Number.isNaN(Date.parse(w))) console.log(w); // E64 final L3 FC-N1: with its offset
   else process.exit(1);
-' "$WHEN") || { print -u2 "jest-at: can't read the time (use 2026-12-01T23:30:00+05:30 or 23:30+05:30)"; exit 2; }
+' "$WHEN") || { print -u2 "jest-at: can't read the time — give it with its offset (2026-12-01T23:30:00+05:30, 2026-12-01T18:00:00Z or 23:30+05:30)"; exit 2; }
 TMPF=$(mktemp -t jest-at); rm -f $TMPF; CFG=$TMPF.cjs
+# E64 final L3 FC-N2: the temporary config goes however the run ends (Ctrl-C included).
+trap 'rm -f $CFG' EXIT
+trap 'rm -f $CFG; exit 130' INT TERM
 cat > $CFG <<EOF
 const path = require('path');
 const repo = ${(qqq)REPO};

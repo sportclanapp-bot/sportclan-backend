@@ -18,6 +18,7 @@ import { supabase } from '../utils/supabase';
 import { isUuid } from '../utils/uuid';
 import { isTournamentOrganiser } from '../utils/tournamentAuth';
 import { notifyUsers, matchAudienceIds } from '../utils/notify';
+import { matchSideLabels } from '../utils/matchNames';
 import { familyIds, rootTournamentId } from '../utils/tournamentEvents';
 import { formatTimeIst, groundIndexOf } from '../utils/scheduleFixtures';
 import { plural } from '../utils/plural';
@@ -137,10 +138,12 @@ export async function getCourtBoard(req: Request, res: Response) {
 async function announceCall(m: M, court: string, actorId: string) {
   const audience = await matchAudienceIds(m.id, m.team_a_id, m.team_b_id);
   const officials = [m.umpire_id, m.scorer_id].filter((x): x is string => !!x);
+  // E64 decisions D-30: a registered team's name when its match stores none (attached when read).
+  const nm = await matchSideLabels(m);
   await notifyUsers([...new Set([...audience, ...officials])], {
     type: 'match_called',
     title: `${court} now`,
-    body: `${m.team_a_name ?? 'TBD'} vs ${m.team_b_name ?? 'TBD'} — please come to ${court}.`,
+    body: `${nm.a ?? 'TBD'} vs ${nm.b ?? 'TBD'} — please come to ${court}.`,
     data: { matchId: m.id, tournamentId: m.tournament_id, court },
   }, { actorId });
 }

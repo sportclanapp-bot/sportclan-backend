@@ -108,9 +108,36 @@ export async function followerIds(kind: FollowKind, targetIds: Array<string | nu
   }
 }
 
-/** A team's followers (either side of a match: pass both). G5's "next match" notice can use this too. */
-export function teamFollowerIds(teamIds: Array<string | null | undefined>): Promise<string[]> {
-  return followerIds('team', teamIds);
+/**
+ * A team's followers (either side of a match: pass both). G5's "next match" notice can use this too.
+ * E64 decisions D-29.1 (F-023-1): checked when sending, as following is checked — a private team
+ * (is_public = false) is heard only by its current members. A follower who isn't one (the team went
+ * private after they followed; a member who left or was removed) is left out; the follow row stays
+ * (a public team again is heard again). A follower of a public team is told whether a member or not.
+ * Every row of each read, paged (selectAllIn); [] before migration 178 or on a failed read.
+ */
+export async function teamFollowerIds(teamIds: Array<string | null | undefined>): Promise<string[]> {
+  const ids = [...new Set(teamIds.filter((x): x is string => !!x))];
+  if (ids.length === 0) return [];
+  try {
+    const rows = await selectAllIn<{ user_id: string; team_id: string }>(ids, (c, f, to) => supabase.from(TABLE.team).select('id, user_id, team_id')
+      .in(COL.team, c).is('unfollowed_at', null).order('id').range(f, to));
+    if (rows.length === 0) return [];
+    const teams = await selectAllIn<{ id: string; is_public: boolean | null }>(ids, (c, f, to) => supabase.from('teams').select('id, is_public')
+      .in('id', c).order('id').range(f, to));
+    const closed = new Set(teams.filter((t) => t.is_public === false).map((t) => t.id));
+    let member = new Set<string>();
+    if (closed.size) {
+      const asked = [...new Set(rows.filter((r) => closed.has(r.team_id)).map((r) => r.user_id).filter(Boolean))];
+      const mem = asked.length ? await selectAllIn<{ team_id: string; user_id: string }>(asked, (c, f, to) => supabase.from('team_members').select('id, team_id, user_id')
+        .in('user_id', c).in('team_id', [...closed]).order('id').range(f, to)) : [];
+      member = new Set(mem.map((x) => `${x.team_id}|${x.user_id}`));
+    }
+    const keep = rows.filter((r) => !closed.has(r.team_id) || member.has(`${r.team_id}|${r.user_id}`));
+    return [...new Set(keep.map((r) => r.user_id).filter(Boolean))];
+  } catch {
+    return []; // the table isn't there yet, or the read failed: a notice is never worth failing the caller over
+  }
 }
 
 /**

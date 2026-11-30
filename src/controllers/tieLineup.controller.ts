@@ -40,6 +40,7 @@ import { expandPositions, letterSideOf, positionsOf, positionsProblem, tieTossOf
 import { setTrump, trumpsFor } from '../utils/tieTrumps';
 import { ageOn } from '../utils/tournamentSettings';
 import { notifyUsers } from '../utils/notify';
+import { matchSideLabels } from '../utils/matchNames';
 
 type Side = 'A' | 'B';
 type Lineup = Record<string, string[]>;
@@ -258,7 +259,11 @@ export async function setTieLineup(req: Request, res: Response) {
       try {
         const { data: tm } = await supabase.from('team_members').select('user_id').in('team_id', [m.team_a_id, m.team_b_id].filter(Boolean) as string[]);
         const ids = [...new Set(((tm ?? []) as Array<{ user_id: string }>).map((r) => r.user_id))].filter((u) => u !== userId);
-        if (ids.length) await notifyUsers(ids, { type: 'tie_lineup', title: 'Both orders are in', body: `${m.team_a_name ?? 'Team A'} vs ${m.team_b_name ?? 'Team B'} — see who plays each rubber.`, data: { matchId: id } }, { actorId: userId });
+        if (ids.length) {
+          // E64 decisions D-30: a registered team's name (a team match stores none — they're attached when read).
+          const nm = await matchSideLabels(m as never);
+          await notifyUsers(ids, { type: 'tie_lineup', title: 'Both orders are in', body: `${nm.a ?? 'Team A'} vs ${nm.b ?? 'Team B'} — see who plays each rubber.`, data: { matchId: id } }, { actorId: userId });
+        }
       } catch { /* best-effort */ }
     }
     return res.json({ ok: true, both_in: otherWasIn });

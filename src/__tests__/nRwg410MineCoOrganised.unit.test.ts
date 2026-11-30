@@ -30,8 +30,12 @@ const call = async () => {
 test('Mine asks for created OR co-organised (and their events)', async () => {
   mockOrgs = [{ tournament_id: T2 }];
   await call();
-  const ors = mockLog.filter((q) => q[0] === 'from:tournaments').flatMap((q) => q.filter((c) => c.startsWith('or:')));
-  expect(ors).toContain(`or:["created_by.eq.${U},id.in.(${T2}),parent_id.in.(${T2})"]`);
+  // E64 decisions D-29.6: made, and the co-organised ids in short chunks (by id and by parent) — no id list in one .or() URL.
+  const tq = mockLog.filter((q) => q[0] === 'from:tournaments');
+  expect(tq.flatMap((q) => q.filter((c) => c.startsWith('or:')))).toEqual([]);
+  expect(tq.some((q) => q.includes(`eq:["created_by","${U}"]`))).toBe(true);
+  expect(tq.some((q) => q.includes(`in:["id",["${T2}"]]`))).toBe(true);
+  expect(tq.some((q) => q.includes(`in:["parent_id",["${T2}"]]`))).toBe(false); // L3 DC-9: an events-aware app lists top-level ones only — no by-parent read
 });
 test('no co-organised tournaments: created only, as before', async () => {
   mockLog.length = 0; mockOrgs = [];

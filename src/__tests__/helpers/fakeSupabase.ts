@@ -12,6 +12,9 @@ type Filter = (r: Row) => boolean;
 const at = (r: Row, c: string): any => {
   // E64-024: a json key as text ("data->>matchId"), as PostgREST filters it.
   if (c.includes('->>')) { const [col, key] = c.split('->>'); const v = r[col!]?.[key!]; return v == null ? null : String(v); }
+  // E64 decisions L3 DC-3: one json key as json ("settings->awards"). A longer path ("settings->swiss->koDrawn")
+  // stays unresolved, as before (tests written against that keep their meaning).
+  if (c.split('->').length === 2) { const [col, key] = c.split('->'); return r[col!]?.[key!]; }
   if (!c.includes('.')) return r[c];
   // Through a list (an embedded one-to-many): every value along it.
   return c.split('.').reduce((o: any, k) => (Array.isArray(o) ? o.flatMap((x) => { const v = x?.[k]; return Array.isArray(v) ? v : [v]; }) : o?.[k]), r);
@@ -76,11 +79,23 @@ export function fakeDb(seed: Record<string, Row[]> = {}, opts: { maxRows?: numbe
       like(c: string, p: string) { const re = new RegExp(`^${p.replace(/\\([_%])/g, (_m, ch) => (ch === '_' ? '\u0001' : '\u0002')).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*').replace(/_/g, '.').replace(/\u0001/g, '_').replace(/\u0002/g, '%')}$`); filters.push((r) => re.test(String(at(r, c) ?? ''))); return b; },
       // E64-028: jsonb containment (PostgREST `cs`), as `@>`: every key / array element of `v` is in the column.
       contains(c: string, v: unknown) { filters.push((r) => jsonContains(at(r, c), v)); return b; },
+      // E64 decisions L3 DC-3: `.filter(col, 'cs', json)` — jsonb containment written out (other operators: eq / in).
+      filter(c: string, op: string, v: unknown) {
+        if (op === 'cs') { const want = typeof v === 'string' ? JSON.parse(v) : v; filters.push((r) => jsonContains(at(r, c), want)); }
+        else if (op === 'eq') filters.push((r) => String(at(r, c)) === String(v));
+        return b;
+      },
       ilike(c: string, p: string) { const re = new RegExp(`^${p.replace(/%/g, '.*')}$`, 'i'); filters.push((r) => re.test(String(at(r, c) ?? ''))); return b; },
       // F117 (Round 3): a simple 'a.eq.x,b.eq.y' (any of them) is applied; anything fancier stays a no-op, as before.
+      // E64 decisions D-29.6: 'a.in.(x,y)' parts too (split on the commas outside brackets), as PostgREST reads them.
       or(expr?: string) {
-        const parts = String(expr ?? '').split(',').map((x) => x.match(/^([\w.>-]+)\.(eq|is)\.(.*)$/));
-        if (parts.length && parts.every(Boolean)) filters.push((r) => parts.some((m) => (m![2] === 'is' && m![3] === 'null' ? (at(r, m![1]) ?? null) === null : String(at(r, m![1])) === m![3])));
+        const raw: string[] = []; let depth = 0; let cur = '';
+        for (const ch of String(expr ?? '')) { if (ch === '(') depth++; if (ch === ')') depth--; if (ch === ',' && depth === 0) { raw.push(cur); cur = ''; } else cur += ch; }
+        raw.push(cur);
+        const parts = raw.map((x) => x.match(/^([\w.>-]+)\.(eq|is|in)\.(.*)$/));
+        const hit = (r: Row, m: RegExpMatchArray) => (m[2] === 'is' && m[3] === 'null' ? (at(r, m[1]!) ?? null) === null
+          : m[2] === 'in' ? m[3]!.replace(/^\(|\)$/g, '').split(',').includes(String(at(r, m[1]!))) : String(at(r, m[1]!)) === m[3]);
+        if (parts.length && parts.every(Boolean)) filters.push((r) => parts.some((m) => hit(r, m!)));
         return b;
       },
       order(c: string, o?: { ascending?: boolean }) { order.push([c, o?.ascending !== false]); return b; },

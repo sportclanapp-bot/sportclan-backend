@@ -21,6 +21,7 @@ import { isUuid } from '../utils/uuid';
 import { isTournamentOrganiser, canOfficiateMatch } from '../utils/tournamentAuth';
 import { notifyUser } from '../utils/notify';
 import { fixtureSlotWords } from '../utils/fixtureSlot';
+import { matchLabelOnce } from '../utils/matchNames';
 import { sportSlugOf } from '../utils/sportSlug';
 import { sportTerms, isAssistantRole } from '../utils/sportTerms';
 
@@ -30,9 +31,10 @@ type MatchRow = {
   id: string; sport_id: string | null; tournament_id: string | null; created_by: string | null; status: string;
   umpire_id: string | null; scorer_id: string | null; is_ranked: boolean | null; team_a_name: string | null; team_b_name: string | null;
   scheduled_at?: string | null; ground_label?: string | null;
+  team_a_id?: string | null; team_b_id?: string | null; // E64 decisions D-30: a registered team's name in a notice
   official_report: { text?: string; by?: string; at?: string } | null;
 };
-const COLS = 'id, sport_id, tournament_id, created_by, status, umpire_id, scorer_id, is_ranked, team_a_name, team_b_name, official_report, scheduled_at, ground_label'; // E64-025: + when and where
+const COLS = 'id, sport_id, tournament_id, created_by, status, umpire_id, scorer_id, is_ranked, team_a_name, team_b_name, official_report, scheduled_at, ground_label, team_a_id, team_b_id'; // E64-025: + when and where; D-30: + the teams
 
 async function loadMatch(id: string): Promise<MatchRow | null> {
   if (!isUuid(id)) return null;
@@ -127,7 +129,7 @@ export async function setMatchAssistants(req: Request, res: Response) {
     if (new Set(seated).size !== seated.length || (m.umpire_id && seated.includes(m.umpire_id))) {
       return res.status(409).json({ error: 'One person can hold only one official’s seat in a match.', code: 'OFFICIAL_TWICE' });
     }
-    const label = m.team_a_name && m.team_b_name ? `${m.team_a_name} vs ${m.team_b_name}` : 'a match';
+    const label = matchLabelOnce(m, 'a match'); // E64 decisions D-30: a registered team's name too
     for (const a of list) {
       const role = a.role as string;
       const had = current.find((c) => c.role === role);
@@ -140,7 +142,7 @@ export async function setMatchAssistants(req: Request, res: Response) {
           const roleLabel = terms.assistants.find((x) => x.key === role)?.label ?? 'Official';
           try {
             const slot = fixtureSlotWords(m.scheduled_at, m.ground_label); // E64-025: when and where
-            await notifyUser({ userId: a.user_id, type: 'match_official_assigned', title: `You’re ${roleLabel.toLowerCase()}`, body: `You’ve been named ${roleLabel.toLowerCase()} for ${label}${slot ? ` on ${slot}` : ''}.`, data: { matchId: m.id, screen: 'MatchDetail' } });
+            await notifyUser({ userId: a.user_id, type: 'match_official_assigned', title: `You’re ${roleLabel.toLowerCase()}`, body: `You’ve been named ${roleLabel.toLowerCase()} for ${await label()}${slot ? ` on ${slot}` : ''}.`, data: { matchId: m.id, screen: 'MatchDetail' } });
           } catch { /* best-effort */ }
         }
       }

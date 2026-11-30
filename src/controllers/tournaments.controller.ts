@@ -1,4 +1,5 @@
 import { inBackground } from '../utils/background';
+import { matchSideNames } from '../utils/matchNames';
 import { sportKeyOf, storedPoints, pointsPresetFor, type TournamentSettings } from '../utils/tournamentSettings';
 import { requestKeyOf, isUniqueClash } from '../utils/idempotency';
 import { swissMaxRounds, swissDefaultTiebreaks } from '../utils/tournamentSettings';
@@ -674,25 +675,32 @@ export async function listTournaments(req: Request, res: Response) {
     // The same filters for every query below (the list, and the "All" buckets).
     // N-RWG4-10 (launch test plan): "Mine" is every tournament this person organises — the ones they
     // made AND the ones they co-organise (an event's organisers are its parent's). It was created_by only.
+    // E64 decisions D-29.6 (L3 G7 F-029-1): every co-organiser row, paged (it stopped at 1000).
     const coOrganised = orgId
-      ? ((await supabase.from('tournament_organisers').select('tournament_id').eq('user_id', orgId)).data ?? []).map((r: { tournament_id: string }) => r.tournament_id).filter((x: string) => isUuid(x))
+      ? [...new Set((await allRows<{ tournament_id: string }>(() => supabase.from('tournament_organisers').select('id, tournament_id').eq('user_id', orgId)))
+        .map((r) => r.tournament_id).filter((x) => isUuid(x)))]
       : [];
-    const filtered = (q: any, st: string | null) => {
+    // Everything but whose list it is.
+    const scoped = (q: any, st: string | null) => {
       if (resolvedSportId) q = q.eq('sport_id', resolvedSportId);
       if (city_id) q = q.eq('city_id', city_id);
       if (st) q = q.eq('status', st);
-      if (orgId) q = coOrganised.length
-        ? q.or(`created_by.eq.${orgId},id.in.(${coOrganised.join(',')}),parent_id.in.(${coOrganised.join(',')})`)
-        : q.eq('created_by', orgId);
       // B03 (V245, D3): test tournaments are hidden from real viewers' lists (E64-029: someone else's organised list too).
       if (mine !== '1' && hide) q = excludeTest(q);
       return grouped ? q.is('parent_id', null) : q.eq('is_parent', false);
     };
+    const filtered = (q: any, st: string | null) => scoped(orgId ? q.eq('created_by', orgId) : q, st);
     // D2 (visual review): list cards show "🏆 <champion>" on a completed tournament.
     const COLS = '*, champion:teams!champion_team_id(id, name, short_name)';
     let rows: Array<Record<string, unknown>>;
     let count: number | null;
-    if (!status && mine !== '1') {
+    if (orgId && coOrganised.length) {
+      // D-29.6: made OR co-organised (or an event of one) — the ids went into one `.or(id.in.(…))` URL, which
+      // fails long before 1,000 of them. Now: the made ones, and the co-organised ids in chunks (by id and by
+      // parent), each read paged with only the columns the order needs; merged, ordered and paged here as the
+      // database orders them; then the page's rows read whole.
+      ({ rows, count } = await organisedPage(orgId, coOrganised, scoped, status, !status && mine !== '1', p, COLS, grouped));
+    } else if (!status && mine !== '1') {
       // Profile & Settings tidy-up: "All" runs live → upcoming → completed →
       // cancelled (it led with the newest-made, often cancelled, tournament).
       // Within a bucket: live and completed by start date (latest first),
@@ -729,6 +737,52 @@ export async function listTournaments(req: Request, res: Response) {
   } catch (e) {
     return res.status(500).json({ error: 'Internal server error' });
   }
+}
+
+type OrgLight = { id: string; status: string | null; start_date: string | null; created_at: string | null };
+
+/** Nulls last, either way (PostgREST `nullsFirst: false`). */
+const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0); // byte order, as the database's ids and ISO dates
+const byDate = (a: string | null, b: string | null, asc: boolean): number => {
+  if (a == null || b == null) return a == null ? (b == null ? 0 : 1) : -1;
+  return asc ? cmp(a, b) : cmp(b, a);
+};
+/** The list order the database gives (listTournaments): "All" in status buckets, else newest made first. */
+export function organisedOrder(rows: OrgLight[], buckets: boolean): OrgLight[] {
+  const tail = (a: OrgLight, b: OrgLight) => byDate(a.created_at, b.created_at, false) || cmp(a.id, b.id);
+  if (!buckets) return [...rows].sort(tail);
+  const rank = (st: string | null) => (ALL_LIST_ORDER as readonly string[]).indexOf(st ?? '');
+  return rows.filter((r) => rank(r.status) >= 0).sort((a, b) => rank(a.status) - rank(b.status)
+    || (a.status === 'upcoming' ? byDate(a.start_date, b.start_date, true) : a.status === 'cancelled' ? 0 : byDate(a.start_date, b.start_date, false))
+    || tail(a, b));
+}
+
+/**
+ * E64 decisions D-29.6: one page of the tournaments a person organises — made, co-organised, or an event of a
+ * co-organised one — with no list of ids in one URL and no 1,000-row stop. Same rows, order and total as
+ * the single query gave.
+ */
+async function organisedPage(
+  orgId: string, coOrganised: string[], scoped: (q: any, st: string | null) => any, status: string | null,
+  buckets: boolean, p: { from: number; to: number }, cols: string, grouped = false,
+): Promise<{ rows: Array<Record<string, unknown>>; count: number }> {
+  const LIGHT = 'id, status, start_date, created_at';
+  const light = () => supabase.from('tournaments').select(LIGHT);
+  const [made, byId, byParent] = await Promise.all([
+    allRows<OrgLight>(() => scoped(light().eq('created_by', orgId), status)),
+    selectAllIn<OrgLight>(coOrganised, (c, f, to) => scoped(light().in('id', c), status).order('id', { ascending: true }).range(f, to)),
+    // L3 DC-9: an events-aware app lists top-level tournaments only (parent_id is null), so events are never read for it.
+    grouped ? Promise.resolve([] as OrgLight[]) : selectAllIn<OrgLight>(coOrganised, (c, f, to) => scoped(light().in('parent_id', c), status).order('id', { ascending: true }).range(f, to)),
+  ]);
+  const all = new Map<string, OrgLight>();
+  for (const r of [...made, ...byId, ...byParent]) all.set(r.id, r);
+  const ordered = organisedOrder([...all.values()], buckets);
+  const pageIds = ordered.slice(p.from, p.to + 1).map((r) => r.id);
+  const full = pageIds.length
+    ? await selectAllIn<Record<string, unknown>>(pageIds, (c, f, to) => (supabase.from('tournaments').select(cols) as any).in('id', c).order('id', { ascending: true }).range(f, to))
+    : [];
+  const byKey = new Map(full.map((r) => [r.id as string, r]));
+  return { rows: pageIds.map((id) => byKey.get(id)).filter((r): r is Record<string, unknown> => !!r), count: ordered.length };
 }
 
 /** Badminton gap 1: each parent on a list page carries its events' labels and kinds. */
@@ -2295,6 +2349,8 @@ export async function updateTournament(req: Request, res: Response) {
     if (crownedChampion) {
       inBackground(notifyTournamentChampion(id, crownedChampion.id, crownedChampion.name, tournament.name ?? null), 'notifyTournamentChampion'); // audit #99
     }
+    // E64 decisions D-29.4: completed by hand — its computed awards are stored once too.
+    if (update.status === 'completed' && tournament.status !== 'completed' && !fam.is_parent) inBackground(storeAwardsAtCompletion(String(id)), 'storeAwardsAtCompletion');
     // E64-002: a new city goes to the matches still to be played (and its events' too), so they're
     // its nearby matches; a played one keeps the city it was played in.
     if ('city_id' in update && (update.city_id ?? null) !== ((tournament as { city_id?: string | null }).city_id ?? null)) {
@@ -3821,6 +3877,9 @@ export async function recrownAfterVoidChange(matchId: string): Promise<void> {
       else if (!m.next_match_id) await completeBracketIfDone(m.tournament_id as string);
       return;
     }
+    // E64 decisions L3 DC-1: a completed tournament's results changed (a match voided, restored or cancelled):
+    // its stored computed awards are worked out again, whatever kind of match it was.
+    if (t.status === 'completed') await storeAwardsAtCompletion(m.tournament_id as string);
     if (m.next_match_id || m.group_label) return;
     if (t.status !== 'completed') return;
     if (t.format === 'league' || t.format === 'round_robin' || (t.format === 'swiss' && (m as { bracket?: string | null }).bracket !== 'ko')) return;
@@ -3896,6 +3955,7 @@ export async function crownLeagueChampion(tournamentId: string): Promise<void> {
   if (crowned) {
     await notifyTournamentChampion(tournamentId, championId, nameOf[championId] ?? null, crowned.name ?? null);
     await refreshParentOf(tournamentId); // badminton gap 1
+    await storeAwardsAtCompletion(tournamentId); // E64 decisions D-29.4
   }
 }
 
@@ -4186,10 +4246,16 @@ export async function swissAfterResult(tournamentId: string): Promise<void> {
 }
 
 export async function advanceTournamentWinner(matchId: string): Promise<void> {
-  await advanceTournamentWinnerInner(matchId);
-  // Badminton gap 7: whoever moved on is in the next fixture's line-up.
+  // E64 decisions L3 DC-1: a result recorded (or corrected, or decided) in a tournament that had already
+  // completed changes its leader boards — its stored computed awards are worked out again. (A tournament
+  // this result completes stores them where it's crowned.)
   const { data: tm } = await supabase.from('matches').select('tournament_id').eq('id', matchId).maybeSingle();
-  if ((tm as { tournament_id?: string } | null)?.tournament_id) await fillEntryLineups((tm as { tournament_id: string }).tournament_id);
+  const tid = (tm as { tournament_id?: string } | null)?.tournament_id ?? null;
+  const { data: before } = tid ? await supabase.from('tournaments').select('status').eq('id', tid).maybeSingle() : { data: null };
+  await advanceTournamentWinnerInner(matchId);
+  if (tid && (before as { status?: string } | null)?.status === 'completed') await storeAwardsAtCompletion(tid);
+  // Badminton gap 7: whoever moved on is in the next fixture's line-up.
+  if (tid) await fillEntryLineups(tid);
 }
 
 async function advanceTournamentWinnerInner(matchId: string): Promise<void> {
@@ -4301,6 +4367,21 @@ async function advanceTournamentWinnerInner(matchId: string): Promise<void> {
   }
 }
 
+/**
+ * E64 decisions D-29.4 (L3 G7 F-028-1): a tournament that has just completed stores its computed award
+ * winners once (honours.controller · storeComputedAwards), so a profile never recomputes leader boards.
+ * Best-effort: a profile works them out once itself when nothing is stored. Imported when needed
+ * (honours → awards → this file).
+ */
+export async function storeAwardsAtCompletion(tournamentId: string): Promise<void> {
+  try {
+    const { storeComputedAwards } = await import('./honours.controller');
+    await storeComputedAwards(tournamentId);
+  } catch (err) {
+    console.warn('[awards] storing a completed tournament\'s computed awards failed:', tournamentId, (err as Error)?.message); // eslint-disable-line no-console
+  }
+}
+
 type NextNoticeFrom = { id: string; tournament_id: string; next_match_id: string | null; next_slot: string | null };
 
 /**
@@ -4335,7 +4416,14 @@ async function tellThroughToNext(m: NextNoticeFrom, winnerId: string, winnerName
   const stage = knockoutRoundWords(lastRound - round, round, qualifying);
   const slot = fixtureSlotWords((next as { scheduled_at?: string | null }).scheduled_at, (next as { ground_label?: string | null }).ground_label);
   const meId = winnerId;
-  const meName = winnerName ?? ((next as Record<string, unknown>)[`team_${mine}_name`] as string | null) ?? 'Your team';
+  const meStored = ((next as Record<string, unknown>)[`team_${mine}_name`] as string | null) ?? null;
+  const meName = winnerName ?? meStored ?? 'Your team';
+  // D-29.3: the followers' copy names the team (a bracket placeholder is no name).
+  // L3 DC-5: both sides' names as the followers read them — the typed or stored name, else the registered
+  // team's (looked up: a team match stores none). "A team" only when neither can be found.
+  const looked = await matchSideNames(next as never).catch(() => ({ a: null, b: null }));
+  const meThird = winnerName?.trim() || looked[mine] || 'A team';
+  const otherThird = looked[theirs];
   const otherId = ((next as Record<string, unknown>)[`team_${theirs}_id`] as string | null) ?? null;
   const otherName = ((next as Record<string, unknown>)[`team_${theirs}_name`] as string | null) ?? null;
   const where = slot ? ` · ${slot}` : '';
@@ -4344,22 +4432,37 @@ async function tellThroughToNext(m: NextNoticeFrom, winnerId: string, winnerName
     return rows.map((r) => r.user_id).filter((x): x is string => !!x);
   };
   const data = { tournamentId: m.tournament_id, matchId: next.id as string };
-  // E64-023 + E64-025: the team's followers hear its next match too (once each; never a member twice).
-  const tellTeam = async (teamId: string, payload: { type: string; title: string; body: string; data: Record<string, string> }) => {
+  // E64-023 + E64-025: the team's members hear its next match in the team's own words ("Your … opponent",
+  // "We'll tell you…"). E64 decisions D-29.3 (L3 G7 F-023-3): followers have no opponent — they get one
+  // third-person copy per fixture ("Hadapsar Hawks through to the Semi-final · Pune Cup"), never a second
+  // one for following both sides, and never one on top of a member's notice (a member of either side is
+  // told as a member only).
+  type Notice = { type: string; title: string; body: string; data: Record<string, string> };
+  const told: string[] = [];
+  const tellMembers = async (teamId: string, payload: Notice) => {
     const members = await membersOf(teamId);
+    told.push(...members);
     await notifyUsers(members, payload);
-    try { await notifyFollowers(await teamFollowerIds([teamId]), members, payload); } catch { /* best-effort */ }
+  };
+  const tellFollowers = async (teamIds: string[], body: string) => {
+    try {
+      await notifyFollowers(await teamFollowerIds(teamIds), told, {
+        type: 'match_next_round', title: `${meThird} through to the ${stage} · ${tName}`, body, data,
+      });
+    } catch { /* best-effort */ }
   };
   if (otherId) {
-    await tellTeam(meId, {
+    await tellMembers(meId, {
       type: 'match_next_round', title: `Through to the ${stage} · ${tName}`,
       body: `${meName} v ${otherName ?? 'your opponent'}${where}.`, data,
     });
     // The team that was waiting now knows its opponent.
-    await tellTeam(otherId, {
+    await tellMembers(otherId, {
       type: 'match_next_round', title: `Your ${stage} opponent · ${tName}`,
       body: `${otherName ?? 'Your team'} v ${meName}${where}.`, data,
     });
+    // L3 DC-5: the opponent is known here (its slot is filled), so it is never "still to be decided".
+    await tellFollowers([meId, otherId], `${meThird} v ${otherThird ?? 'their opponent'}${where}.`);
     return;
   }
   // Not decided yet: whose winner — the match feeding the other place.
@@ -4369,10 +4472,11 @@ async function tellThroughToNext(m: NextNoticeFrom, winnerId: string, winnerName
   const fb = (feeder as { team_b_name?: string | null } | null)?.team_b_name;
   const known = (x: string | null | undefined) => !!x && x !== 'TBD' && x !== 'BYE';
   const opp = known(fa) && known(fb) ? `the winner of ${fa} v ${fb}` : 'an opponent still to be decided';
-  await tellTeam(meId, {
+  await tellMembers(meId, {
     type: 'match_next_round', title: `Through to the ${stage} · ${tName}`,
     body: `${meName} v ${opp}${where}. We’ll tell you when your opponent is decided.`, data,
   });
+  await tellFollowers([meId], `${meThird} v ${opp}${where}.`);
 }
 
 /** E64-025: the round a knockout match is in, as a notice says it ("Quarter-final", "Round of 16"). */
@@ -4471,6 +4575,7 @@ async function completeBracketIfDone(tournamentId: string, knownFinal: FinalRow 
   if (crowned) {
     await notifyTournamentChampion(tournamentId, winnerId, championName as string | null, crowned.name ?? null);
     await refreshParentOf(tournamentId); // badminton gap 1
+    await storeAwardsAtCompletion(tournamentId); // E64 decisions D-29.4
   }
 }
 

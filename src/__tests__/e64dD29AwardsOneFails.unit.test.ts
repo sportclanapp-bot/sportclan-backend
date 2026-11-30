@@ -27,7 +27,8 @@ const failing = (what: { table?: string; contains?: boolean }) => ({
   from: (name: string) => {
     if (name === what.table) throw new Error(`${name} read failed`);
     const q = db.client.from(name);
-    if (what.contains) q.contains = () => { throw new Error('settings scan failed'); };
+    // (L3 DC-3: the read is a `filter('settings->awards', 'cs', …)` now; either form fails here.)
+    if (what.contains) { q.contains = () => { throw new Error('settings scan failed'); }; q.filter = () => { throw new Error('settings scan failed'); }; }
     return q;
   },
   rpc: db.client.rpc,

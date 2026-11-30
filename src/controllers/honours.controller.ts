@@ -136,8 +136,10 @@ function computedOf(t: TAward): Promise<StoredAward[] | null> {
 
 /** The organiser's awards naming this account, in completed tournaments. */
 async function pickedOfUser(userId: string): Promise<AwardHonour[]> {
+  // L3 DC-3: the awards list itself (`settings->awards @> …`), which migration 179's GIN index on completed
+  // tournaments answers; without the index the same read still works (a scan, as before).
   const picked = await allRows<TAward>(() => supabase.from('tournaments').select(TA_COLS)
-    .eq('status', 'completed').contains('settings', { awards: [{ user_id: userId }] }).order('id'));
+    .eq('status', 'completed').filter('settings->awards', 'cs', JSON.stringify([{ user_id: userId }])));
   return pickedAwardsOf(userId, picked);
 }
 

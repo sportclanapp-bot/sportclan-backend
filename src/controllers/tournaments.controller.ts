@@ -2295,6 +2295,8 @@ export async function updateTournament(req: Request, res: Response) {
     if (crownedChampion) {
       inBackground(notifyTournamentChampion(id, crownedChampion.id, crownedChampion.name, tournament.name ?? null), 'notifyTournamentChampion'); // audit #99
     }
+    // E64 decisions D-29.4: completed by hand — its computed awards are stored once too.
+    if (update.status === 'completed' && tournament.status !== 'completed' && !fam.is_parent) inBackground(storeAwardsAtCompletion(String(id)), 'storeAwardsAtCompletion');
     // E64-002: a new city goes to the matches still to be played (and its events' too), so they're
     // its nearby matches; a played one keeps the city it was played in.
     if ('city_id' in update && (update.city_id ?? null) !== ((tournament as { city_id?: string | null }).city_id ?? null)) {
@@ -3896,6 +3898,7 @@ export async function crownLeagueChampion(tournamentId: string): Promise<void> {
   if (crowned) {
     await notifyTournamentChampion(tournamentId, championId, nameOf[championId] ?? null, crowned.name ?? null);
     await refreshParentOf(tournamentId); // badminton gap 1
+    await storeAwardsAtCompletion(tournamentId); // E64 decisions D-29.4
   }
 }
 
@@ -4301,6 +4304,21 @@ async function advanceTournamentWinnerInner(matchId: string): Promise<void> {
   }
 }
 
+/**
+ * E64 decisions D-29.4 (L3 G7 F-028-1): a tournament that has just completed stores its computed award
+ * winners once (honours.controller · storeComputedAwards), so a profile never recomputes leader boards.
+ * Best-effort: a profile works them out once itself when nothing is stored. Imported when needed
+ * (honours → awards → this file).
+ */
+export async function storeAwardsAtCompletion(tournamentId: string): Promise<void> {
+  try {
+    const { storeComputedAwards } = await import('./honours.controller');
+    await storeComputedAwards(tournamentId);
+  } catch (err) {
+    console.warn('[awards] storing a completed tournament\'s computed awards failed:', tournamentId, (err as Error)?.message); // eslint-disable-line no-console
+  }
+}
+
 type NextNoticeFrom = { id: string; tournament_id: string; next_match_id: string | null; next_slot: string | null };
 
 /**
@@ -4489,6 +4507,7 @@ async function completeBracketIfDone(tournamentId: string, knownFinal: FinalRow 
   if (crowned) {
     await notifyTournamentChampion(tournamentId, winnerId, championName as string | null, crowned.name ?? null);
     await refreshParentOf(tournamentId); // badminton gap 1
+    await storeAwardsAtCompletion(tournamentId); // E64 decisions D-29.4
   }
 }
 

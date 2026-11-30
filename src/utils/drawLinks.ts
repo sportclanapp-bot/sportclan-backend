@@ -102,6 +102,8 @@ export async function onKnockoutDecided(m: M): Promise<{ final: boolean }> {
     .eq('tournament_id', t.id).is('next_match_id', null).is('voided_at', null));
   if (last.length && last.every((x) => !!x.winner_team_id)) {
     await supabase.from('tournaments').update({ status: 'completed' }).eq('id', t.id);
+    // E64 decisions D-29.4: its computed awards are stored once, as a crowned tournament's are.
+    try { const { storeAwardsAtCompletion } = await import('../controllers/tournaments.controller'); await storeAwardsAtCompletion(t.id); } catch { /* best-effort */ }
   }
   return { final: true };
 }

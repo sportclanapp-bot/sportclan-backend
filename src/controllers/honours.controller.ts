@@ -72,11 +72,71 @@ export function pickedAwardsOf(userId: string, ts: TAward[]): AwardHonour[] {
   return out;
 }
 
-export async function awardHonoursOfUser(userId: string): Promise<AwardHonour[]> {
-  // The organiser's awards: tournaments whose awards list names this account.
+/**
+ * E64 decisions D-29.4 (L3 G7 F-028-1): a completed tournament's computed award winners, worked out once.
+ * Stored on the tournament when it completes (`settings.computed_awards`: jsonb, no migration; a key the
+ * organiser's settings edits can't send — they're refused as unknown and merged over the stored ones, so it
+ * stays), and read from there by every profile. Only the winners who are people are kept (a fair-play award
+ * names a team).
+ */
+export type StoredAward = { title: string; value: string | null; user_ids: string[] };
+export type StoredAwards = { at: string; list: StoredAward[] };
+
+/** The computed awards of one tournament, from its leader boards (null: no such tournament). */
+export async function computeAwardsOf(tournamentId: string): Promise<StoredAward[] | null> {
+  const L = await loadLeaders(tournamentId);
+  if (!L) return null;
+  return computedAwards(L.slug, L.boards, null, [], L.teamMap)
+    .map((a) => ({ title: a.title, value: a.value, user_ids: [...new Set(a.winners.map((w) => w.user_id).filter((x): x is string => !!x))] }))
+    .filter((a) => a.user_ids.length > 0);
+}
+
+/** A completed tournament that was stored before D-29.4 has nothing stored: worked out once per process (it doesn't change). */
+const onceComputed = new Map<string, Promise<StoredAward[] | null>>();
+/** Tests: forget what this process worked out. */
+export function forgetComputedAwards(): void { onceComputed.clear(); }
+
+/**
+ * Called where a tournament completes (crowned, or completed by hand): store its computed awards once.
+ * Not for a tournament made of events (each event has its own) or one that isn't completed.
+ */
+export async function storeComputedAwards(tournamentId: string): Promise<StoredAwards | null> {
+  const { data } = await supabase.from('tournaments').select('id, is_parent, status').eq('id', tournamentId).maybeSingle();
+  const t = data as { id: string; is_parent?: boolean | null; status?: string | null } | null;
+  if (!t || t.is_parent || t.status !== 'completed') return null;
+  const list = await computeAwardsOf(tournamentId);
+  if (!list) return null;
+  const stored: StoredAwards = { at: new Date().toISOString(), list };
+  // The settings as they are now (read just before the write), with the awards beside them.
+  const { data: cur } = await supabase.from('tournaments').select('settings').eq('id', tournamentId).maybeSingle();
+  const { error } = await supabase.from('tournaments').update({ settings: { ...settingsOf(cur as { settings?: unknown } | null), computed_awards: stored } }).eq('id', tournamentId);
+  if (error) throw error;
+  onceComputed.set(tournamentId, Promise.resolve(list));
+  return stored;
+}
+
+/** The stored computed awards of a completed tournament, else worked out once (cached by id). */
+function computedOf(t: TAward): Promise<StoredAward[] | null> {
+  const s = (settingsOf(t as { settings?: unknown }) as { computed_awards?: Partial<StoredAwards> }).computed_awards;
+  if (s && Array.isArray(s.list)) return Promise.resolve(s.list);
+  let p = onceComputed.get(t.id);
+  if (!p) {
+    p = computeAwardsOf(t.id);
+    onceComputed.set(t.id, p);
+    p.catch(() => onceComputed.delete(t.id)); // a failed one is tried again next time
+  }
+  return p;
+}
+
+/** The organiser's awards naming this account, in completed tournaments. */
+async function pickedOfUser(userId: string): Promise<AwardHonour[]> {
   const picked = await allRows<TAward>(() => supabase.from('tournaments').select(TA_COLS)
     .eq('status', 'completed').contains('settings', { awards: [{ user_id: userId }] }).order('id'));
-  // The computed ones: the completed tournaments the player played in (a squad, else a member of an approved team).
+  return pickedAwardsOf(userId, picked);
+}
+
+/** The computed awards this player won: in the completed tournaments he played in (a squad, else a member of an approved team). */
+async function computedOfUser(userId: string): Promise<AwardHonour[]> {
   const [squads, members] = await Promise.all([
     allRows<{ tournament_id: string }>(() => supabase.from('tournament_squads').select('id, tournament_id').eq('user_id', userId).is('removed_at', null).order('id')),
     allRows<{ team_id: string }>(() => supabase.from('team_members').select('id, team_id').eq('user_id', userId).order('id')),
@@ -91,12 +151,17 @@ export async function awardHonoursOfUser(userId: string): Promise<AwardHonour[]>
     : [];
   const computed: AwardHonour[] = [];
   await inParallel(done.filter((t) => !t.is_parent), async (t) => {
-    const L = await loadLeaders(t.id);
-    if (!L) return;
-    for (const a of computedAwards(L.slug, L.boards, null, [], L.teamMap)) {
-      if (a.winners.some((w) => w.user_id === userId)) computed.push({ tournament_id: t.id, tournament_name: tName(t), title: a.title, value: a.value, computed: true, date: tDate(t) });
+    const list = await computedOf(t);
+    for (const a of list ?? []) {
+      if (a.user_ids.includes(userId)) computed.push({ tournament_id: t.id, tournament_name: tName(t), title: a.title, value: a.value, computed: true, date: tDate(t) });
     }
   });
-  return [...computed, ...pickedAwardsOf(userId, picked)].sort((a, b) => (b.date ?? '').localeCompare(a.date ?? '')
+  return computed;
+}
+
+export async function awardHonoursOfUser(userId: string): Promise<AwardHonour[]> {
+  const picked = await pickedOfUser(userId);
+  const computed = await computedOfUser(userId);
+  return [...computed, ...picked].sort((a, b) => (b.date ?? '').localeCompare(a.date ?? '')
     || (a.computed === b.computed ? 0 : a.computed ? -1 : 1) || a.tournament_name.localeCompare(b.tournament_name) || a.title.localeCompare(b.title));
 }

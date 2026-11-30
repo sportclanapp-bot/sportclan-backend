@@ -338,6 +338,8 @@ export async function teamSheetProblem(
   incoming: Array<{ user_id: string; team_side: 'A' | 'B'; role?: string | null }>,
   current: Array<{ user_id: string; team_side: string; role?: string | null }>,
   sport: string, playersASide: number | null | undefined,
+  /** D-24 (L3 DA S2): the whole line-up stored before this save (current is only what stays); defaults to current. */
+  stored?: Array<{ user_id: string; team_side: string; role?: string | null }>,
 ): Promise<{ error: string; code: string } | null> {
   const sideTeam = { A: match.team_a_id ?? null, B: match.team_b_id ?? null };
   const sideName = { A: match.team_a_name ?? 'Team A', B: match.team_b_name ?? 'Team B' };
@@ -366,9 +368,18 @@ export async function teamSheetProblem(
   if (minPlayers) {
     const merged = new Map(current.map((c) => [c.user_id, c]));
     for (const p of incoming) merged.set(p.user_id, { user_id: p.user_id, team_side: p.team_side, role: p.role ?? null });
+    const playing = (rows: Iterable<{ user_id: string; team_side: string; role?: string | null }>, side: 'A' | 'B') =>
+      new Set([...rows].filter((c) => c.team_side === side && c.role !== 'sub' && !(typeof c.role === 'string' && c.role.startsWith('tie:'))).map((c) => c.user_id));
     for (const side of ['A', 'B'] as const) {
-      const n = [...merged.values()].filter((c) => c.team_side === side && c.role !== 'sub' && !(typeof c.role === 'string' && c.role.startsWith('tie:'))).length;
-      const why = shortLineupRefusal(await sideNameFor(match, side, sideName[side]), n, minPlayers);
+      const now = playing(merged.values(), side);
+      const was = playing(stored ?? current, side);
+      // L3 DA S2: only a side this save changes is judged; and an add to a line-up already stored (every player kept,
+      // more than before) goes through even while still short — refusing it would only keep the side shorter.
+      const changed = now.size !== was.size || [...now].some((id) => !was.has(id));
+      const raisesStored = was.size > 0 && now.size > was.size && [...was].every((id) => now.has(id));
+      if (!changed || raisesStored || now.size === 0 || now.size >= minPlayers) continue;
+      // N4: the team's name is read only for a refusal
+      const why = shortLineupRefusal(await sideNameFor(match, side, sideName[side]), now.size, minPlayers);
       if (why) return { error: why, code: 'TOO_FEW_PLAYERS' };
     }
   }

@@ -44,7 +44,8 @@ export function crossGroupFirstRound<T extends { a: Slot; b: Slot }>(
   // withdrawal, when the only other match is a bye (A1 v A2 while B1 has the bye) — is mended by moving the bye:
   // the clashing match's top seed takes the bye and the bye's holder plays the other team (A1 bye, B1 v A2). The
   // bye stays with a top seed: the lowest-seeded holder gives it up first, and only when that leaves both
-  // matches clean; as a last resort the clash's lower seed takes it. Nothing changes when no bye mends it.
+  // matches clean. Nothing changes when no bye mends it. (L3 DA N1: the clash's two teams are of one group, so a
+  // holder that clashes with one clashes with the other — giving the bye to the lower seed instead never helps.)
   for (let i = 0; i < out.length; i++) {
     if (!clash(out[i]!.a, out[i]!.b)) continue;
     const byes = out.map((_, j) => j).filter((j) => j !== i && !!out[j]!.a && !out[j]!.b)
@@ -58,8 +59,7 @@ export function crossGroupFirstRound<T extends { a: Slot; b: Slot }>(
       }
       return false;
     };
-    const top = out[i]!.a; const low = out[i]!.b;
-    if (!tryMove(top, low)) tryMove(low, top); // the clash's top seed takes the bye; else its lower seed
+    tryMove(out[i]!.a, out[i]!.b); // the clash's top seed takes the bye
   }
   return out;
 }

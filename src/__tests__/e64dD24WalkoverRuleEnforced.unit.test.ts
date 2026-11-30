@@ -21,7 +21,9 @@ jest.mock('../utils/notify', () => ({ ...jest.requireActual('../utils/notify'), 
 // eslint-disable-next-line import/first
 import { completeMatch } from '../controllers/matches.controller';
 // eslint-disable-next-line import/first
-import { teamSheetProblem } from '../controllers/squads.controller';
+import * as Squads from '../controllers/squads.controller';
+// typed loosely: the 6th argument (the stored line-up) is new (L3 DA S2), so this file also compiles against the code before
+const teamSheetProblem = Squads.teamSheetProblem as unknown as (...a: unknown[]) => Promise<{ error: string; code: string } | null>;
 // eslint-disable-next-line import/first
 import { isLateWalkover, lateWalkoverRefusal, shortLineupRefusal } from '../utils/walkoverRules';
 
@@ -77,6 +79,26 @@ describe('a line-up below the fewest players is refused', () => {
     expect(await teamSheetProblem(fixture, [{ user_id: id(200), team_side: 'B' }] as never, players('B', 5, 300) as never, 'football', null)).toBeNull();
     const withSubs = [...players('A', 4), { user_id: id(150), team_side: 'A', role: 'sub' }, { user_id: id(151), team_side: 'A', role: 'sub' }];
     expect((await teamSheetProblem(fixture, withSubs as never, [], 'football', null))?.code).toBe('TOO_FEW_PLAYERS');
+  });
+  // L3 review DA S2: only the sides a save changes are judged, and an add to a line-up already stored goes through.
+  test('a side the save doesn\'t change isn\'t judged (B stored short at 4, A saved at 6)', async () => {
+    db = tdb({ minPlayers: 6 });
+    const stored = [...players('A', 6), ...players('B', 4, 300)];
+    expect(await teamSheetProblem(fixture, stored as never, stored as never, 'football', null, stored as never)).toBeNull();
+  });
+  test('an add to a stored short line-up goes through (5 → 6 with a minimum of 7: a late player)', async () => {
+    db = tdb({ minPlayers: 7 });
+    const stored = players('A', 5);
+    expect(await teamSheetProblem(fixture, [{ user_id: id(160), team_side: 'A' }] as never, stored as never, 'football', null, stored as never)).toBeNull();
+  });
+  test('taking one out of 6 (minimum 6) is refused; swapping one for another at 5 is refused', async () => {
+    db = tdb({ minPlayers: 6 });
+    const stored = players('A', 6);
+    const five = stored.slice(0, 5);
+    expect((await teamSheetProblem(fixture, five as never, five as never, 'football', null, stored as never))?.code).toBe('TOO_FEW_PLAYERS');
+    const storedFive = players('A', 5);
+    const swapped = [...storedFive.slice(0, 4), { user_id: id(170), team_side: 'A' }];
+    expect((await teamSheetProblem(fixture, swapped as never, storedFive.slice(0, 4) as never, 'football', null, storedFive as never))?.code).toBe('TOO_FEW_PLAYERS');
   });
   test('no minimum set: unchanged', async () => {
     db = tdb({});

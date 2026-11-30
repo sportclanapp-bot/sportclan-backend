@@ -2703,7 +2703,7 @@ export async function addParticipants(req: Request, res: Response) {
     {
       const { data: cur } = await supabase.from('match_participants').select('user_id, team_side, role').eq('match_id', id);
       const curKept = ((cur ?? []) as Array<{ user_id: string; role?: string | null }>).filter((r) => !replace || staysOnReplace(r));
-      const problem = await teamSheetProblem(match as never, participants as never, curKept as never, lineupSlug, rulesOf(lineupSlug, match).players);
+      const problem = await teamSheetProblem(match as never, participants as never, curKept as never, lineupSlug, rulesOf(lineupSlug, match).players, (cur ?? []) as never); // D-24: + the stored line-up
       if (problem) return res.status(409).json(problem);
     }
     const byUser = new Map<string, any>();

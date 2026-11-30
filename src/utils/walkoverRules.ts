@@ -41,3 +41,20 @@ export function shortLineupRefusal(sideName: string, count: number, minPlayers: 
   if (min <= 0 || count <= 0 || count >= min) return null;
   return `${sideName} has ${count} player${count === 1 ? '' : 's'} in the line-up — this tournament needs at least ${min} a side. Add players before saving.`;
 }
+
+/**
+ * E64 final F-a: why scoring can't start on a tournament fixture — a side with no line-up yet, or one below the
+ * fewest players — or null. `count` = the side's players (not subs).
+ */
+export function lineupToStartRefusal(sideName: string, count: number, minPlayers: number | null | undefined): string | null {
+  const min = Number(minPlayers) || 0;
+  if (min <= 0 || count >= min) return null;
+  if (count <= 0) return `${sideName} has no line-up yet. This tournament needs at least ${min} player${min === 1 ? '' : 's'} a side. Set the line-up before scoring.`;
+  return `${sideName} has ${count} player${count === 1 ? '' : 's'} in the line-up — this tournament needs at least ${min} a side. Add players before scoring.`;
+}
+
+/** E64 final F-36: a result entered with a side short of players — "Lions has 4 players; this tournament needs 6." */
+export function shortSquadLine(short: ReadonlyArray<{ name: string; count: number }>, minPlayers: number): string {
+  const has = (s: { name: string; count: number }) => `${s.name} has ${s.count > 0 ? `${s.count} player${s.count === 1 ? '' : 's'}` : 'no players'}`;
+  return `${short.map(has).join(' and ')}; this tournament needs ${minPlayers}.`;
+}

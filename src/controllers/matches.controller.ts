@@ -1,5 +1,6 @@
 import crypto from 'crypto';
-import { isLateWalkover, lateWalkoverRefusal } from '../utils/walkoverRules';
+import { isLateWalkover, lateWalkoverRefusal, shortSquadLine } from '../utils/walkoverRules';
+import { shortSquadLogLine } from '../utils/editLog';
 import { voidClosedOn } from '../utils/voidClosedOn';
 import { deciderAfterResult } from './decider.controller';
 import { hubHolderElsewhere, hubRefusal } from '../utils/hubReadOnly';
@@ -9,7 +10,7 @@ import { addOnce, resultFollowerIds } from '../utils/follows';
 import { countParticipantsByMatch, countsForUser, isByeMatch } from '../utils/matchCounts';
 import { requestKeyOf, isUniqueClash } from '../utils/idempotency';
 import { escapeLike, orIlikeContains } from '../utils/likeSearch';
-import { teamSheetProblem } from './squads.controller';
+import { lineupToStartProblem, shortSidesForResult, teamSheetProblem } from './squads.controller';
 import { isAdminUser } from '../middleware/admin.middleware';
 import { consentedParticipants, isOnAnyTeam } from '../utils/matchConsent';
 import { matchEventsAll } from '../utils/matchEventsAll';
@@ -1116,7 +1117,7 @@ export async function setMatchTossHandler(req: Request, res: Response) {
 
   const { data: match } = await supabase
     .from('matches')
-    .select('id, created_by, umpire_id, scorer_id, status, score_summary, tournament_id, is_ranked, team_a_id, team_b_id, team_b_name')
+    .select('id, created_by, umpire_id, scorer_id, status, score_summary, tournament_id, is_ranked, team_a_id, team_b_id, team_a_name, team_b_name, sport_id, rules')
     .eq('id', id)
     .maybeSingle();
   if (!match) return res.status(404).json({ error: 'Match not found' });
@@ -1144,6 +1145,12 @@ export async function setMatchTossHandler(req: Request, res: Response) {
   {
     const refusal = await opponentNotAcceptedRefusal(match);
     if (refusal) return res.status(409).json(refusal);
+  }
+  // E64 final F-a (D-24 hole a): …and a tournament fixture starts only with each side's line-up at the
+  // tournament's fewest players (the first ball is checked the same way).
+  if (match.status === 'scheduled') {
+    const short = await lineupToStartProblem(match as never);
+    if (short) return res.status(409).json(short);
   }
 
   // Recording the toss is the moment play begins, so flip the match to `live`
@@ -4104,6 +4111,29 @@ export async function completeMatch(req: Request, res: Response) {
     }
 
     timer.mark('guards');
+    // E64 final F-36 (Dipak's decision 36 change, 1 Dec 2026): a result typed at the venue hub (`desk`) for a
+    // tournament fixture where a side is below the fewest players (its line-up, or with none its squad) goes in only
+    // once the organiser confirms it (`confirm_short_squad: true`), and that is logged on the match. Without it:
+    // 409 SHORT_SQUAD_CONFIRM naming the team and the counts — an older app that can't confirm is told to use the
+    // latest one. A walkover isn't a typed result.
+    let shortConfirmed: Awaited<ReturnType<typeof shortSidesForResult>> = null;
+    if (!system && !walkover && req.body?.desk === true && match.tournament_id && match.team_a_id && match.team_b_id) {
+      const short = await shortSidesForResult(match as never);
+      if (short) {
+        if (req.body?.confirm_short_squad !== true) {
+          return res.status(409).json({
+            error: `${shortSquadLine(short.short, short.short[0]!.need)} To enter the result anyway, the organiser confirms it (in the latest app).`,
+            code: 'SHORT_SQUAD_CONFIRM',
+            min_players: short.min,
+            short: short.short,
+          });
+        }
+        if (!(await isTournamentOrganiser(match.tournament_id as string, userId))) {
+          return res.status(403).json({ error: 'Only the organiser can enter a result with a side short of players.', code: 'SHORT_SQUAD_ORGANISER_ONLY' });
+        }
+        shortConfirmed = short;
+      }
+    }
     // Participants grouped by team side (read above, with the lease).
     // Audit #6: only players who agreed to play have their record changed (the
     // creator, the creator's teammates, anyone who said "In"; a tournament
@@ -4326,6 +4356,21 @@ export async function completeMatch(req: Request, res: Response) {
     }
 
     timer.mark('finalize');
+    // E64 final F-36: the organiser's confirmation, on the match's log (new rows only; best-effort — the result is in).
+    if (shortConfirmed) {
+      try {
+        const { data: me } = await supabase.from('users').select('name, username').eq('id', userId).maybeSingle();
+        const who = (me as { name?: string | null; username?: string | null } | null)?.name || (me as { username?: string | null } | null)?.username || 'the organiser';
+        const { error: logErr } = await supabase.from('match_event_audit').insert({
+          event_id: null, match_id: id, changed_by: userId, action: 'edit',
+          old_payload: { __note: 'short_squad_confirmed' },
+          new_payload: { text: shortSquadLogLine(shortConfirmed.short, who), min_players: shortConfirmed.min, short: shortConfirmed.short },
+        });
+        if (logErr) console.warn('[F-36] short-squad confirmation not logged:', logErr.message); // eslint-disable-line no-console
+      } catch (logErr) {
+        console.warn('[F-36] short-squad confirmation not logged:', String(logErr)); // eslint-disable-line no-console
+      }
+    }
     // BUILD 3.71: a ranked one-a-side chess game also moves both players' rating
     // in its time control (blitz, rapid, …) — beside the overall rating above.
     if (match.is_ranked && !unplayed && normSportSlug(sportRow?.slug) === 'chess' && participants) {

@@ -37,6 +37,7 @@ import { sideOutReplay } from '../utils/pickleballCore';
 import { takesSideOutRally, tieHasTimedMatch } from '../utils/sideOutRally';
 import { CRICKET_EXTRA_TYPES, isKnownWicketType, ruleOffWicketRefusal } from '../utils/cricketEventTypes';
 import { chessPenaltySeconds, isValidChessReason } from '../utils/chessRules';
+import { lineupToStartProblem } from './squads.controller';
 
 // Fire-and-forget: push the big moments of a live match (wickets, goals) to
 // every participant in the match. Failures are swallowed — the fan-out must
@@ -1047,6 +1048,12 @@ export async function createEvent(req: Request, res: Response) {
       return res.status(refused.status).json(refused.body);
     }
     const startsPlay = startsPlayEvent(event_type, payload); // V-3 · N-R7-S15: pre-play events don't start the match
+    // E64 final F-a (D-24 hole a): the first play on a tournament fixture needs each side's line-up at the
+    // tournament's fewest players (a tie: its order) — read only while the match is still scheduled.
+    if (startsPlay && match.status === 'scheduled') {
+      const short = await lineupToStartProblem(match as never);
+      if (short) return res.status(409).json(short);
+    }
 
     // Catch-all: any scored event means the match is in progress, so promote it
     // to `live`. The toss handler already does this for the normal flow; this

@@ -9,7 +9,7 @@ import { addOnce, resultFollowerIds } from '../utils/follows';
 import { countParticipantsByMatch, countsForUser, isByeMatch } from '../utils/matchCounts';
 import { requestKeyOf, isUniqueClash } from '../utils/idempotency';
 import { escapeLike, orIlikeContains } from '../utils/likeSearch';
-import { teamSheetProblem } from './squads.controller';
+import { lineupToStartProblem, teamSheetProblem } from './squads.controller';
 import { isAdminUser } from '../middleware/admin.middleware';
 import { consentedParticipants, isOnAnyTeam } from '../utils/matchConsent';
 import { matchEventsAll } from '../utils/matchEventsAll';
@@ -1116,7 +1116,7 @@ export async function setMatchTossHandler(req: Request, res: Response) {
 
   const { data: match } = await supabase
     .from('matches')
-    .select('id, created_by, umpire_id, scorer_id, status, score_summary, tournament_id, is_ranked, team_a_id, team_b_id, team_b_name')
+    .select('id, created_by, umpire_id, scorer_id, status, score_summary, tournament_id, is_ranked, team_a_id, team_b_id, team_a_name, team_b_name, sport_id, rules')
     .eq('id', id)
     .maybeSingle();
   if (!match) return res.status(404).json({ error: 'Match not found' });
@@ -1144,6 +1144,12 @@ export async function setMatchTossHandler(req: Request, res: Response) {
   {
     const refusal = await opponentNotAcceptedRefusal(match);
     if (refusal) return res.status(409).json(refusal);
+  }
+  // E64 final F-a (D-24 hole a): …and a tournament fixture starts only with each side's line-up at the
+  // tournament's fewest players (the first ball is checked the same way).
+  if (match.status === 'scheduled') {
+    const short = await lineupToStartProblem(match as never);
+    if (short) return res.status(409).json(short);
   }
 
   // Recording the toss is the moment play begins, so flip the match to `live`

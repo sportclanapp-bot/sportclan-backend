@@ -15,13 +15,15 @@
  * Any sport whose entries are teams. Soft deletes only (removed_at).
  */
 import { Request, Response } from 'express';
-import { shortLineupRefusal } from '../utils/walkoverRules';
+import { lineupToStartRefusal, shortLineupRefusal } from '../utils/walkoverRules';
+import { getSport } from '../utils/sportCache';
+import { letterSideOf, positionsOf, tieTossOf, type TieSpec } from '../utils/tieCore';
 import { matchSideNames } from '../utils/matchNames';
 import { supabase } from '../utils/supabase';
 import { isUuid } from '../utils/uuid';
 import { allRows, selectAllIn } from '../utils/selectAll';
 import { canOfficiateMatch, isTournamentOrganiser } from '../utils/tournamentAuth';
-import { rulesOf } from '../utils/matchRules';
+import { rulesOf, tieSpecOf } from '../utils/matchRules';
 import { excludeDeletedEmbed } from '../utils/activeUser';
 import { settingsOf, storedSettings, womenOnCourtProblem, type SquadRules } from '../utils/tournamentSettings';
 import { possessive } from '../utils/possessive';
@@ -325,6 +327,80 @@ function tooManyStarters(
 async function sideNameFor(match: { team_a_id?: string | null; team_b_id?: string | null; team_a_name?: string | null; team_b_name?: string | null }, side: 'A' | 'B', fallback: string): Promise<string> {
   const { a, b } = await matchSideNames(match);
   return (side === 'A' ? a : b) ?? fallback;
+}
+
+/** E64 final F-a / F-36 / F-44: the tournament's fewest players for a team fixture, or null (not set; players or pairs enter). */
+export async function fewestPlayersFor(tournamentId: string | null | undefined): Promise<number | null> {
+  if (!tournamentId) return null;
+  const t = await loadT(tournamentId);
+  if (!t || t.entry_kind === 'singles' || t.entry_kind === 'doubles') return null;
+  const min = Number(settingsOf(t as { settings?: unknown }).minPlayers) || 0;
+  return min > 0 ? min : null;
+}
+
+/** E64 final F-44: the most different players a side can name in a tie's order — each of its positions once, and every player of the free-choice matches. */
+export function tieOrderMostPlayers(spec: TieSpec, letters: 'A' | 'B'): number {
+  return positionsOf(spec, letters).length + spec.rubbers.filter((r) => !(r.a && r.b)).reduce((n, r) => n + r.players, 0);
+}
+
+/** E64 final F-44: the different players a side's tie order needs — the tournament's fewest players, never more than the order can name. */
+export function tieOrderNeeds(spec: TieSpec, letters: 'A' | 'B', minPlayers: number): number {
+  return Math.min(minPlayers, tieOrderMostPlayers(spec, letters));
+}
+
+type PartRow = { user_id: string; team_side: string | null; role?: string | null };
+const isTieRole = (role: string | null | undefined) => typeof role === 'string' && role.startsWith('tie:');
+
+/** E64 final F-a / F-36: a side's players for the fewest-players rule — a tie's order (each player once), else its line-up's players (not subs, not tie rows). */
+export function sidePlayerCount(rows: ReadonlyArray<PartRow>, side: 'A' | 'B', tie: boolean): number {
+  return new Set(rows.filter((r) => r.team_side === side && (tie ? isTieRole(r.role) : r.role !== 'sub' && !isTieRole(r.role))).map((r) => r.user_id)).size;
+}
+
+type RuleFixture = {
+  id: string; status?: string | null; tournament_id?: string | null; sport_id?: string | null; rules?: unknown;
+  team_a_id?: string | null; team_b_id?: string | null; team_a_name?: string | null; team_b_name?: string | null;
+};
+
+/** Each side's players now and what it needs, for a tournament fixture between two teams with a fewest-players rule; null otherwise. */
+async function fixtureSideCounts(match: RuleFixture): Promise<{ min: number; tie: boolean; sides: Array<{ side: 'A' | 'B'; count: number; need: number }> } | null> {
+  if (!match.tournament_id || !match.team_a_id || !match.team_b_id) return null;
+  const min = await fewestPlayersFor(match.tournament_id);
+  if (!min) return null;
+  const slug = match.sport_id ? (await getSport(match.sport_id))?.slug ?? null : null;
+  const spec = tieSpecOf(slug, (match.rules ?? null) as never);
+  const { data: rows } = await supabase.from('match_participants').select('user_id, team_side, role').eq('match_id', match.id);
+  let toss: ReturnType<typeof tieTossOf> = null;
+  if (spec && spec.rubbers.some((r) => r.a && r.b)) {
+    const { data: tt } = await supabase.from('matches').select('tie_toss').eq('id', match.id).maybeSingle();
+    toss = tieTossOf((tt as { tie_toss?: unknown } | null)?.tie_toss ?? null);
+  }
+  return {
+    min,
+    tie: !!spec,
+    sides: (['A', 'B'] as const).map((side) => ({
+      side,
+      count: sidePlayerCount((rows ?? []) as PartRow[], side, !!spec),
+      need: spec ? tieOrderNeeds(spec, letterSideOf(side, toss), min) : min,
+    })),
+  };
+}
+
+/**
+ * E64 final F-a (audit #2 §5 / §8.1, D-24 hole a): scoring can't START on a tournament fixture whose side has no
+ * line-up, or one below the tournament's fewest players (a team tie: its order) — 409 TOO_FEW_PLAYERS naming the
+ * team. Only a scheduled match between two registered teams of a tournament entered by teams with the rule set; a
+ * live match is never stopped. Read only at the start (the caller asks while the match is scheduled).
+ */
+export async function lineupToStartProblem(match: RuleFixture): Promise<{ error: string; code: string } | null> {
+  if (match.status !== 'scheduled') return null;
+  const c = await fixtureSideCounts(match);
+  if (!c) return null;
+  for (const s of c.sides) {
+    if (s.count >= s.need) continue;
+    const why = lineupToStartRefusal(await sideNameFor(match, s.side, `Team ${s.side}`), s.count, s.need);
+    if (why) return { error: why, code: 'TOO_FEW_PLAYERS' };
+  }
+  return null;
 }
 
 /**

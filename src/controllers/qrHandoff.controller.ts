@@ -13,6 +13,7 @@ import { checkAndRecordDiscrepancy, checkResultBeforeRecording, recordUnsentPlay
 import { invokeController } from '../utils/invokeController';
 import { completeMatch } from './matches.controller';
 import { inBackground } from '../utils/background';
+import { lineupToStartProblem } from './squads.controller';
 import { authorizeScorer, recordEventIdempotent, recomputeSummary, validateScoringEvent, promoteToLive, startsPlayEvent, fanoutMatchStart } from './scoring.controller';
 import { isTerminalMatchStatus } from '../utils/validation';
 import { isSportInactive } from '../utils/sports';
@@ -194,6 +195,12 @@ export async function uploadHandoff(req: Request, res: Response) {
           reason: refused.body.code ?? null,
         });
       }
+    }
+    // E64 final F-a (D-24 hole a): a code that starts a scheduled tournament fixture needs each side's line-up at the
+    // tournament's fewest players, as a first ball from the pad does. Refused whole, before anything is applied.
+    if (scorerMatch.status === 'scheduled' && eventOps.some((op) => startsPlayEvent(op.e.event_type, op.e.payload))) {
+      const short = await lineupToStartProblem(scorerMatch as never);
+      if (short) return res.status(409).json({ error: `${short.error} Nothing from this code was applied.`, code: short.code });
     }
     if (eventOps.some((op) => startsPlayEvent(op.e.event_type, op.e.payload))) {
       await promoteToLive(id!, scorerMatch); // N-R7-S15

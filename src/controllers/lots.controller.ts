@@ -8,6 +8,7 @@
  */
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
+import { writeSettings } from '../utils/settingsKeys';
 import { isUuid } from '../utils/uuid';
 import { allRows } from '../utils/selectAll';
 import { isTournamentOrganiser } from '../utils/tournamentAuth';
@@ -34,14 +35,17 @@ export async function setLots(req: Request, res: Response) {
       const inGroup = new Set(((entries ?? []) as Array<{ team_id: string; group_label: string | null }>).filter((e) => (e.group_label ?? '') === group || !group).map((e) => e.team_id));
       if (order.some((x) => !inGroup.has(x as string))) return res.status(400).json({ error: group ? `Every team must be in group ${group}.` : 'Every team must be in this tournament.', code: 'BAD_LOTS' });
     }
-    const cur = settingsOf(t as { settings?: unknown });
-    const lots = { ...(cur.lots ?? {}) };
-    if (order.length) lots[group] = order as string[]; else delete lots[group];
-    // Q31: a draw recorded by hand takes over from that group's decider match (its result no longer writes the order).
-    const deciders = (cur.deciders ?? []).map((d) => (d.group === group && !d.closed ? { ...d, closed: true } : d));
-    const next = storedSettings({ lots: Object.keys(lots).length ? lots : null, ...(cur.deciders?.length ? { deciders } : {}) }, cur);
-    const { error } = await supabase.from('tournaments').update({ settings: next }).eq('id', id);
-    if (error) return res.status(500).json({ error: 'Couldn’t save the draw of lots.' });
+    // E64 final L3 FC-S2: made on the settings as stored when written (another write's keys kept).
+    const withLots = (cur: ReturnType<typeof settingsOf>) => {
+      const lots = { ...(cur.lots ?? {}) };
+      if (order.length) lots[group] = order as string[]; else delete lots[group];
+      // Q31: a draw recorded by hand takes over from that group's decider match (its result no longer writes the order).
+      const deciders = (cur.deciders ?? []).map((d) => (d.group === group && !d.closed ? { ...d, closed: true } : d));
+      return storedSettings({ lots: Object.keys(lots).length ? lots : null, ...(cur.deciders?.length ? { deciders } : {}) }, cur);
+    };
+    let next: ReturnType<typeof settingsOf> | null = null;
+    try { const w = await writeSettings(id, withLots, { read: { settings: (t as { settings?: unknown }).settings } }); next = w.ok ? w.settings : null; } catch { next = null; }
+    if (!next) return res.status(500).json({ error: 'Couldn’t save the draw of lots.' });
     await afterLots(id, t as LotsTournament);
     return res.json({ lots: next.lots ?? {} });
   } catch {

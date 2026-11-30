@@ -13,6 +13,8 @@ const contains = (row: unknown, part: unknown): boolean => {
   return row === part;
 };
 jest.mock('../utils/supabase', () => {
+  // E64 final L3 FC-S2: a json key as text ("settings->>rev"), as PostgREST filters it (the settings write's revision).
+  const at = (r: Row, c: string) => { if (!c.includes('->>')) return r[c]; const [col, key] = c.split('->>'); const v = r[col!]?.[key!]; return v == null ? null : String(v); };
   const from = (table: string) => {
     const filters: Array<(r: Row) => boolean> = [];
     let patch: Row | null = null;
@@ -29,9 +31,9 @@ jest.mock('../utils/supabase', () => {
       update: (p: Row) => { patch = p; return q; },
       insert: (p: Row | Row[]) => { inserted = (Array.isArray(p) ? p : [p]).map((r) => ({ id: `m-new-${++seq}`, voided_at: null, winner_team_id: null, ...r })); (db[table] ??= []).push(...inserted); return q; },
       upsert: (p: Row | Row[]) => { (db[table] ??= []).push(...(Array.isArray(p) ? p : [p])); return q; },
-      eq: (c: string, v: unknown) => { filters.push((r) => r[c] === v); return q; },
+      eq: (c: string, v: unknown) => { filters.push((r) => at(r, c) === v); return q; },
       neq: (c: string, v: unknown) => { filters.push((r) => r[c] !== v); return q; },
-      is: (c: string, v: null) => { filters.push((r) => (r[c] ?? null) === v); return q; },
+      is: (c: string, v: null) => { filters.push((r) => (at(r, c) ?? null) === v); return q; },
       or: () => q,
       not: (c: string, _op: string, v: null) => { filters.push((r) => (r[c] ?? null) !== v); return q; },
       in: (c: string, v: unknown[]) => { filters.push((r) => v.includes(r[c])); return q; },

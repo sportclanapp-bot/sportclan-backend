@@ -20,6 +20,7 @@ import { getSport } from '../utils/sportCache';
 import { letterSideOf, positionsOf, tieTossOf, type TieSpec } from '../utils/tieCore';
 import { matchSideNames, matchSideTexts, UNNAMED_SIDE } from '../utils/matchNames';
 import { supabase } from '../utils/supabase';
+import { writeSettings } from '../utils/settingsKeys';
 import { isUuid } from '../utils/uuid';
 import { allRows, selectAllIn } from '../utils/selectAll';
 import { canOfficiateMatch, isTournamentOrganiser } from '../utils/tournamentAuth';
@@ -254,10 +255,12 @@ export async function setSquadLock(req: Request, res: Response) {
     const t = await loadT(tid);
     if (!t) return res.status(404).json({ error: 'Tournament not found' });
     if (!(await isTournamentOrganiser(tid, userId))) return res.status(403).json({ error: 'Only the organiser can lock squads.' });
-    const cur = settingsOf(t as { settings?: unknown });
     const locked = (req.body ?? {}).locked === true;
-    const next = storedSettings({ squad: { ...(cur.squad ?? {}), lock: 'manual', lockedAt: locked ? new Date().toISOString() : null } }, cur);
-    await supabase.from('tournaments').update({ settings: next }).eq('id', tid);
+    const at = locked ? new Date().toISOString() : null;
+    // E64 final L3 FC-S2: on the settings as stored when written (another write's keys kept).
+    const w = await writeSettings(tid, (cur) => storedSettings({ squad: { ...(cur.squad ?? {}), lock: 'manual', lockedAt: at } }, cur));
+    if (!w.ok) return res.status(404).json({ error: 'Tournament not found' });
+    const next = w.settings;
     return res.json({ squad: next.squad, locked: squadLocked({ ...t, settings: next }) });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
@@ -612,10 +615,10 @@ export async function markGender(req: Request, res: Response) {
     const user = u as { id: string; name?: string | null; username?: string | null; gender?: string | null } | null;
     if (!user) return res.status(404).json({ error: 'Player not found' });
     if (user.gender === 'male' || user.gender === 'female') return res.status(409).json({ error: `${user.name || 'Their'} profile already says — that’s what counts.`, code: 'PROFILE_SAYS' });
-    const settings = settingsOf(ev.t as { settings?: unknown });
-    const marks = { ...(settings.genderMarks ?? {}), [uid]: gender as 'male' | 'female' };
-    const { error } = await supabase.from('tournaments').update({ settings: { ...settings, v: 1, genderMarks: marks } }).eq('id', ev.t.id);
-    if (error) return res.status(500).json({ error: 'Could not save that.' });
+    // E64 final L3 FC-S2: on the settings as stored when written (another write's keys kept).
+    let saved = false;
+    try { saved = (await writeSettings(ev.t.id, (cur) => ({ ...cur, v: 1, genderMarks: { ...(cur.genderMarks ?? {}), [uid]: gender as 'male' | 'female' } }))).ok; } catch { saved = false; }
+    if (!saved) return res.status(500).json({ error: 'Could not save that.' });
     const { data: tn } = await supabase.from('tournaments').select('name').eq('id', ev.t.id).maybeSingle();
     const { data: who } = await supabase.from('users').select('name, username').eq('id', me).maybeSingle();
     const byName = (who as { name?: string | null; username?: string | null } | null)?.name || 'Your captain';

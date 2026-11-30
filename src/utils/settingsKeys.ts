@@ -44,7 +44,8 @@ export type SettingsWriteOptions = {
   read?: SettingsRow;
   /** Other columns written in the same update. */
   columns?: Record<string, unknown>;
-  /** The caller's own compare-and-set on the update (a miss re-reads; `build` then decides whether to go on). */
+  /** The caller's own compare-and-set on the update. A miss with the settings revision unchanged is 'declined'
+   *  (the caller's condition no longer holds); with it moved, the settings are read again and rebuilt. */
   narrow?: (q: any) => any; // eslint-disable-line @typescript-eslint/no-explicit-any
   /** Columns returned for the written row (default 'id'). */
   select?: string;
@@ -65,6 +66,7 @@ export async function writeSettings<R = { id: string }>(
   build: (cur: TournamentSettings, row: SettingsRow) => TournamentSettings | null,
   opts: SettingsWriteOptions = {},
 ): Promise<SettingsWriteResult<R>> {
+  let missed: SettingsRow | null = null; // the row the last write was built on, when it missed
   for (let i = 0; i < SETTINGS_WRITE_TRIES; i++) {
     let row: SettingsRow | null;
     if (i === 0 && opts.read) row = opts.read;
@@ -74,6 +76,8 @@ export async function writeSettings<R = { id: string }>(
       row = (data as SettingsRow | null) ?? null;
     }
     if (!row) return { ok: false, reason: 'missing' };
+    // The settings revision didn't move, so the miss was the caller's own compare-and-set: nothing to redo.
+    if (missed && opts.narrow && revOf(row.settings) === revOf(missed.settings)) return { ok: false, reason: 'declined' };
     const next = build(settingsOf({ settings: row.settings }), row);
     if (!next) return { ok: false, reason: 'declined' };
     const settings = { ...next, [SETTINGS_REV]: randomUUID().slice(0, 8) } as TournamentSettings;
@@ -82,6 +86,7 @@ export async function writeSettings<R = { id: string }>(
     const { data, error } = await sameRevision(q, row.settings).select(opts.select ?? 'id').maybeSingle();
     if (error) throw error;
     if (data) return { ok: true, settings, row: data as R };
+    missed = row;
   }
   throw new Error('The tournament’s settings kept changing; not saved.');
 }

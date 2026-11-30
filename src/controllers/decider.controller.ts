@@ -10,6 +10,7 @@
  */
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
+import { writeSettings } from '../utils/settingsKeys';
 import { isUuid } from '../utils/uuid';
 import { isTournamentOrganiser } from '../utils/tournamentAuth';
 import { settingsOf, storedSettings, type Decider } from '../utils/tournamentSettings';
@@ -77,10 +78,13 @@ export async function createDecider(req: Request, res: Response) {
       const rows = ((mem ?? []) as Array<{ team_id: string; user_id: string }>).map((r) => ({ match_id: matchId, user_id: r.user_id, team_side: r.team_id === teamIds[0] ? 'A' : 'B' }));
       if (rows.length) await supabase.from('match_participants').upsert(rows, { onConflict: 'match_id,user_id' });
     }
-    const deciders: Decider[] = [...(cur.deciders ?? []), { group, match_id: matchId, team_ids: teamIds }];
-    const next = storedSettings({ deciders }, cur);
-    const { error: sErr } = await supabase.from('tournaments').update({ settings: next }).eq('id', id);
-    if (sErr) return res.status(500).json({ error: 'Couldn’t set the decider match. Try again.' });
+    // E64 final L3 FC-S2: added to the deciders as stored when written (another write's keys kept).
+    let next: ReturnType<typeof settingsOf> | null = null;
+    try {
+      const w = await writeSettings(id, (c) => storedSettings({ deciders: [...(c.deciders ?? []), { group, match_id: matchId, team_ids: teamIds } as Decider] }, c));
+      next = w.ok ? w.settings : null;
+    } catch { next = null; }
+    if (!next) return res.status(500).json({ error: 'Couldn’t set the decider match. Try again.' });
     return res.status(201).json({ match_id: matchId, deciders: next.deciders ?? [] });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
@@ -109,10 +113,12 @@ export async function applyDeciders(t: T): Promise<{ settings: ReturnType<typeof
   });
   let settings = cur;
   if (changed) {
-    settings = storedSettings({ lots, deciders }, cur);
-    const { error } = await supabase.from('tournaments').update({ settings }).eq('id', t.id);
-    if (error) settings = cur;
-    else await afterLots(t.id, { ...t, settings });
+    // E64 final L3 FC-S2: the lots and deciders written beside the settings as stored now (another write's keys kept).
+    let w: Awaited<ReturnType<typeof writeSettings>> | null = null;
+    const made = storedSettings({ lots, deciders }, cur);
+    try { w = await writeSettings(t.id, (c) => ({ ...c, lots: made.lots, deciders: made.deciders }), { read: { settings: (t as { settings?: unknown }).settings } }); } catch { w = null; }
+    if (!w || !w.ok) settings = cur;
+    else { settings = w.settings; await afterLots(t.id, { ...t, settings }); }
   }
   const latest = new Map<string, Decider>();
   for (const d of settings.deciders ?? []) latest.set(d.group, d);

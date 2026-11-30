@@ -11,12 +11,12 @@ const S = 'bat-s', N = 'bat-n', BW = 'bowl-1';
 const base = { team_side: 'A', batsman_id: S, batsman_name: 'Sam', non_striker_id: N, non_striker_name: 'Nat', bowler_id: BW, bowler_name: 'Bo' };
 const ev = (event_type: string, p: Record<string, unknown>) => ({ event_type, payload: { ...base, ...p } });
 
-test('the rule: a run-out (only) can be off byes or leg-byes', () => {
-  expect(WICKET_OFF.bye).toEqual(['runout']);
-  expect(WICKET_OFF.leg_bye).toEqual(['runout']);
+test('the rule: a run-out (and since D-28 obstructing the field) can be off byes or leg-byes', () => {
+  expect(WICKET_OFF.bye).toEqual(['runout', 'obstructingthefield']); // D-28 (Dipak, 30 Nov 2026)
+  expect(WICKET_OFF.leg_bye).toEqual(['runout', 'obstructingthefield']);
   expect(wicketShapeProblem({ wicket_type: 'run_out', off: 'bye', is_extra: true })).toBeNull();
   expect(wicketShapeProblem({ wicket_type: 'run_out', off: 'leg_bye', is_extra: true })).toBeNull();
-  expect(wicketShapeProblem({ wicket_type: 'stumped', off: 'bye', is_extra: true })).toBe('Off byes or leg-byes a batter can only be run out.');
+  expect(wicketShapeProblem({ wicket_type: 'stumped', off: 'bye', is_extra: true })).toBe('Off byes or leg-byes a batter can only be run out or out obstructing the field.'); // D-28
   expect(wicketShapeProblem({ wicket_type: 'run_out', off: 'bye' })).toBe('A wicket off a wide, a no-ball, byes or leg-byes is no ball of the over.');
   expect(wicketShapeProblem({ wicket_type: 'run_out', off: 'four', is_extra: true })).toBe('A wicket can be off a wide, a no-ball, byes or leg-byes — nothing else.');
   expect(offBallsFor('run_out')).toEqual(['wide', 'no_ball', 'bye', 'leg_bye']);

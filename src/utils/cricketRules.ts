@@ -256,8 +256,10 @@ export const WICKET_OFF: Readonly<Record<WicketOff, readonly string[]>> = {
   no_ball: ['runout', 'obstructingthefield', 'handledtheball', 'hittheballtwice'],
   // E64 gaps G-05 (Dipak approved, 30 Nov 2026): run out while the batters run byes / leg-byes — the bye is the
   // delivery (its runs are extras), the run-out follows it as no further ball.
-  bye: ['runout'],
-  leg_bye: ['runout'],
+  // E64 decisions D-28 (G4-003, Dipak 30 Nov 2026): obstructing the field while running them too (the Laws allow it) —
+  // the runs completed count as byes / leg-byes; not the bowler's wicket.
+  bye: ['runout', 'obstructingthefield'],
+  leg_bye: ['runout', 'obstructingthefield'],
 };
 /**
  * E64 · NEW-2 (Dipak, 29 Nov 2026: the Laws of Cricket): the ways out that are NOT the bowler's wicket — run out,
@@ -284,7 +286,7 @@ export function wicketShapeProblem(p: { wicket_type?: unknown; off?: unknown; ba
   const k = String(p?.wicket_type ?? '').toLowerCase().replace(/[^a-z]/g, '');
   if (p?.off != null) {
     if (p.off !== 'wide' && p.off !== 'no_ball' && p.off !== 'bye' && p.off !== 'leg_bye') return 'A wicket can be off a wide, a no-ball, byes or leg-byes — nothing else.';
-    if (!WICKET_OFF[p.off].includes(k)) return p.off === 'wide' ? 'Off a wide a batter can only be stumped, run out, out hit wicket or obstructing the field.' : p.off === 'no_ball' ? 'Off a no-ball a batter can only be run out, out obstructing the field or hit the ball twice.' : 'Off byes or leg-byes a batter can only be run out.';
+    if (!WICKET_OFF[p.off].includes(k)) return p.off === 'wide' ? 'Off a wide a batter can only be stumped, run out, out hit wicket or obstructing the field.' : p.off === 'no_ball' ? 'Off a no-ball a batter can only be run out, out obstructing the field or hit the ball twice.' : 'Off byes or leg-byes a batter can only be run out or out obstructing the field.';
     if (p.is_extra !== true) return 'A wicket off a wide, a no-ball, byes or leg-byes is no ball of the over.';
   }
   if (p?.out_batsman_id != null) {

@@ -19,6 +19,8 @@ const at = (r: Row, c: string): any => {
   // Through a list (an embedded one-to-many): every value along it.
   return c.split('.').reduce((o: any, k) => (Array.isArray(o) ? o.flatMap((x) => { const v = x?.[k]; return Array.isArray(v) ? v : [v]; }) : o?.[k]), r);
 };
+/** A single json key as json ("settings->k", not "->>"): PostgREST's `->`, which is SQL NULL only for a missing key. */
+const jsonKey = (c: string) => !c.includes('->>') && c.split('->').length === 2;
 /** eq on a path through a list: any of its values. */
 const same = (v: any, want: unknown) => (Array.isArray(v) ? v.includes(want) : v === want);
 
@@ -73,7 +75,8 @@ export function fakeDb(seed: Record<string, Row[]> = {}, opts: { maxRows?: numbe
       eq(c: string, v: unknown) { filters.push((r) => same(at(r, c), v)); return b; },
       neq(c: string, v: unknown) { filters.push((r) => at(r, c) !== v); return b; },
       in(c: string, vs: unknown[]) { filters.push((r) => vs.includes(at(r, c))); return b; },
-      is(c: string, v: null) { filters.push((r) => (at(r, c) ?? null) === v); return b; },
+      // E64 final L3 FC-N5: on a json key (`->`), only a missing key is SQL NULL (a key holding JSON null isn't).
+      is(c: string, v: null) { filters.push((r) => (jsonKey(c) ? (at(r, c) === undefined ? null : at(r, c) === null ? 'json-null' : at(r, c)) : (at(r, c) ?? null)) === v); return b; },
       not(c: string, o: string, v: unknown) { filters.push((r) => (o === 'is' ? (at(r, c) ?? null) !== v : at(r, c) !== v)); return b; },
       gt(c: string, v: any) { filters.push((r) => at(r, c) > v); return b; },
       gte(c: string, v: any) { filters.push((r) => at(r, c) >= v); return b; },
@@ -87,7 +90,12 @@ export function fakeDb(seed: Record<string, Row[]> = {}, opts: { maxRows?: numbe
       filter(c: string, op: string, v: unknown) {
         if (op === 'cs') { const want = typeof v === 'string' ? JSON.parse(v) : v; filters.push((r) => jsonContains(at(r, c), want)); }
         // E64 final 45: a json key as json ("settings->awards") equals a JSON text as jsonb does (by value, key order aside).
-        else if (op === 'eq') filters.push((r) => { const x = at(r, c); return x !== null && typeof x === 'object' ? canon(x) === canon(JSON.parse(String(v))) : String(x) === String(v); });
+        // E64 final L3 FC-N5: a json key (`->`) holding any value (a string, a number, JSON null too) compares as jsonb.
+        else if (op === 'eq') filters.push((r) => {
+          const x = at(r, c);
+          if (jsonKey(c)) { if (x === undefined) return false; try { return canon(x) === canon(JSON.parse(String(v))); } catch { return false; } }
+          return x !== null && typeof x === 'object' ? canon(x) === canon(JSON.parse(String(v))) : String(x) === String(v);
+        });
         return b;
       },
       ilike(c: string, p: string) { const re = new RegExp(`^${p.replace(/%/g, '.*')}$`, 'i'); filters.push((r) => re.test(String(at(r, c) ?? ''))); return b; },

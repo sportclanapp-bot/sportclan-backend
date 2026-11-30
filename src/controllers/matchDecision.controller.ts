@@ -30,6 +30,7 @@ import { sportName } from '../utils/displayNames';
 import { isKnockoutBracketMatch } from '../utils/knockout';
 import { advanceTournamentWinner, tournamentSettingsOf } from './tournaments.controller';
 import { notifyUsers, matchAudienceIds, matchFollowerIds } from '../utils/notify';
+import { notifyFollowers, resultFollowerIds } from '../utils/follows';
 import { plural } from '../utils/plural';
 import { sportTerms } from '../utils/sportTerms';
 import { writeAbandonNotes } from '../utils/abandonNote';
@@ -190,7 +191,12 @@ export async function decideMatch(req: Request, res: Response) {
       // E64-016: a replay at a new time says when.
       const newAt = body.decision === 'replay' && typeof body.at === 'string' && body.at.trim() ? (updated as { scheduled_at?: string | null }).scheduled_at : null;
       const said = body.decision === 'replay' ? `will be replayed from where it stopped${newAt ? ` on ${formatSlotIst(newAt, null)}` : ''}` : body.decision === 'stands' ? 'result stands' : `was awarded to ${names[(body.winner_side as 'A' | 'B')]}`; // N-R7-S133 (SIDE-A4c-2): 'The match was awarded to …'
-      await notifyUsers(audience, { type: 'match_decided', title: `${names.A} vs ${names.B}`, body: `The match ${said} — ${reason}`, data: { matchId: id, screen: 'MatchDetail' } }, { actorId: userId });
+      const notice = { type: 'match_decided', title: `${names.A} vs ${names.B}`, body: `The match ${said} — ${reason}`, data: { matchId: id, screen: 'MatchDetail' } };
+      await notifyUsers(audience, notice, { actorId: userId });
+      // E64 decisions D-29.2 (L3 G7 F-023-2): a decided result (not a replay) reaches whoever follows the
+      // tournament or either team too, as a completed one does (completeMatch) — once each, never someone
+      // told above, and minding the Matches switch and a muted team as a result does (notifyFollowers).
+      if (body.decision !== 'replay') await notifyFollowers(await resultFollowerIds(m), audience, notice, { actorId: userId });
     } catch { /* best-effort */ }
     return res.json({ match: updated });
   } catch {

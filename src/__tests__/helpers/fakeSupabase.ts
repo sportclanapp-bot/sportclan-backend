@@ -32,6 +32,10 @@ function jsonContains(a: unknown, b: unknown): boolean {
   return a === b;
 }
 
+/** JSON with object keys sorted: two values that jsonb holds equal give the same text. */
+const canon = (x: unknown): string => (Array.isArray(x) ? `[${x.map(canon).join(',')}]`
+  : x && typeof x === 'object' ? `{${Object.keys(x).sort().map((k) => `${JSON.stringify(k)}:${canon((x as Record<string, unknown>)[k])}`).join(',')}}` : JSON.stringify(x));
+
 let seq = 0;
 export const fakeId = () => `00000000-0000-4000-8000-${String(++seq).padStart(12, '0')}`;
 
@@ -82,7 +86,8 @@ export function fakeDb(seed: Record<string, Row[]> = {}, opts: { maxRows?: numbe
       // E64 decisions L3 DC-3: `.filter(col, 'cs', json)` — jsonb containment written out (other operators: eq / in).
       filter(c: string, op: string, v: unknown) {
         if (op === 'cs') { const want = typeof v === 'string' ? JSON.parse(v) : v; filters.push((r) => jsonContains(at(r, c), want)); }
-        else if (op === 'eq') filters.push((r) => String(at(r, c)) === String(v));
+        // E64 final 45: a json key as json ("settings->awards") equals a JSON text as jsonb does (by value, key order aside).
+        else if (op === 'eq') filters.push((r) => { const x = at(r, c); return x !== null && typeof x === 'object' ? canon(x) === canon(JSON.parse(String(v))) : String(x) === String(v); });
         return b;
       },
       ilike(c: string, p: string) { const re = new RegExp(`^${p.replace(/%/g, '.*')}$`, 'i'); filters.push((r) => re.test(String(at(r, c) ?? ''))); return b; },

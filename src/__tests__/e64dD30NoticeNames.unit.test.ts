@@ -164,7 +164,11 @@ test('a team tie: "<A> vs <B> — see who plays each rubber", not "Team A vs Tea
 
 test('smart match: "<team> is looking for players", not "null is looking for players"', async () => {
   const CITY = 'ffffffff-ffff-4fff-8fff-000000000001';
-  const at = new Date(Date.now() + 3600_000).toISOString();
+  // Today's open match (the job looks at the IST calendar day): an hour from now, or a minute before IST midnight
+  // when that's nearer — E64 final item f: "+1 h" was tomorrow from 23:00 IST and this failed every night then.
+  const IST = 19_800_000;
+  const istMidnight = Math.floor((Date.now() + IST) / 86400_000 + 1) * 86400_000 - IST;
+  const at = new Date(Math.min(Date.now() + 3600_000, istMidnight - 60_000)).toISOString();
   const old = new Date(Date.now() - 5 * 86400_000).toISOString();
   seed({ is_open: true, players_needed: 3, city_id: CITY, scheduled_at: at, venue: 'Baner ground', team_b_id: null }, { notification_sends: [] });
   db.t('users').push({ id: 'ffffffff-ffff-4fff-8fff-000000000009', name: 'Asha', city_id: CITY, last_active_at: old, deleted_at: null, notification_preferences: {} });

@@ -46,14 +46,15 @@ const grp = (id: string) => id[0];
 const pairs = (r: Array<{ a: { id: string } | null; b: { id: string } | null }>) => r.map((m) => [m.a?.id ?? null, m.b?.id ?? null]);
 
 describe('D-25 · crossGroupFirstRound moves a bye to mend a clash no swap can', () => {
+  // E64 final item 42: the top seeds keep their slots — A1 stays put with the bye, A2 moves to B1's slot.
   test('B1 (seed 1) has the bye, A1 v A2 → A1 takes the bye, B1 v A2', () => {
     const seedOf = (id: string) => ({ b1: 1, a1: 2, a2: 3 } as Record<string, number>)[id];
-    expect(pairs(crossGroupFirstRound([{ a: t('b1'), b: null }, { a: t('a1'), b: t('a2') }], grp, seedOf))).toEqual([['a1', null], ['b1', 'a2']]);
+    expect(pairs(crossGroupFirstRound([{ a: t('b1'), b: null }, { a: t('a1'), b: t('a2') }], grp, seedOf))).toEqual([['b1', 'a2'], ['a1', null]]);
   });
   test('with two byes the lowest-seeded holder gives its bye up; the top seed keeps it', () => {
     const seedOf = (id: string) => ({ c1: 1, b1: 2, a1: 3, a2: 4 } as Record<string, number>)[id];
     const out = crossGroupFirstRound([{ a: t('c1'), b: null }, { a: t('a1'), b: t('a2') }, { a: t('b1'), b: null }], grp, seedOf);
-    expect(pairs(out)).toEqual([['c1', null], ['b1', 'a2'], ['a1', null]]);
+    expect(pairs(out)).toEqual([['c1', null], ['a1', null], ['b1', 'a2']]);
   });
   test('a bye that can\'t mend it (its holder is of the same group) is left alone; a plain swap still comes first', () => {
     expect(pairs(crossGroupFirstRound([{ a: t('a3'), b: null }, { a: t('a1'), b: t('a2') }], grp))).toEqual([['a3', null], ['a1', 'a2']]);

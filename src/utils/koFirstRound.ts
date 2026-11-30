@@ -46,20 +46,26 @@ export function crossGroupFirstRound<T extends { a: Slot; b: Slot }>(
   // bye stays with a top seed: the lowest-seeded holder gives it up first, and only when that leaves both
   // matches clean. Nothing changes when no bye mends it. (L3 DA N1: the clash's two teams are of one group, so a
   // holder that clashes with one clashes with the other — giving the bye to the lower seed instead never helps.)
+  // E64 final item 42 (Dipak, 1 Dec 2026; L3 DA N2): the move keeps the bracket's halves and quarters. The two
+  // top seeds stay in their own slots — the clash's top seed keeps its slot, now a bye, and the clash's lower seed
+  // moves to the bye holder's slot — so seeds 1 and 2 stay in opposite halves (they can meet only in the final) and
+  // 1, 2, 3, 4 in four different quarters (no two before the semi-finals). Before, the clash's top seed moved into
+  // the holder's slot and the holder into the clash's: seed 2 could land in seed 1's half, seed 3 in seed 1's
+  // quarter. The matches drawn are the same as D-25's; only where they sit changed. Every `a` side (seeds 1 …
+  // size/2 in the standard order, which holds every seed 1–4 in a bracket of 8 or more and 1–2 in one of 4) keeps
+  // its slot through both passes, so keeping group mates apart never costs the seeds' separation here; if it ever
+  // did (a top seed on a `b` side), group mates apart would come first — this pass never weighs the seeds.
   for (let i = 0; i < out.length; i++) {
     if (!clash(out[i]!.a, out[i]!.b)) continue;
+    const plays = out[i]!.b;
     const byes = out.map((_, j) => j).filter((j) => j !== i && !!out[j]!.a && !out[j]!.b)
       .sort((x, y) => seed(out[y]!.a) - seed(out[x]!.a) || y - x); // the lowest-seeded bye holder first
-    const tryMove = (toBye: Slot, plays: Slot): boolean => {
-      for (const j of byes) {
-        const holder = out[j]!.a;
-        if (clash(holder, plays)) continue;
-        out[j]!.a = toBye; out[i]!.a = holder; out[i]!.b = plays;
-        return true;
-      }
-      return false;
-    };
-    tryMove(out[i]!.a, out[i]!.b); // the clash's top seed takes the bye
+    for (const j of byes) {
+      if (clash(out[j]!.a, plays)) continue;
+      out[j]!.b = plays; // the holder plays the clash's lower seed, in the holder's slot
+      out[i]!.b = null; // the clash's top seed keeps its slot, now with the bye
+      break;
+    }
   }
   return out;
 }

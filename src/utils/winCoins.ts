@@ -17,6 +17,7 @@
  * restore puts back the true difference.
  */
 import { supabase } from './supabase';
+import { matchSideLabels } from './matchNames';
 import { awardCoins } from './coins';
 
 export const WIN_COINS = 5;
@@ -78,8 +79,12 @@ export async function reconcileWinCoins(matchId: string): Promise<void> {
   }
   const balances = new Map((users ?? []).map((u) => [u.id as string, Number(u.coin_balance ?? 0)]));
 
-  const label = `${match.team_a_name || 'Team A'} vs ${match.team_b_name || 'Team B'}`;
-  for (const { userId, delta } of planWinCoins({ counts, winnerSide, participants, ledger, balances })) {
+  const plan = planWinCoins({ counts, winnerSide, participants, ledger, balances });
+  if (plan.length === 0) return;
+  // E64 decisions D-30: a registered team's name on the ledger line (a team match stores none — they're attached when read).
+  const nm = await matchSideLabels(match);
+  const label = `${nm.a ?? 'Team A'} vs ${nm.b ?? 'Team B'}`;
+  for (const { userId, delta } of plan) {
     const key = `${prefix}_adj_${seen.get(userId) ?? 0}`;
     await awardCoins(
       userId,

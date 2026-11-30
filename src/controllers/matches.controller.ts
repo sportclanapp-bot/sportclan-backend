@@ -3,7 +3,7 @@ import { voidClosedOn } from '../utils/voidClosedOn';
 import { deciderAfterResult } from './decider.controller';
 import { hubHolderElsewhere, hubRefusal } from '../utils/hubReadOnly';
 import { inBackground } from '../utils/background';
-import { matchNamesForNotice } from '../utils/matchNames';
+import { matchNamesForNotice, matchLabelOnce, matchSideLabels, matchLabel as matchLabelOf } from '../utils/matchNames';
 import { addOnce, resultFollowerIds } from '../utils/follows';
 import { countParticipantsByMatch, countsForUser, isByeMatch } from '../utils/matchCounts';
 import { requestKeyOf, isUniqueClash } from '../utils/idempotency';
@@ -2804,11 +2804,11 @@ export async function answerUmpireOffer(req: Request, res: Response) {
     const offerBy = (match as { umpire_offer_by?: string | null }).umpire_offer_by;
     if (!offerBy) return res.status(409).json({ error: 'There is no offer to answer.', code: 'NO_OFFER' });
     const off = sportTerms(await sportSlugOf((match as { sport_id?: string | null }).sport_id)).official;
-    const label = (match.team_a_name && match.team_b_name) ? `${match.team_a_name} vs ${match.team_b_name}` : 'a match';
+    const label = matchLabelOnce(match, 'a match'); // E64 decisions D-30: a registered team's name too
     if (!accept) {
       const { data } = await supabase.from('matches').update({ umpire_offer_by: null, umpire_offer_at: null }).eq('id', id).select('*').single();
       try {
-        await notifyUser({ userId: offerBy, type: 'match_umpire_offer_declined', title: 'Offer declined', body: `Your offer to be the ${off.toLowerCase()} for ${label} was declined.`, data: { matchId: id, screen: 'MatchDetail' } });
+        await notifyUser({ userId: offerBy, type: 'match_umpire_offer_declined', title: 'Offer declined', body: `Your offer to be the ${off.toLowerCase()} for ${await label()} was declined.`, data: { matchId: id, screen: 'MatchDetail' } });
       } catch { /* best-effort */ }
       return res.json({ match: data, accepted: false });
     }
@@ -2834,7 +2834,7 @@ export async function answerUmpireOffer(req: Request, res: Response) {
     try {
       // E64-025: when and where.
       const slot = fixtureSlotWords((data as { scheduled_at?: string | null }).scheduled_at, (data as { ground_label?: string | null }).ground_label);
-      await notifyUser({ userId: offerBy, type: 'match_official_named', title: `You’re the ${off.toLowerCase()}`, body: `Your offer was accepted: you’re the ${off.toLowerCase()} for ${label}${slot ? ` on ${slot}` : ''}. You can score it in the app.`, data: { matchId: id, screen: 'MatchDetail' } });
+      await notifyUser({ userId: offerBy, type: 'match_official_named', title: `You’re the ${off.toLowerCase()}`, body: `Your offer was accepted: you’re the ${off.toLowerCase()} for ${await label()}${slot ? ` on ${slot}` : ''}. You can score it in the app.`, data: { matchId: id, screen: 'MatchDetail' } });
     } catch { /* best-effort */ }
     return res.json({ match: data, accepted: true });
   } catch (e) {
@@ -2910,9 +2910,7 @@ export async function selfAssignUmpire(req: Request, res: Response) {
         code: 'ORGANISER_NAMES_OFFICIALS',
       });
     }
-    const matchLabel = (match.team_a_name && match.team_b_name)
-      ? `${match.team_a_name} vs ${match.team_b_name}`
-      : 'your match';
+    const matchLabel = matchLabelOnce(match, 'your match'); // E64 decisions D-30: a registered team's name too
     if (mode === 'offer') {
       // Release prep 2.16.0: 2.15.0 would send the offer and then say "You are now
       // officiating" — it has no offer screens. It asks for the update instead.
@@ -2937,7 +2935,7 @@ export async function selfAssignUmpire(req: Request, res: Response) {
             userId: match.created_by,
             type: 'match_umpire_offer',
             title: `${off} offer`,
-            body: `${(me as { name?: string } | null)?.name ?? 'Someone'} offers to be the ${off.toLowerCase()} for ${matchLabel}. Accept or decline on the match page (update SportClan if you don't see the buttons).`,
+            body: `${(me as { name?: string } | null)?.name ?? 'Someone'} offers to be the ${off.toLowerCase()} for ${await matchLabel()}. Accept or decline on the match page (update SportClan if you don't see the buttons).`,
             data: { matchId: id, screen: 'MatchDetail' },
           });
         } catch {
@@ -2964,7 +2962,7 @@ export async function selfAssignUmpire(req: Request, res: Response) {
           userId: match.created_by,
           type: 'match_umpire_assigned',
           title: `${off} assigned`,
-          body: `${off === 'Umpire' ? 'An umpire' : `A ${off.toLowerCase()}`} has taken up officiating for ${matchLabel}.`,
+          body: `${off === 'Umpire' ? 'An umpire' : `A ${off.toLowerCase()}`} has taken up officiating for ${await matchLabel()}.`,
           data: { matchId: id, screen: 'MatchDetail' },
         });
       } catch {
@@ -3057,7 +3055,7 @@ export async function setMatchOfficials(req: Request, res: Response) {
     try { await dropLeaseOfFormerOfficial(data as never); } catch { /* the next claim lets it go too */ }
 
     // Tell each newly named official (not the organiser naming themselves).
-    const label = match.team_a_name && match.team_b_name ? `${match.team_a_name} vs ${match.team_b_name}` : 'a match';
+    const label = matchLabelOnce(match, 'a match'); // E64 decisions D-30: a registered team's name too
     // E64-024 / E64-025: when and where (India time, as the app shows it).
     const slot = fixtureSlotWords((match as { scheduled_at?: string | null }).scheduled_at, (match as { ground_label?: string | null }).ground_label);
     // E64-024: whoever came off a seat — their "You're the umpire" for this match is no longer current
@@ -3074,7 +3072,7 @@ export async function setMatchOfficials(req: Request, res: Response) {
           userId: v,
           type: 'match_official_assigned',
           title: k === 'umpire_id' ? `You’re the ${offLc}` : 'You’re the scorer',
-          body: `You’ve been named ${k === 'umpire_id' ? offLc : 'scorer'} for ${label}${slot ? ` on ${slot}` : ''}. You can score it in the app.`, // E64-025: when and where
+          body: `You’ve been named ${k === 'umpire_id' ? offLc : 'scorer'} for ${await label()}${slot ? ` on ${slot}` : ''}. You can score it in the app.`, // E64-025: when and where
           data: { matchId: id, screen: 'MatchDetail' },
         });
       } catch {
@@ -3092,7 +3090,7 @@ export async function setMatchOfficials(req: Request, res: Response) {
           userId: was,
           type: 'match_official_removed',
           title: k === 'umpire_id' ? `You’re no longer the ${offLc}` : 'You’re no longer the scorer',
-          body: `You’ve been taken off as ${k === 'umpire_id' ? offLc : 'scorer'} for ${label}${slot ? ` on ${slot}` : ''}. You can’t score it any more.`,
+          body: `You’ve been taken off as ${k === 'umpire_id' ? offLc : 'scorer'} for ${await label()}${slot ? ` on ${slot}` : ''}. You can’t score it any more.`,
           data: { matchId: id, screen: 'MatchDetail' },
         });
       } catch {
@@ -3162,7 +3160,7 @@ export async function getMatchChat(req: Request, res: Response) {
     const { id } = req.params;
     const { data: match } = await supabase
       .from('matches')
-      .select('id, chat_id, team_a_name, team_b_name, created_by, umpire_id, scorer_id')
+      .select('id, chat_id, team_a_id, team_b_id, team_a_name, team_b_name, created_by, umpire_id, scorer_id')
       .eq('id', id)
       .maybeSingle();
     if (!match) return res.status(404).json({ error: 'Match not found' });
@@ -3182,7 +3180,10 @@ export async function getMatchChat(req: Request, res: Response) {
       }
     }
 
-    const chatName = `${match.team_a_name ?? 'Team A'} vs ${match.team_b_name ?? 'Team B'} Chat`;
+    // E64 decisions D-30: a match between registered teams stores no names (they're attached when read) —
+    // its chat was named "Team A vs Team B Chat". A chat made before keeps the name it was given.
+    const sideNames = await matchSideLabels(match);
+    const chatName = `${sideNames.a ?? 'Team A'} vs ${sideNames.b ?? 'Team B'} Chat`;
     let chatId: string | null = match.chat_id ?? null;
     if (chatId) {
       const { data: existing } = await supabase.from('chats').select('id').eq('id', chatId).is('deleted_at', null).maybeSingle();
@@ -3393,10 +3394,9 @@ export async function cancelMatch(req: Request, res: Response) {
     // scoring, so participants-only told nobody a pre-lineup cancellation happened.
     try {
       const participantIds = await matchAudienceIds(id, match.team_a_id, match.team_b_id);
-      const matchLabel = (match.team_a_name && match.team_b_name)
-        ? `${match.team_a_name} vs ${match.team_b_name}`
-        : 'Your match';
       if (participantIds.length > 0) {
+        // E64 decisions D-30: a match between registered teams stores no names (they're attached when read).
+        const matchLabel = await matchLabelOf(match, 'Your match');
         await notifyUsers(participantIds, {
           type: 'match_cancelled',
           title: 'Match cancelled',
@@ -4808,10 +4808,12 @@ async function canVoidMatch(match: { created_by?: string | null; umpire_id?: str
  */
 export const VOID_WINDOW_DAYS = 7;
 
-/** "A vs B", or a neutral fallback for a match with no team names. */
-function matchLabel(m: { team_a_name?: string | null; team_b_name?: string | null } | null): string {
-  if (m?.team_a_name && m?.team_b_name) return `${m.team_a_name} vs ${m.team_b_name}`;
-  return 'A match you played in';
+/**
+ * "A vs B", or a neutral fallback for a match with no team names. E64 decisions D-30: a registered team's
+ * name too (a team match stores none — they're attached when read).
+ */
+async function matchLabel(m: { team_a_id?: string | null; team_b_id?: string | null; team_a_name?: string | null; team_b_name?: string | null } | null): Promise<string> {
+  return m ? matchLabelOf(m, 'A match you played in') : 'A match you played in';
 }
 
 type VoidWindowMatch = {
@@ -5003,7 +5005,7 @@ export async function voidMatch(req: Request, res: Response) {
         void notifyUsers(others, {
           type: 'match_voided',
           title: 'Match voided',
-          body: voidNoticeBody(matchLabel(updated), (voider as { name?: string } | null)?.name ?? null, reason),
+          body: voidNoticeBody(await matchLabel(updated), (voider as { name?: string } | null)?.name ?? null, reason),
           data: { matchId: id, screen: 'MatchDetail' },
         });
       }
@@ -5089,7 +5091,7 @@ export async function unvoidMatch(req: Request, res: Response) {
         void notifyUsers(others, {
           type: 'match_restored',
           title: 'Match restored',
-          body: `${matchLabel(updated)} counts again.`,
+          body: `${await matchLabel(updated)} counts again.`,
           data: { matchId: id, screen: 'MatchDetail' },
         });
       }

@@ -35,3 +35,51 @@ export async function matchNamesForNotice(m: MatchSides): Promise<string | null>
   const { a, b } = await matchSideNames(m);
   return a && b ? `${a} vs ${b}` : null;
 }
+
+/**
+ * E64 decisions D-30: "Lions vs Tigers" for a notice, else `fallback` (only when a side truly has no name),
+ * worked out on first use and kept — so a path that ends up telling nobody reads nothing, and one that
+ * tells several people reads the teams once.
+ */
+export function matchLabelOnce(m: MatchSides, fallback: string): () => Promise<string> {
+  let p: Promise<string> | null = null;
+  return () => (p ??= matchLabel(m, fallback).catch(() => fallback));
+}
+
+/**
+ * E64 decisions D-30: each side's name for a line people read — the real name (typed, else the registered
+ * team's), else what is stored as it is (a bracket's "TBD" stays "TBD", as these lines always showed it),
+ * else null. Built on matchSideNames (one teams read, only when a side needs it).
+ */
+export async function matchSideLabels(m: MatchSides): Promise<{ a: string | null; b: string | null }> {
+  const { a, b } = await matchSideNames(m);
+  return { a: a ?? (m.team_a_name?.trim() || null), b: b ?? (m.team_b_name?.trim() || null) };
+}
+
+/** "Lions vs Tigers" (matchSideLabels), else `fallback` when a side has no name at all. */
+export async function matchLabel(m: MatchSides, fallback: string): Promise<string> {
+  const { a, b } = await matchSideLabels(m);
+  return a && b ? `${a} vs ${b}` : fallback;
+}
+
+/**
+ * E64 decisions D-30: the side names for a push sent many times a match (a wicket, a goal, a quarter).
+ * Kept in memory per match for a few minutes, so a match between registered teams reads its teams once,
+ * not on every ball (a match with both names typed reads nothing anyway). A renamed team shows its new
+ * name once the entry expires.
+ */
+const SIDE_NAMES_TTL_MS = 10 * 60_000;
+const SIDE_NAMES_KEPT = 5000; // matches kept in memory at once (the oldest leaves first); not a limit on any list
+const sideNamesKept = new Map<string, { at: number; a: string | null; b: string | null }>();
+export async function matchSideNamesCached(matchId: string, m: MatchSides): Promise<{ a: string | null; b: string | null }> {
+  const now = Date.now();
+  const hit = sideNamesKept.get(matchId);
+  if (hit && now - hit.at < SIDE_NAMES_TTL_MS) return { a: hit.a, b: hit.b };
+  const got = await matchSideLabels(m);
+  sideNamesKept.delete(matchId);
+  sideNamesKept.set(matchId, { at: now, ...got });
+  if (sideNamesKept.size > SIDE_NAMES_KEPT) sideNamesKept.delete(sideNamesKept.keys().next().value as string);
+  return got;
+}
+/** Tests: forget the kept names. */
+export function forgetMatchSideNames(): void { sideNamesKept.clear(); }

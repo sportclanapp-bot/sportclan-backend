@@ -44,7 +44,8 @@ describe('F-08 · controllers', () => {
   });
   test('the inactive-user nudge only points at a pickup with a slot', () => {
     const f = read('src/controllers/features.controller.ts');
-    const q = f.slice(f.indexOf(".select('id, team_a_name, venue, city_id')"));
+    // E64 decisions D-30: the read takes the team's id too (its name for "<team> is looking for players").
+    const q = f.slice(f.indexOf(".select('id, team_a_id, team_a_name, venue, city_id')"));
     expect(q.slice(0, 400)).toContain(".gt('players_needed', 0)");
   });
 });

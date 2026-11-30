@@ -1126,7 +1126,7 @@ export async function runSmartMatchNotifications(): Promise<{ sent: number }> {
   //       O(all inactive users). Dedupe (notification_sends) is unchanged.
   const { data: openMatches } = await supabase
     .from('matches')
-    .select('id, team_a_name, venue, city_id')
+    .select('id, team_a_id, team_a_name, venue, city_id')
     .eq('is_open', true)
     // F-08: a full pickup stays is_open (migration 095) — only nudge towards one
     // with a slot, that hasn't started.
@@ -1138,11 +1138,11 @@ export async function runSmartMatchNotifications(): Promise<{ sent: number }> {
   if (!openMatches || openMatches.length === 0) return { sent: 0 };
 
   // One representative open match per city.
-  const matchByCity = new Map<string, { id: string; team_a_name: string; venue: string | null }>();
+  const matchByCity = new Map<string, { id: string; team_a_id: string | null; team_a_name: string | null; venue: string | null }>();
   for (const m of openMatches) {
     const cid = m.city_id as string | null;
     if (cid && !matchByCity.has(cid)) {
-      matchByCity.set(cid, { id: m.id as string, team_a_name: m.team_a_name as string, venue: (m.venue as string | null) ?? null });
+      matchByCity.set(cid, { id: m.id as string, team_a_id: (m.team_a_id as string | null) ?? null, team_a_name: (m.team_a_name as string | null) ?? null, venue: (m.venue as string | null) ?? null });
     }
   }
   const cityIds = [...matchByCity.keys()];
@@ -1188,6 +1188,21 @@ export async function runSmartMatchNotifications(): Promise<{ sent: number }> {
     .insert(toSend.map((u) => ({ user_id: u.id as string, job_type: 'smart_match', sent_on: sentOn })));
   if (claimErr) return { sent: 0 };
 
+  // E64 decisions D-30: a registered team's match stores no name ("null is looking for players"):
+  // the team's own name, read once for the matches being sent about.
+  const hostName = new Map<string, string>();
+  {
+    const used = new Set(toSend.map((u) => u.city_id as string));
+    const reps = [...matchByCity].filter(([c]) => used.has(c)).map(([, m]) => m);
+    const want = [...new Set(reps.filter((m) => !(m.team_a_name ?? '').trim() && m.team_a_id).map((m) => m.team_a_id as string))];
+    const teams = want.length ? await selectAllIn<{ id: string; name: string | null }>(want, (c, f, to) => supabase.from('teams').select('id, name').in('id', c).order('id').range(f, to)).catch(() => []) : [];
+    const byId = new Map(teams.map((t) => [t.id, t.name]));
+    for (const m of reps) {
+      const n = (m.team_a_name ?? '').trim() || (m.team_a_id ? (byId.get(m.team_a_id) ?? '').trim() : '');
+      if (n) hostName.set(m.id, n);
+    }
+  }
+
   const { error: insErr } = await supabase.from('notifications').insert(
     toSend.map((u) => {
       const m = matchByCity.get(u.city_id as string)!;
@@ -1195,7 +1210,7 @@ export async function runSmartMatchNotifications(): Promise<{ sent: number }> {
         user_id: u.id as string,
         type: 'smart_match',
         title: 'Match near you today!',
-        body: `🎮 ${m.team_a_name} is looking for players at ${m.venue ?? 'a venue nearby'}`,
+        body: `🎮 ${hostName.get(m.id) ?? 'A team'} is looking for players at ${m.venue ?? 'a venue nearby'}`,
         data: { matchId: m.id, screen: 'MatchDetail' },
       };
     }),

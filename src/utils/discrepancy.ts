@@ -12,6 +12,7 @@ import { notifyUsers } from './notify';
 import { matchEventsAll } from './matchEventsAll';
 import { gameShootout } from './shootoutRules';
 import { tournamentOrganiserIds } from './tournamentAuth';
+import { matchLabel } from './matchNames';
 
 /**
  * N-R7-S141 (SCR-M-F05): who a played shoot-out / penalties settled the game for. Only the
@@ -182,7 +183,7 @@ export async function recordUnsentPlayForFinalMatch(
   // a tournament fixture's organisers, a casual match's creator. Ungated (match_decided), once per
   // open argument (a second refusal returns above).
   const told = m.tournament_id ? await tournamentOrganiserIds(m.tournament_id) : [m.created_by].filter((x): x is string => !!x);
-  const label = m.team_a_name && m.team_b_name ? `${m.team_a_name} vs ${m.team_b_name}` : 'A match';
+  const label = told.length ? (await matchLabel(m, 'A match')) : 'A match'; // E64 decisions D-30: a registered team's name too
   await notifyUsers(told, {
     type: 'match_decided',
     title: `${label}: play not sent in time`,

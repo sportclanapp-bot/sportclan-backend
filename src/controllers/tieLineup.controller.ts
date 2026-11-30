@@ -152,7 +152,7 @@ export async function getTieLineup(req: Request, res: Response) {
     const trumps = spec.trump ? await trumpsFor(id) : null;
     const shownTrumps = { ...(seeA && trumps?.A ? { A: trumps.A } : {}), ...(seeB && trumps?.B ? { B: trumps.B } : {}) };
     // E64 final F-44: the different players each side's order needs (the tournament's fewest players), or null.
-    const minP = m.tournament_id ? await fewestPlayersFor(m.tournament_id) : null;
+    const minP = m.tournament_id && !spec.series ? await fewestPlayersFor(m.tournament_id) : null; // L3 FA-N6: not a series
     // E64 final h: the toss / trump lines name registered teams too (a team match stores no names), never "Team A".
     const sideLabel = await matchSideLabels(m as never);
     const sideText = sideTexts(sideLabel);
@@ -255,7 +255,8 @@ export async function setTieLineup(req: Request, res: Response) {
     }
     // E64 final F-44 (Dipak's decision 44 change, 1 Dec 2026): a tournament's fewest players holds for a team tie's
     // order too — the different players a side names across its matches (never more than its order can name).
-    if (m.tournament_id) {
+    // L3 FA-N6: a best-of-N series counts its match line-up (as the start check does), not an order.
+    if (m.tournament_id && !spec.series) {
       const min = await fewestPlayersFor(m.tournament_id);
       const need = min ? tieOrderNeeds(spec, letters, min) : 0;
       const named = new Set(Object.values(lineup as Lineup).flat()).size;

@@ -53,8 +53,20 @@ export function lineupToStartRefusal(sideName: string, count: number, minPlayers
   return `${sideName} has ${count} player${count === 1 ? '' : 's'} in the line-up — this tournament needs at least ${min} a side. Add players before scoring.`;
 }
 
-/** E64 final F-36: a result entered with a side short of players — "Lions has 4 players; this tournament needs 6." */
-export function shortSquadLine(short: ReadonlyArray<{ name: string; count: number }>, minPlayers: number): string {
+/**
+ * E64 final F-a (L3 FA-M1): a team tie's side with no order (and no match line-up either) — scoring can't start until
+ * it gives its order.
+ */
+export function orderToStartRefusal(sideName: string, minPlayers: number): string {
+  return `${sideName} hasn’t given its order yet. This tournament needs at least ${minPlayers} player${minPlayers === 1 ? '' : 's'} a side. Set the order before scoring.`;
+}
+
+/**
+ * E64 final F-36: a result entered with a side short of players — "Lions has 4 players; this tournament needs 6."
+ * L3 FA-N3: each side's own need when they differ ("Lions has 4 players (6 needed) and Tigers has 3 players (5 needed).").
+ */
+export function shortSquadLine(short: ReadonlyArray<{ name: string; count: number; need: number }>): string {
   const has = (s: { name: string; count: number }) => `${s.name} has ${s.count > 0 ? `${s.count} player${s.count === 1 ? '' : 's'}` : 'no players'}`;
-  return `${short.map(has).join(' and ')}; this tournament needs ${minPlayers}.`;
+  if (short.every((s) => s.need === short[0]!.need)) return `${short.map(has).join(' and ')}; this tournament needs ${short[0]!.need}.`;
+  return `${short.map((s) => `${has(s)} (${s.need} needed)`).join(' and ')}.`;
 }

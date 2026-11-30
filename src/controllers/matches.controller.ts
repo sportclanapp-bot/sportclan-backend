@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { isLateWalkover, lateWalkoverRefusal, shortSquadLine } from '../utils/walkoverRules';
+import { isLateWalkover, lateWalkoverRefusal } from '../utils/walkoverRules';
 import { shortSquadLogLine } from '../utils/editLog';
 import { voidClosedOn } from '../utils/voidClosedOn';
 import { deciderAfterResult } from './decider.controller';
@@ -10,7 +10,7 @@ import { addOnce, resultFollowerIds } from '../utils/follows';
 import { countParticipantsByMatch, countsForUser, isByeMatch } from '../utils/matchCounts';
 import { requestKeyOf, isUniqueClash } from '../utils/idempotency';
 import { escapeLike, orIlikeContains } from '../utils/likeSearch';
-import { lineupToStartProblem, shortSidesForResult, teamSheetProblem } from './squads.controller';
+import { lineupToStartProblem, shortSidesForResult, shortSquadGate, teamSheetProblem } from './squads.controller';
 import { isAdminUser } from '../middleware/admin.middleware';
 import { consentedParticipants, isOnAnyTeam } from '../utils/matchConsent';
 import { matchEventsAll } from '../utils/matchEventsAll';
@@ -4120,23 +4120,14 @@ export async function completeMatch(req: Request, res: Response) {
     // once the organiser confirms it (`confirm_short_squad: true`), and that is logged on the match. Without it:
     // 409 SHORT_SQUAD_CONFIRM naming the team and the counts — an older app that can't confirm is told to use the
     // latest one. A walkover isn't a typed result.
+    // L3 FA-S1 (lead's choice, 1 Dec 2026): every typed result a newer app sends with check_short_squad (Match detail's
+    // "Enter the score", a typed score) follows the same rule; a request without it (an older app, another caller)
+    // goes in as before.
     let shortConfirmed: Awaited<ReturnType<typeof shortSidesForResult>> = null;
-    if (!system && !walkover && req.body?.desk === true && match.tournament_id && match.team_a_id && match.team_b_id) {
-      const short = await shortSidesForResult(match as never);
-      if (short) {
-        if (req.body?.confirm_short_squad !== true) {
-          return res.status(409).json({
-            error: `${shortSquadLine(short.short, short.short[0]!.need)} To enter the result anyway, the organiser confirms it (in the latest app).`,
-            code: 'SHORT_SQUAD_CONFIRM',
-            min_players: short.min,
-            short: short.short,
-          });
-        }
-        if (!(await isTournamentOrganiser(match.tournament_id as string, userId))) {
-          return res.status(403).json({ error: 'Only the organiser can enter a result with a side short of players.', code: 'SHORT_SQUAD_ORGANISER_ONLY' });
-        }
-        shortConfirmed = short;
-      }
+    if (!system && !walkover && (req.body?.desk === true || req.body?.check_short_squad === true)) {
+      const gate = await shortSquadGate(match as never, userId, req.body);
+      if (gate && 'refuse' in gate) return res.status(gate.refuse.status).json(gate.refuse.body);
+      if (gate) shortConfirmed = gate.short;
     }
     // Participants grouped by team side (read above, with the lease).
     // Audit #6: only players who agreed to play have their record changed (the

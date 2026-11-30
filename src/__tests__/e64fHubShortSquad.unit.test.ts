@@ -27,15 +27,16 @@ const T = id(1); const M = id(2); const ME = id(3); const TA = id(10); const TB 
 const members = (team: string, n: number, from: number) => Array.from({ length: n }, (_, i) => ({ id: id(7000 + from + i), team_id: team, user_id: id(from + i), role: i === 0 ? 'captain' : 'player' }));
 const lineup = (side: 'A' | 'B', n: number, from: number) => Array.from({ length: n }, (_, i) => ({ id: id(8000 + from + i), match_id: M, user_id: id(from + i), team_side: side, role: null }));
 
-const seed = (o: { settings?: object; a?: number; b?: number; parts?: object[] } = {}) => {
+const seed = (o: { settings?: object; a?: number; b?: number; parts?: object[]; ranked?: boolean } = {}) => {
   db = fakeDb({
     tournaments: [{ id: T, created_by: ME, parent_id: null, settings: { v: 1, ...(o.settings ?? { minPlayers: 6 }) }, fixtures_generated: true, format: 'league', entry_kind: 'team' }],
     tournament_organisers: [], tournament_squads: [], tournament_hub_leases: [],
     teams: [{ id: TA, name: 'Lions' }, { id: TB, name: 'Tigers' }],
     team_members: [...members(TA, o.a ?? 4, 100), ...members(TB, o.b ?? 6, 200)],
-    users: [{ id: ME, name: 'Priya', username: 'priya', deleted_at: null }],
+    // L3 FA-N4: a member counts only with a live account (read in chunks), so the members' accounts are here too
+    users: [{ id: ME, name: 'Priya', username: 'priya', deleted_at: null }, ...[...members(TA, o.a ?? 4, 100), ...members(TB, o.b ?? 6, 200)].map((m) => ({ id: m.user_id, name: 'Player', deleted_at: null }))],
     match_events: [], match_participants: o.parts ?? [], match_event_audit: [],
-    matches: [{ id: M, sport_id: 's-fb', status: 'scheduled', created_by: ME, umpire_id: null, scorer_id: null, tournament_id: T, team_a_id: TA, team_b_id: TB, team_a_name: null, team_b_name: null, is_ranked: true, round: 1, group_label: null, next_match_id: null, score_summary: {}, toss_choice: null, format: null, overs: null, rules: {}, voided_at: null, winner_team_id: null, scheduled_at: null }],
+    matches: [{ id: M, sport_id: 's-fb', status: 'scheduled', created_by: ME, umpire_id: null, scorer_id: null, tournament_id: T, team_a_id: TA, team_b_id: TB, team_a_name: null, team_b_name: null, is_ranked: o.ranked ?? true, round: 1, group_label: null, next_match_id: null, score_summary: {}, toss_choice: null, format: null, overs: null, rules: {}, voided_at: null, winner_team_id: null, scheduled_at: null }],
   });
   rpcCalls = [];
   const orig = db.client.rpc;
@@ -105,7 +106,7 @@ test('a line-up at the fewest counts over a short squad; no rule set; not a desk
   expect((await call(desk)).statusCode).toBe(200);
   seed({ settings: {} });
   expect((await call(desk)).statusCode).toBe(200);
-  seed();
-  expect((await call({ winner_team_id: TA })).body?.code).not.toBe('SHORT_SQUAD_CONFIRM'); // the organiser's own result screen, not the hub
+  seed({ ranked: false });
+  expect((await call({ winner_team_id: TA })).statusCode).toBe(200); // the organiser's own result screen, not the hub (L3 FA-N5: it goes in)
   expect(logLines()).toEqual([]);
 });

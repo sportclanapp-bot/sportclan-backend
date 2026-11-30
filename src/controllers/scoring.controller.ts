@@ -37,7 +37,7 @@ import { sideOutReplay } from '../utils/pickleballCore';
 import { takesSideOutRally, tieHasTimedMatch } from '../utils/sideOutRally';
 import { CRICKET_EXTRA_TYPES, isKnownWicketType, ruleOffWicketRefusal } from '../utils/cricketEventTypes';
 import { chessPenaltySeconds, isValidChessReason } from '../utils/chessRules';
-import { lineupToStartProblem } from './squads.controller';
+import { lineupToStartProblem, shortSquadGate } from './squads.controller';
 
 // Fire-and-forget: push the big moments of a live match (wickets, goals) to
 // every participant in the match. Failures are swallowed — the fan-out must
@@ -2505,6 +2505,13 @@ export async function typedScore(req: Request, res: Response) {
     }
     if ((m as { voided_at?: string | null }).voided_at || m.status === 'completed' || m.status === 'abandoned' || m.status === 'cancelled') {
       return res.status(409).json({ error: 'This match is already finished.', code: 'MATCH_FINISHED' });
+    }
+    // L3 FA-S1 (lead's choice, 1 Dec 2026): a newer app's typed result asks for the decision-36 rule (check_short_squad):
+    // a side short of players → 409 SHORT_SQUAD_CONFIRM until the organiser confirms (the result's completion logs it).
+    // Without the flag (an older app, another caller) it goes in as before.
+    if ((req.body ?? {}).check_short_squad === true) {
+      const gate = await shortSquadGate(m as never, userId, req.body);
+      if (gate && 'refuse' in gate) return res.status(gate.refuse.status).json(gate.refuse.body);
     }
     const slug = normSportSlug((await getSport(m.sport_id as string))?.slug);
     // Stage 12 · CH5: a team chess match typed from its match sheet — each board's result.

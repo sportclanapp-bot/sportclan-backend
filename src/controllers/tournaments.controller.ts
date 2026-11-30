@@ -71,6 +71,7 @@ import { isValidTournamentFormat, TOURNAMENT_FORMATS, LIMITS, isCount, firstTooL
 import { rankTeams, rankTeamsDetailed, computeStats, pointsFor, bestPlacedAcrossGroups, openKnockoutPlaces, bestNextCount, groupsKnockoutSize, type PointsModel } from '../utils/standings';
 import { placeGroupTiersApart, crossGroupFirstRound, type ByeMove } from '../utils/koFirstRound';
 import { writeSettings } from '../utils/settingsKeys';
+import { awardsProfanity } from '../utils/awardWords';
 import { getSport, normSportSlug } from '../utils/sportCache';
 import { withWalkoverScore, walkoverScoreless } from '../utils/walkoverScore';
 import { DEFAULT_OVERS } from '../utils/cricketRules';
@@ -294,6 +295,9 @@ async function tournamentRowFrom(body: Record<string, any>, kind: 'single' | 'pa
   // BUILD Stage 4: the tournament-wide settings, checked by the shared validator.
   const setBad = parent ? null : settingsRefusal(createSportSlug, format, settings);
   if (setBad) return bad(setBad);
+  // E64 final L3 FC-N4: awards given here pass the same word check as on the awards screen (N-R7-S122).
+  const createWords = parent ? [] : awardsProfanity((settings as { awards?: unknown } | null | undefined)?.awards);
+  if (createWords.length) return bad({ error: 'PROFANITY_DETECTED', detected_words: createWords });
   // Stage 9 · T16: ladders and box leagues are for the one-on-one and pair sports.
   const lbBad = parent ? null : ladderCreateRefusal(createSportSlug, format);
   if (lbBad) return bad(lbBad);
@@ -2265,6 +2269,9 @@ export async function updateTournament(req: Request, res: Response) {
       const fmt = 'format' in update ? update.format : (tournament as { format?: string }).format;
       const bad = settingsRefusal(slug, fmt, update.settings);
       if (bad) return res.status(400).json(bad);
+      // E64 final L3 FC-N4: awards given in an edit pass the same word check as on the awards screen (N-R7-S122).
+      const words = awardsProfanity((update.settings as { awards?: unknown } | null)?.awards);
+      if (words.length) return res.status(400).json({ error: 'PROFANITY_DETECTED', detected_words: words });
       // Oct 2026: a Swiss's rounds against its size (one fewer than the players at most).
       const sw = (update.settings as { swiss?: { rounds?: unknown } } | null)?.swiss;
       if (sw && sw.rounds !== undefined) {

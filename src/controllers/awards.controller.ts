@@ -241,15 +241,9 @@ export async function getAwards(req: Request, res: Response) {
   }
 }
 
-/** N-R7-S122: the words from the check in any award's title or typed name (none: []). */
-export function awardsProfanity(awards: unknown): string[] {
-  if (!Array.isArray(awards)) return [];
-  const found = awards.flatMap((x) => {
-    const a = (x ?? {}) as { title?: unknown; name?: unknown };
-    return [a.title, a.name].flatMap((v) => (typeof v === 'string' && v.trim() ? detectProfanity(v) : []));
-  });
-  return [...new Set(found)];
-}
+/** N-R7-S122: the words from the check in any award's title or typed name (none: []); E64 final L3 FC-N4: now in utils. */
+export { awardsProfanity } from '../utils/awardWords';
+import { awardsProfanity } from '../utils/awardWords';
 
 export async function setAwards(req: Request, res: Response) {
   const userId = req.userId;

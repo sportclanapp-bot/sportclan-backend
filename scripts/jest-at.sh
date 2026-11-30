@@ -26,6 +26,9 @@ WHEN=$(node -e '
   else process.exit(1);
 ' "$WHEN") || { print -u2 "jest-at: can't read the time — give it with its offset (2026-12-01T23:30:00+05:30, 2026-12-01T18:00:00Z or 23:30+05:30)"; exit 2; }
 TMPF=$(mktemp -t jest-at); rm -f $TMPF; CFG=$TMPF.cjs
+# E64 final L3 FC-N2: the temporary config goes however the run ends (Ctrl-C included).
+trap 'rm -f $CFG' EXIT
+trap 'rm -f $CFG; exit 130' INT TERM
 cat > $CFG <<EOF
 const path = require('path');
 const repo = ${(qqq)REPO};

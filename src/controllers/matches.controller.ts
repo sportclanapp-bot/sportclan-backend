@@ -4,7 +4,7 @@ import { voidClosedOn } from '../utils/voidClosedOn';
 import { deciderAfterResult } from './decider.controller';
 import { hubHolderElsewhere, hubRefusal } from '../utils/hubReadOnly';
 import { inBackground } from '../utils/background';
-import { matchNamesForNotice, matchLabelOnce, matchSideLabels, matchLabel as matchLabelOf } from '../utils/matchNames';
+import { matchNamesForNotice, matchLabelOnce, matchSideLabels, matchLabel as matchLabelOf, matchSideTexts, matchSideTextsCached, sideTexts, UNNAMED_SIDE } from '../utils/matchNames';
 import { addOnce, resultFollowerIds } from '../utils/follows';
 import { countParticipantsByMatch, countsForUser, isByeMatch } from '../utils/matchCounts';
 import { requestKeyOf, isUniqueClash } from '../utils/idempotency';
@@ -1862,8 +1862,11 @@ async function commentaryLines(match: Record<string, any>, events: Array<{ id: s
   // is never true, so a cricket timeline never got its over.ball labels.
   const slug = normSportSlug((await getSport(match.sport_id as string))?.slug);
   const isCricket = slug === 'cricket';
-  const teamA = match.team_a_name ?? 'Team A';
-  const teamB = match.team_b_name ?? 'Team B';
+  // E64 final h: a match between registered teams stores no names — the timeline named them "Team A" / "Team B".
+  // Read on every timeline poll: registered names are kept by team id (no teams read each time).
+  const sideText = await matchSideTextsCached(match as never);
+  const teamA = sideText.A;
+  const teamB = sideText.B;
   let periods = 1;
   let moves = 0;
   // N-SPP1-CHS-2 / CHS-3: a team chess match on clocks — each board's own moves, and its White.
@@ -1981,7 +1984,7 @@ export async function getCommentary(req: Request, res: Response) {
     const { id } = req.params;
     const { data: match } = await supabase
       .from('matches')
-      .select('id, sport_id, team_a_name, team_b_name, format, overs, rules, tie_toss, status')
+      .select('id, sport_id, team_a_id, team_b_id, team_a_name, team_b_name, format, overs, rules, tie_toss, status')
       .eq('id', id)
       .maybeSingle();
     if (!match) return res.status(404).json({ error: 'Match not found' });
@@ -2030,7 +2033,7 @@ export async function getTimeline(req: Request, res: Response) {
   try {
     const { id } = req.params;
     const [{ data: match, error: mErr }, read] = await Promise.all([
-      supabase.from('matches').select('id, sport_id, team_a_name, team_b_name, format, overs, rules, tie_toss, status').eq('id', id).maybeSingle(),
+      supabase.from('matches').select('id, sport_id, team_a_id, team_b_id, team_a_name, team_b_name, format, overs, rules, tie_toss, status').eq('id', id).maybeSingle(),
       selectAll<any>((f, to) => supabase.from('match_events').select('*').eq('match_id', id)
         .order('created_at', { ascending: true }).order('id', { ascending: true }).range(f, to))
         .then((rows) => ({ rows, error: null as unknown }), (error) => ({ rows: [] as any[], error: error as unknown })),
@@ -2694,7 +2697,7 @@ export async function addParticipants(req: Request, res: Response) {
         const sides = [...side.values()];
         const problem = doublesLineupProblem(lineupSlug, rules,
           { A: sides.filter((s) => s === 'A').length, B: sides.filter((s) => s === 'B').length },
-          { A: (match.team_a_name as string | null) ?? 'Team A', B: (match.team_b_name as string | null) ?? 'Team B' }, 'lineup');
+          await matchSideTexts(match as never), 'lineup'); // E64 final h
         if (problem) return res.status(409).json({ error: problem, code: 'DOUBLES_TWO_A_SIDE' });
       }
     }
@@ -3184,7 +3187,8 @@ export async function getMatchChat(req: Request, res: Response) {
     // E64 decisions D-30: a match between registered teams stores no names (they're attached when read) —
     // its chat was named "Team A vs Team B Chat". A chat made before keeps the name it was given.
     const sideNames = await matchSideLabels(match);
-    const chatName = `${sideNames.a ?? 'Team A'} vs ${sideNames.b ?? 'Team B'} Chat`;
+    const chatSides = sideTexts(sideNames); // E64 final h: never "Team A"
+    const chatName = `${chatSides.A} vs ${chatSides.B} Chat`;
     let chatId: string | null = match.chat_id ?? null;
     if (chatId) {
       const { data: existing } = await supabase.from('chats').select('id').eq('id', chatId).is('deleted_at', null).maybeSingle();
@@ -3936,7 +3940,7 @@ export async function completeMatch(req: Request, res: Response) {
       if (bad) return res.status(400).json({ error: bad.error, code: 'BAD_SCORE', field: bad.field });
       const byRuns = typedScoreWinner(ta, tb);
       if (byRuns && winnerSide !== byRuns) {
-        const who = byRuns === 'A' ? match.team_a_name ?? 'Team A' : match.team_b_name ?? 'Team B';
+        const who = (await matchSideTexts(match as never))[byRuns]; // E64 final h: a registered team's name, never "Team A"
         return res.status(400).json({ error: `The score says ${who} won.`, code: 'SCORE_WINNER_MISMATCH' });
       }
       if (!byRuns && winnerSide && !isBracketMatch) {
@@ -4010,7 +4014,7 @@ export async function completeMatch(req: Request, res: Response) {
       // F139: a DLS tie is settled by a super over or the tournament's tie-break (checked above).
       const tieSettled = !!d && d.winnerSide === null && (!!superOver || (!!lastSO?.done && !!lastSO.winner) || tieFallback != null);
       if (d && !tieSettled && d.winnerSide !== (winnerSide ?? null)) {
-        const who = d.winnerSide ? (d.winnerSide === 'A' ? match.team_a_name ?? 'Team A' : match.team_b_name ?? 'Team B') : null;
+        const who = d.winnerSide ? (await matchSideTexts(match as never))[d.winnerSide] : null; // E64 final h
         return res.status(400).json({
           error: who ? `By the DLS target, ${who} won this match.` : 'By the DLS target, this match is tied.',
           code: 'DLS_WINNER_MISMATCH',
@@ -4383,8 +4387,9 @@ export async function completeMatch(req: Request, res: Response) {
       const regNames = (!match.team_a_name || !match.team_b_name) && (match.team_a_id || match.team_b_id)
         ? new Map((((await supabase.from('teams').select('id, name').in('id', [match.team_a_id, match.team_b_id].filter(Boolean) as string[])).data ?? []) as Array<{ id: string; name: string }>).map((t) => [t.id, t.name]))
         : new Map<string, string>();
-      const aName = match.team_a_name ?? (match.team_a_id ? regNames.get(match.team_a_id) : null) ?? 'Team A';
-      const bName = match.team_b_name ?? (match.team_b_id ? regNames.get(match.team_b_id) : null) ?? 'Team B';
+      // E64 final h: a side with no name at all is not "Team A" (UNNAMED_SIDE).
+      const aName = match.team_a_name ?? (match.team_a_id ? regNames.get(match.team_a_id) : null) ?? UNNAMED_SIDE.A;
+      const bName = match.team_b_name ?? (match.team_b_id ? regNames.get(match.team_b_id) : null) ?? UNNAMED_SIDE.B;
       // SC-376: read the FLAT keys too, in the same order as the canonical
       // comparator in utils/standings. The live scorer writes the nested shape,
       // but a result submitted with the score uses the flat one — reading only

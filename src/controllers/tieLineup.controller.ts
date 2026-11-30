@@ -40,7 +40,7 @@ import { expandPositions, letterSideOf, positionsOf, positionsProblem, tieTossOf
 import { setTrump, trumpsFor } from '../utils/tieTrumps';
 import { ageOn } from '../utils/tournamentSettings';
 import { notifyUsers } from '../utils/notify';
-import { matchSideLabels } from '../utils/matchNames';
+import { matchSideLabels, matchSideTexts, sideTexts } from '../utils/matchNames';
 
 type Side = 'A' | 'B';
 type Lineup = Record<string, string[]>;
@@ -149,6 +149,9 @@ export async function getTieLineup(req: Request, res: Response) {
     // Stage 11 follow-up: the trump picks, seen as the orders are.
     const trumps = spec.trump ? await trumpsFor(id) : null;
     const shownTrumps = { ...(seeA && trumps?.A ? { A: trumps.A } : {}), ...(seeB && trumps?.B ? { B: trumps.B } : {}) };
+    // E64 final h: the toss / trump lines name registered teams too (a team match stores no names), never "Team A".
+    const sideLabel = await matchSideLabels(m as never);
+    const sideText = sideTexts(sideLabel);
     return res.json({
       order,
       // Stage 9 · T3: each match's name, singles/doubles and any combined age.
@@ -160,7 +163,7 @@ export async function getTieLineup(req: Request, res: Response) {
       letters: { A: letterSideOf('A', toss), B: letterSideOf('B', toss) },
       toss: hasPositions(spec) ? {
         recorded: toss,
-        text: tieTossText(spec, toss, { A: m.team_a_name ?? 'Team A', B: m.team_b_name ?? 'Team B' }),
+        text: tieTossText(spec, toss, sideText),
         // Before either order, and before the tie starts.
         can_record: tossBy && m.status === 'scheduled' && !ups.A && !ups.B,
       } : null,
@@ -168,10 +171,11 @@ export async function getTieLineup(req: Request, res: Response) {
       // Stage 11 follow-up: a trump tie — each side's pick (as its order is seen) and the line for both.
       trump: spec.trump === true,
       trump_loss: spec.trump === true && spec.trumpLoss === true, // 2.14: a lost trump costs a point
-      trump_text: spec.trump ? tieTrumpText(spec, shownTrumps, { A: m.team_a_name ?? 'Team A', B: m.team_b_name ?? 'Team B' }) : null,
+      trump_text: spec.trump ? tieTrumpText(spec, shownTrumps, sideText) : null,
+      // E64 final h: a registered team's name (it was null → the app's "Team A").
       sides: {
-        A: { name: m.team_a_name, submitted: inA, can_set: can.A && m.status === 'scheduled', lineup: seeA ? named(ups.A) : null, members: members.A, trump: shownTrumps.A ?? null },
-        B: { name: m.team_b_name, submitted: inB, can_set: can.B && m.status === 'scheduled', lineup: seeB ? named(ups.B) : null, members: members.B, trump: shownTrumps.B ?? null },
+        A: { name: sideLabel.a, submitted: inA, can_set: can.A && m.status === 'scheduled', lineup: seeA ? named(ups.A) : null, members: members.A, trump: shownTrumps.A ?? null },
+        B: { name: sideLabel.b, submitted: inB, can_set: can.B && m.status === 'scheduled', lineup: seeB ? named(ups.B) : null, members: members.B, trump: shownTrumps.B ?? null },
       },
     });
   } catch {
@@ -261,8 +265,8 @@ export async function setTieLineup(req: Request, res: Response) {
         const ids = [...new Set(((tm ?? []) as Array<{ user_id: string }>).map((r) => r.user_id))].filter((u) => u !== userId);
         if (ids.length) {
           // E64 decisions D-30: a registered team's name (a team match stores none — they're attached when read).
-          const nm = await matchSideLabels(m as never);
-          await notifyUsers(ids, { type: 'tie_lineup', title: 'Both orders are in', body: `${nm.a ?? 'Team A'} vs ${nm.b ?? 'Team B'} — see who plays each rubber.`, data: { matchId: id } }, { actorId: userId });
+          const nm = await matchSideTexts(m as never); // E64 final h: never "Team A"
+          await notifyUsers(ids, { type: 'tie_lineup', title: 'Both orders are in', body: `${nm.A} vs ${nm.B} — see who plays each rubber.`, data: { matchId: id } }, { actorId: userId });
         }
       } catch { /* best-effort */ }
     }
@@ -302,7 +306,7 @@ export async function setTieToss(req: Request, res: Response) {
     const toss: TieToss & { by: string } = { abc: b.abc, how: b.how, ...(b.how === 'toss' ? { winner: b.winner } : {}), at: new Date().toISOString(), by: userId };
     const { error } = await supabase.from('matches').update({ tie_toss: toss }).eq('id', id).eq('status', 'scheduled');
     if (error) return res.status(500).json({ error: 'The toss wasn’t saved. Try again.' });
-    return res.json({ ok: true, toss, text: tieTossText(spec, toss, { A: m.team_a_name ?? 'Team A', B: m.team_b_name ?? 'Team B' }) });
+    return res.json({ ok: true, toss, text: tieTossText(spec, toss, await matchSideTexts(m as never)) }); // E64 final h
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }

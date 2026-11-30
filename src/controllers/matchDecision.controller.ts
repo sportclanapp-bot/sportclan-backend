@@ -16,7 +16,7 @@
  * winner advances as with any result. The decision and reason stay on the
  * match (score_summary.decision) for its page and the table's notes.
  */
-import { matchSideNames } from '../utils/matchNames';
+import { matchSideNames, sideTexts } from '../utils/matchNames';
 import { deviceIdOf } from '../utils/deviceHeader';
 import { hubRefusal } from '../utils/hubReadOnly';
 import { Request, Response } from 'express';
@@ -96,7 +96,8 @@ export async function decideMatch(req: Request, res: Response) {
     // E64 gaps (phone case decide_stands): a match between registered teams stores no names (they're attached when
     // read) — its decision read "Team A were ahead…". The teams' names, as completion does (audit #81 / #87).
     const side = await matchSideNames(m as never);
-    const names = { A: side.a ?? 'Team A', B: side.b ?? 'Team B' };
+    // E64 final h: a side with no name at all is never "Team A" (the stored placeholder, else UNNAMED_SIDE).
+    const names = sideTexts({ a: side.a ?? (String(m.team_a_name ?? '').trim() || null), b: side.b ?? (String(m.team_b_name ?? '').trim() || null) });
     const bracket = await isKnockoutBracketMatch(m as never);
     // D-26 (L3 DC-2): the winner kept by side is for a CASUAL match between typed names — a side with no team
     // row, in a match that isn't ranked (a ranked singles decision keeps what it stored before).

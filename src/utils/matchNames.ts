@@ -96,3 +96,26 @@ export async function matchSideLabelsCached(m: MatchSides): Promise<{ a: string 
 }
 /** Tests: forget the kept team names. */
 export function forgetTeamNames(): void { teamNamesKept.clear(); }
+
+/**
+ * E64 final h (audit #2, decision 45 leftovers): what a side is called in text when it has no name at all — not
+ * typed, no registered team found, nothing stored. Never "Team A" / "Team B" (those read as names a side never had);
+ * the match form's own words for an unnamed side. An open pickup's blank side is STORED as "Team A" (F-14) and is
+ * shown as stored.
+ */
+export const UNNAMED_SIDE = { A: 'Home team', B: 'Away team' } as const;
+
+/** Each side's name for text: the labels (matchSideLabels / matchSideLabelsCached), else UNNAMED_SIDE. */
+export function sideTexts(l: { a: string | null; b: string | null }): { A: string; B: string } {
+  return { A: l.a ?? UNNAMED_SIDE.A, B: l.b ?? UNNAMED_SIDE.B };
+}
+
+/** Each side's name for text (one teams read, only when a side needs it). */
+export async function matchSideTexts(m: MatchSides): Promise<{ A: string; B: string }> {
+  return sideTexts(await matchSideLabels(m).catch(() => ({ a: m.team_a_name?.trim() || null, b: m.team_b_name?.trim() || null })));
+}
+
+/** As matchSideTexts, for a path run many times a match (a ball, a poll): registered names kept by team id. */
+export async function matchSideTextsCached(m: MatchSides): Promise<{ A: string; B: string }> {
+  return sideTexts(await matchSideLabelsCached(m).catch(() => ({ a: m.team_a_name?.trim() || null, b: m.team_b_name?.trim() || null })));
+}

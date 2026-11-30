@@ -358,7 +358,7 @@ export function teamSidesFor(args: {
     return { status: 400, error: 'Both team names are required.', code: 'TEAM_NAME_REQUIRED' };
   }
   if (!args.teamAId && !args.teamBId && a && a.toLowerCase() === b.toLowerCase()) {
-    return { status: 400, error: 'Team A and Team B can’t have the same name.', code: 'SAME_TEAM_NAME' };
+    return { status: 400, error: 'The two teams can’t have the same name.', code: 'SAME_TEAM_NAME' }; // E64 final (L3 FB-N6): as the app's form
   }
   return { a: a || null, b: b || null };
 }
@@ -2702,10 +2702,12 @@ export async function addParticipants(req: Request, res: Response) {
         const side = new Map<string, string>(((cur ?? []) as Array<{ user_id: string; team_side: string; role?: string | null }>).filter((r) => !replace || staysOnReplace(r)).map((r) => [r.user_id, r.team_side]));
         for (const p of participants as Array<{ user_id: string; team_side: string }>) side.set(p.user_id, p.team_side);
         const sides = [...side.values()];
-        const problem = doublesLineupProblem(lineupSlug, rules,
-          { A: sides.filter((s) => s === 'A').length, B: sides.filter((s) => s === 'B').length },
-          await matchSideTexts(match as never), 'lineup'); // E64 final h
-        if (problem) return res.status(409).json({ error: problem, code: 'DOUBLES_TWO_A_SIDE' });
+        const counts = { A: sides.filter((s) => s === 'A').length, B: sides.filter((s) => s === 'B').length };
+        // E64 final h: the teams' names; L3 FB-N3: read only when refusing.
+        if (doublesLineupProblem(lineupSlug, rules, counts, UNNAMED_SIDE, 'lineup')) {
+          const problem = doublesLineupProblem(lineupSlug, rules, counts, await matchSideTexts(match as never), 'lineup');
+          if (problem) return res.status(409).json({ error: problem, code: 'DOUBLES_TWO_A_SIDE' });
+        }
       }
     }
     // Stage 8 · F3: a team with a saved squad plays from it, and starters fit the players a side.
@@ -3632,9 +3634,10 @@ export async function completeMatch(req: Request, res: Response) {
       // whichever side the request named — a tie B won 2–1 in rubbers completed
       // as A's win. The named winner must be the side the score says won.
       if (bo && bo.scored && bo.decided && winnerSide && bo.leader && winnerSide !== bo.leader) {
-        const leaderName = bo.leader === 'A' ? match.team_a_name : match.team_b_name;
+        // E64 final (L3 FB-S3): a registered team's name (none is stored on its match), read only when refusing.
+        const leaderName = (await matchSideTexts(match as never))[bo.leader];
         return res.status(409).json({
-          error: `The score says ${leaderName ?? `Team ${bo.leader}`} won this match.`,
+          error: `The score says ${leaderName} won this match.`,
           code: 'WINNER_NOT_LEADER',
         });
       }
@@ -3646,7 +3649,8 @@ export async function completeMatch(req: Request, res: Response) {
       // N-R7-S28: a scored basketball game can't end level, and its winner is the side ahead.
       if (normSportSlug(sportRow?.slug) === 'basketball' && !tieSpecOf('basketball', rulesOf('basketball', match))?.series) {
         const bb = basketballEndRefusal(canonical as never, winnerSide, { A: match.team_a_name, B: match.team_b_name });
-        if (bb) return res.status(409).json(bb);
+        // E64 final (L3 FB-S3): the refusal names a registered team (the names are read only when refusing).
+        if (bb) return res.status(409).json(basketballEndRefusal(canonical as never, winnerSide, await matchSideTexts(match as never)) ?? bb);
       }
       // Stage 15 follow-up: a best-of-N series (any sport) ends once a side has won it, and that side is the winner.
       const seriesTie = tieSpecOf(normSportSlug(sportRow?.slug), rulesOf(normSportSlug(sportRow?.slug), match))?.series ? (canonical as { tie?: { decided?: unknown; settled?: unknown; rubbersA?: number; rubbersB?: number } } | null)?.tie : null;
@@ -3659,8 +3663,8 @@ export async function completeMatch(req: Request, res: Response) {
           return res.status(409).json({ error: 'The series isn’t decided yet — play the next game.', code: 'SERIES_NOT_DECIDED' });
         }
         if ((settled === 'A' || settled === 'B') && winnerSide && winnerSide !== settled) {
-          const n = settled === 'A' ? match.team_a_name : match.team_b_name;
-          return res.status(409).json({ error: `The series says ${n ?? `Team ${settled}`} won it.`, code: 'WINNER_NOT_LEADER' });
+          const n = (await matchSideTexts(match as never))[settled]; // E64 final (L3 FB-S3): a registered team's name
+          return res.status(409).json({ error: `The series says ${n} won it.`, code: 'WINNER_NOT_LEADER' });
         }
         if (settled === 'draw' && winnerSide) {
           // A level series has no winner — only a knockout must send a side through, and that is

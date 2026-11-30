@@ -7,7 +7,7 @@ import { matchEventsAll } from '../utils/matchEventsAll';
 import { checkLease } from '../utils/scoringLease';
 import { deviceIdOf } from '../utils/deviceHeader';
 import { isRangeError } from '../utils/pagination';
-import { matchSideLabelsCached, matchSideTexts, matchSideTextsCached, sideTexts } from '../utils/matchNames';
+import { matchSideLabelsCached, matchSideTexts, matchSideTextsCached, sideTexts, UNNAMED_SIDE } from '../utils/matchNames';
 import { supabase } from '../utils/supabase';
 import { DB_UNAVAILABLE, DB_UNAVAILABLE_STATUS } from '../utils/dbUnavailable';
 import { pendingRankedOpponent } from '../utils/singles';
@@ -775,10 +775,12 @@ export async function validateScoringEvent(
     if (slug === 'badminton' && rules.players === DOUBLES_PLAYERS) {
       const { data: parts } = await supabase.from('match_participants').select('team_side').eq('match_id', matchId);
       const rows = (parts ?? []) as Array<{ team_side?: string | null }>;
-      const problem = doublesLineupProblem(slug, rules,
-        { A: rows.filter((r) => r.team_side === 'A').length, B: rows.filter((r) => r.team_side === 'B').length },
-        await matchSideTexts(match as never), 'start'); // E64 final h
-      if (problem) return refuse(409, { error: problem, code: 'DOUBLES_TWO_A_SIDE' });
+      const counts = { A: rows.filter((r) => r.team_side === 'A').length, B: rows.filter((r) => r.team_side === 'B').length };
+      // E64 final h: the teams' names; L3 FB-N3: read only when refusing.
+      if (doublesLineupProblem(slug, rules, counts, UNNAMED_SIDE, 'start')) {
+        const problem = doublesLineupProblem(slug, rules, counts, await matchSideTexts(match as never), 'start');
+        if (problem) return refuse(409, { error: problem, code: 'DOUBLES_TWO_A_SIDE' });
+      }
     }
   }
 
@@ -1124,12 +1126,19 @@ export async function createEvent(req: Request, res: Response) {
           // F-15: the app sends batsman_id / batsman_name. This read batter_name,
           // which nothing sends, so every wicket push said "Batter out". The
           // batter's runs come from the rollup the summary already carries.
-          const batId = (payload?.batsman_id as string) || (payload?.player_id as string) || '';
+          // F141 / E64 final 39 (L3 FB-S1): the batter OUT — the non-striker can be (run out, obstructing the field);
+          // the push named the striker, who is still batting.
+          const otherOut = typeof payload?.out_batsman_id === 'string' && !!payload.out_batsman_id;
+          const outBat = outBatterOf(payload as never);
+          const batId = (otherOut ? outBat.id : null) || (payload?.batsman_id as string) || (payload?.player_id as string) || '';
           const line = batId ? summary?.players?.[batId] : null;
-          const playerName =
-            (payload?.batsman_name as string) || (payload?.batter_name as string) ||
-            (payload?.player_name as string) || (line?.name as string) || 'Batter';
-          const runs = payload?.batter_runs ?? payload?.runs_scored ?? (typeof line?.runs === 'number' ? line.runs : '');
+          const playerName = otherOut
+            ? (outBat.name || (line?.name as string) || 'Batter')
+            : (payload?.batsman_name as string) || (payload?.batter_name as string) ||
+              (payload?.player_name as string) || (line?.name as string) || 'Batter';
+          const runs = otherOut
+            ? (typeof line?.runs === 'number' ? line.runs : '')
+            : payload?.batter_runs ?? payload?.runs_scored ?? (typeof line?.runs === 'number' ? line.runs : '');
           const inning: any = summary[side] || {};
           const scoreStr = `${inning.runs ?? 0}/${inning.wickets ?? 0}`;
           // Retired hurt is not a wicket — say what happened.

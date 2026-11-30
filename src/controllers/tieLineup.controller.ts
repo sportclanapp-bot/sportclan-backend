@@ -40,7 +40,7 @@ import { expandPositions, letterSideOf, positionsOf, positionsProblem, tieTossOf
 import { setTrump, trumpsFor } from '../utils/tieTrumps';
 import { ageOn } from '../utils/tournamentSettings';
 import { notifyUsers } from '../utils/notify';
-import { matchSideLabels, matchSideTexts, sideTexts } from '../utils/matchNames';
+import { matchSideLabels, matchSideTexts, sideTexts, UNNAMED_SIDE } from '../utils/matchNames';
 import { shortLineupRefusal } from '../utils/walkoverRules';
 import { fewestPlayersFor, tieOrderNeeds } from './squads.controller';
 
@@ -261,7 +261,7 @@ export async function setTieLineup(req: Request, res: Response) {
       const named = new Set(Object.values(lineup as Lineup).flat()).size;
       if (need && named < need) {
         const nm = await matchSideLabels(m as never);
-        const why = shortLineupRefusal((side === 'A' ? nm.a : nm.b) ?? (side === 'A' ? m.team_a_name : m.team_b_name) ?? `Team ${side}`, named, need);
+        const why = shortLineupRefusal((side === 'A' ? nm.a : nm.b) ?? (side === 'A' ? m.team_a_name : m.team_b_name) ?? UNNAMED_SIDE[side], named, need);
         if (why) return res.status(409).json({ error: why, code: 'TOO_FEW_PLAYERS', min_players: need });
       }
     }

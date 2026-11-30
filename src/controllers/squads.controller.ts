@@ -18,7 +18,7 @@ import { Request, Response } from 'express';
 import { lineupToStartRefusal, shortLineupRefusal } from '../utils/walkoverRules';
 import { getSport } from '../utils/sportCache';
 import { letterSideOf, positionsOf, tieTossOf, type TieSpec } from '../utils/tieCore';
-import { matchSideNames, matchSideTexts } from '../utils/matchNames';
+import { matchSideNames, matchSideTexts, UNNAMED_SIDE } from '../utils/matchNames';
 import { supabase } from '../utils/supabase';
 import { isUuid } from '../utils/uuid';
 import { allRows, selectAllIn } from '../utils/selectAll';
@@ -400,7 +400,7 @@ export async function lineupToStartProblem(match: RuleFixture): Promise<{ error:
   if (!c) return null;
   for (const s of c.sides) {
     if (s.count >= s.need) continue;
-    const why = lineupToStartRefusal(await sideNameFor(match, s.side, `Team ${s.side}`), s.count, s.need);
+    const why = lineupToStartRefusal(await sideNameFor(match, s.side, UNNAMED_SIDE[s.side]), s.count, s.need);
     if (why) return { error: why, code: 'TOO_FEW_PLAYERS' };
   }
   return null;
@@ -424,7 +424,7 @@ export async function shortSidesForResult(match: RuleFixture): Promise<{ min: nu
       const gone = await deletedIdSet(ids);
       count = ids.filter((u) => !gone.has(u)).length;
     }
-    if (count < s.need) short.push({ side: s.side, name: await sideNameFor(match, s.side, `Team ${s.side}`), count, need: s.need });
+    if (count < s.need) short.push({ side: s.side, name: await sideNameFor(match, s.side, UNNAMED_SIDE[s.side]), count, need: s.need });
   }
   return short.length ? { min: c.min, short } : null;
 }
@@ -444,11 +444,17 @@ export async function teamSheetProblem(
   stored?: Array<{ user_id: string; team_side: string; role?: string | null }>,
 ): Promise<{ error: string; code: string } | null> {
   const sideTeam = { A: match.team_a_id ?? null, B: match.team_b_id ?? null };
-  const sideName = await matchSideTexts(match); // E64 final h: a registered team's name, never "Team A"
+  // E64 final h: a registered team's name, never "Team A". L3 FB-N3: read only when a refusal is returned.
+  let sideNamesP: Promise<{ A: string; B: string }> | null = null;
+  const sideNames = () => (sideNamesP ??= matchSideTexts(match));
+  const crowdNamed = async () => {
+    const c = tooManyStarters(incoming, current, sport, playersASide, UNNAMED_SIDE);
+    return c ? tooManyStarters(incoming, current, sport, playersASide, await sideNames()) : null;
+  };
   // Q66 (Dipak, 21 Nov 2026: A): a casual match refuses more starters than the players a side too
   // (same words as a tournament fixture); subs work as before. The squad and women-on-court rules
   // below stay a tournament's.
-  if (!match.tournament_id) return tooManyStarters(incoming, current, sport, playersASide, sideName);
+  if (!match.tournament_id) return crowdNamed();
   for (const side of ['A', 'B'] as const) {
     const team = sideTeam[side];
     if (!team) continue;
@@ -458,10 +464,10 @@ export async function teamSheetProblem(
     const out = incoming.find((p) => p.team_side === side && !inSquad.has(p.user_id));
     if (out) {
       const nm = await names([out.user_id]);
-      return { error: `${nm.get(out.user_id) ?? 'That player'} isn’t in ${possessive(sideName[side])} squad.`, code: 'NOT_IN_SQUAD' };
+      return { error: `${nm.get(out.user_id) ?? 'That player'} isn’t in ${possessive((await sideNames())[side])} squad.`, code: 'NOT_IN_SQUAD' };
     }
   }
-  const crowd = tooManyStarters(incoming, current, sport, playersASide, sideName);
+  const crowd = await crowdNamed();
   if (crowd) return crowd;
   const t = await loadT(match.tournament_id);
   // E64 decisions D-24 (G2-003): the tournament's fewest players is enforced — a side's line-up (its players, not
@@ -481,7 +487,7 @@ export async function teamSheetProblem(
       const raisesStored = was.size > 0 && now.size > was.size && [...was].every((id) => now.has(id));
       if (!changed || raisesStored || now.size === 0 || now.size >= minPlayers) continue;
       // N4: the team's name is read only for a refusal
-      const why = shortLineupRefusal(await sideNameFor(match, side, sideName[side]), now.size, minPlayers);
+      const why = shortLineupRefusal((await sideNames())[side], now.size, minPlayers);
       if (why) return { error: why, code: 'TOO_FEW_PLAYERS' };
     }
   }
@@ -497,7 +503,8 @@ export async function teamSheetProblem(
       // Stage 14 follow-up: a gender the captain or organiser marked for this event stands in for a profile that doesn't say.
       const marks = settingsOf(t as { settings?: unknown }).genderMarks ?? {};
       const rows = ((users ?? []) as Array<{ id: string; name?: string | null; username?: string | null; gender?: string | null }>).map((u) => ({ ...u, gender: u.gender === 'male' || u.gender === 'female' ? u.gender : marks[u.id] ?? null }));
-      const why = womenOnCourtProblem(cat, rows, sideName[side], sport); // N-R7-S136: the sport's own words
+      const why = womenOnCourtProblem(cat, rows, UNNAMED_SIDE[side], sport) // N-R7-S136: the sport's own words
+        && womenOnCourtProblem(cat, rows, (await sideNames())[side], sport); // L3 FB-N3: named only when refusing
       if (why) {
         const unknown = rows.filter((u) => !u.gender).map((u) => ({ user_id: u.id, name: u.name || u.username || 'A player', team_side: side }));
         return { error: why, code: 'TOO_FEW_WOMEN', ...(unknown.length ? { unknown } : {}) } as { error: string; code: string };

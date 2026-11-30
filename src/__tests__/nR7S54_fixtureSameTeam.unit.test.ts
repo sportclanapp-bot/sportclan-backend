@@ -34,7 +34,7 @@ beforeEach(() => {
 test('both sides set to one team: refused, fixture unchanged', async () => {
   const r = await call({ team_a_id: A, team_b_id: A });
   expect(r.statusCode).toBe(400);
-  expect(r.body).toEqual({ error: 'Team A and Team B must be different.', code: 'FIXTURE_NOT_SAVED' });
+  expect(r.body).toEqual({ error: 'A team can’t play itself — pick two different teams.', code: 'FIXTURE_NOT_SAVED' });
   expect([db.t('matches')[0].team_a_id, db.t('matches')[0].team_b_id]).toEqual([A, B]);
 });
 test('one side moved onto the team already on the other side: refused', async () => {

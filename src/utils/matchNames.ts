@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { UNNAMED_SIDE } from './unnamedSide';
 
 type MatchSides = { team_a_id?: string | null; team_b_id?: string | null; team_a_name?: string | null; team_b_name?: string | null };
 
@@ -103,7 +104,7 @@ export function forgetTeamNames(): void { teamNamesKept.clear(); }
  * the match form's own words for an unnamed side. An open pickup's blank side is STORED as "Team A" (F-14) and is
  * shown as stored.
  */
-export const UNNAMED_SIDE = { A: 'Home team', B: 'Away team' } as const;
+export { UNNAMED_SIDE } from './unnamedSide'; // E64 final (L3): its own module, so pure helpers can use it
 
 /** Each side's name for text: the labels (matchSideLabels / matchSideLabelsCached), else UNNAMED_SIDE. */
 export function sideTexts(l: { a: string | null; b: string | null }): { A: string; B: string } {

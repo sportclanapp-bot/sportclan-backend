@@ -38,7 +38,7 @@ import { isSportInactive } from '../utils/sports';
 import { formatSlotIst } from '../utils/scheduleFixtures';
 
 export const REASON_MAX = 200;
-const COLS = 'id, sport_id, tournament_id, created_by, umpire_id, scorer_id, status, round, group_label, next_match_id, next_slot, winner_team_id, bracket, team_a_id, team_b_id, team_a_name, team_b_name, format, overs, rules, score_summary, voided_at, scheduled_at';
+const COLS = 'id, sport_id, tournament_id, created_by, umpire_id, scorer_id, status, is_ranked, round, group_label, next_match_id, next_slot, winner_team_id, bracket, team_a_id, team_b_id, team_a_name, team_b_name, format, overs, rules, score_summary, voided_at, scheduled_at';
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
 
@@ -98,6 +98,9 @@ export async function decideMatch(req: Request, res: Response) {
     const side = await matchSideNames(m as never);
     const names = { A: side.a ?? 'Team A', B: side.b ?? 'Team B' };
     const bracket = await isKnockoutBracketMatch(m as never);
+    // D-26 (L3 DC-2): the winner kept by side is for a CASUAL match between typed names — a side with no team
+    // row, in a match that isn't ranked (a ranked singles decision keeps what it stored before).
+    const typedCasual = (s: 'A' | 'B') => !m.is_ranked && !(s === 'A' ? m.team_a_id : m.team_b_id);
     let update: Record<string, unknown>;
 
     if (body.decision === 'replay') {
@@ -134,7 +137,7 @@ export async function decideMatch(req: Request, res: Response) {
       ss.result = standsResultText(slug, names, sc, winner);
       // E64 decisions D-26 (G4-001): a side with no team row (typed names) has no winner_team_id, so its
       // win is kept by side, as /complete keeps one (score_summary.winner_side). New results only.
-      if (winner && !(winner === 'A' ? m.team_a_id : m.team_b_id)) ss.winner_side = winner;
+      if (winner && typedCasual(winner)) ss.winner_side = winner;
       update = { status: 'completed', winner_team_id: winner ? (winner === 'A' ? m.team_a_id : m.team_b_id) : null, result_type: winner ? 'decisive' : 'draw', score_summary: ss, completed_at: now };
     } else if (body.decision === 'awarded') {
       const side = body.winner_side === 'A' || body.winner_side === 'B' ? body.winner_side : null;
@@ -163,7 +166,7 @@ export async function decideMatch(req: Request, res: Response) {
       // Audit #72: an awarded match wasn't played — it scores like a walkover
       // (the walkover points, no averages from its score, no record change).
       summary.walkover = true;
-      if (!(side === 'A' ? m.team_a_id : m.team_b_id)) summary.winner_side = side; // E64 decisions D-26: typed names
+      if (typedCasual(side)) summary.winner_side = side; // E64 decisions D-26: typed names, casual
       summary.result = `${names[side]} awarded the match${fin ? ` ${Math.max(fin.A, fin.B)}–${Math.min(fin.A, fin.B)}` : ''}`;
       update = { status: 'completed', winner_team_id: side === 'A' ? m.team_a_id : m.team_b_id, result_type: 'awarded', score_summary: summary, completed_at: now };
     } else {

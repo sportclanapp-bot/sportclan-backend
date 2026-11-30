@@ -367,7 +367,10 @@ async function fixtureSideCounts(match: RuleFixture): Promise<{ min: number; tie
   const min = await fewestPlayersFor(match.tournament_id);
   if (!min) return null;
   const slug = match.sport_id ? (await getSport(match.sport_id))?.slug ?? null : null;
-  const spec = tieSpecOf(slug, (match.rules ?? null) as never);
+  // a best-of-N SERIES is the same two line-ups in every game: it counts its line-up like any match (lead, 1 Dec 2026,
+  // tournament_play row 7); only a tie of rubbers counts the players its order names (F-44)
+  const tieSpec = tieSpecOf(slug, (match.rules ?? null) as never);
+  const spec = tieSpec && !tieSpec.series ? tieSpec : null;
   const { data: rows } = await supabase.from('match_participants').select('user_id, team_side, role').eq('match_id', match.id);
   let toss: ReturnType<typeof tieTossOf> = null;
   if (spec && spec.rubbers.some((r) => r.a && r.b)) {

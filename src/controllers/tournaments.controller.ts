@@ -699,7 +699,7 @@ export async function listTournaments(req: Request, res: Response) {
       // fails long before 1,000 of them. Now: the made ones, and the co-organised ids in chunks (by id and by
       // parent), each read paged with only the columns the order needs; merged, ordered and paged here as the
       // database orders them; then the page's rows read whole.
-      ({ rows, count } = await organisedPage(orgId, coOrganised, scoped, status, !status && mine !== '1', p, COLS));
+      ({ rows, count } = await organisedPage(orgId, coOrganised, scoped, status, !status && mine !== '1', p, COLS, grouped));
     } else if (!status && mine !== '1') {
       // Profile & Settings tidy-up: "All" runs live → upcoming → completed →
       // cancelled (it led with the newest-made, often cancelled, tournament).
@@ -764,14 +764,15 @@ export function organisedOrder(rows: OrgLight[], buckets: boolean): OrgLight[] {
  */
 async function organisedPage(
   orgId: string, coOrganised: string[], scoped: (q: any, st: string | null) => any, status: string | null,
-  buckets: boolean, p: { from: number; to: number }, cols: string,
+  buckets: boolean, p: { from: number; to: number }, cols: string, grouped = false,
 ): Promise<{ rows: Array<Record<string, unknown>>; count: number }> {
   const LIGHT = 'id, status, start_date, created_at';
   const light = () => supabase.from('tournaments').select(LIGHT);
   const [made, byId, byParent] = await Promise.all([
     allRows<OrgLight>(() => scoped(light().eq('created_by', orgId), status)),
     selectAllIn<OrgLight>(coOrganised, (c, f, to) => scoped(light().in('id', c), status).order('id', { ascending: true }).range(f, to)),
-    selectAllIn<OrgLight>(coOrganised, (c, f, to) => scoped(light().in('parent_id', c), status).order('id', { ascending: true }).range(f, to)),
+    // L3 DC-9: an events-aware app lists top-level tournaments only (parent_id is null), so events are never read for it.
+    grouped ? Promise.resolve([] as OrgLight[]) : selectAllIn<OrgLight>(coOrganised, (c, f, to) => scoped(light().in('parent_id', c), status).order('id', { ascending: true }).range(f, to)),
   ]);
   const all = new Map<string, OrgLight>();
   for (const r of [...made, ...byId, ...byParent]) all.set(r.id, r);

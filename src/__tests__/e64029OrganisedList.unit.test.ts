@@ -46,7 +46,7 @@ test('someone’s organised tournaments: made OR co-organised (and their events)
   expect(tq().flatMap((q) => q.filter((c) => c.startsWith('or:')))).toEqual([]);
   expect(tq().some((q) => q.includes(`eq:["created_by","${ROHAN}"]`))).toBe(true);
   expect(tq().some((q) => q.includes(`in:["id",["${T2}"]]`))).toBe(true);
-  expect(tq().some((q) => q.includes(`in:["parent_id",["${T2}"]]`))).toBe(true);
+  expect(tq().some((q) => q.includes(`in:["parent_id",["${T2}"]]`))).toBe(false); // L3 DC-9: an events-aware app lists top-level ones only — no by-parent read
   const orgQ = mockLog.find((q) => q[0] === 'from:tournament_organisers')!;
   expect(orgQ).toContain(`eq:["user_id","${ROHAN}"]`);
   expect(orgQ.some((c) => c.startsWith('range:'))).toBe(true); // paged

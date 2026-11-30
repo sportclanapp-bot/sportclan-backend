@@ -35,7 +35,7 @@ test('Mine asks for created OR co-organised (and their events)', async () => {
   expect(tq.flatMap((q) => q.filter((c) => c.startsWith('or:')))).toEqual([]);
   expect(tq.some((q) => q.includes(`eq:["created_by","${U}"]`))).toBe(true);
   expect(tq.some((q) => q.includes(`in:["id",["${T2}"]]`))).toBe(true);
-  expect(tq.some((q) => q.includes(`in:["parent_id",["${T2}"]]`))).toBe(true);
+  expect(tq.some((q) => q.includes(`in:["parent_id",["${T2}"]]`))).toBe(false); // L3 DC-9: an events-aware app lists top-level ones only — no by-parent read
 });
 test('no co-organised tournaments: created only, as before', async () => {
   mockLog.length = 0; mockOrgs = [];

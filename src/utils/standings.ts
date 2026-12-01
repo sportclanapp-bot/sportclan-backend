@@ -585,6 +585,8 @@ export type RankExtra = {
    * USA Pickleball: point difference isn't compared across pools of unequal size.
    */
   matches?: GMatch[]; pts?: PointsModel;
+  /** P2C-12 (Dipak, 1 Dec 2026): the organiser's points added (+) or deducted (−) per team; the table's points only (never head to head). */
+  adjust?: Map<string, number>;
   /** Stage 12 · CH1: each entry's rating, for the average rating of opponents (absent = unrated). */
   ratings?: Map<string, number>;
   /**
@@ -731,6 +733,17 @@ export function buildOrder(tiebreakerRules?: any[]): Criterion[] {
  * Rank teamIds best-first using the ladder. team_id lexicographic order is the
  * final deterministic terminator so a group can never strand on a tie.
  */
+/**
+ * P2C-12 (Dipak, 1 Dec 2026) · the organiser's points adjustments on a table: a copy of `stats` with each team's
+ * points moved by its adjustment (the original map is left alone, so a caller's figures are never adjusted twice).
+ */
+export function withPointsAdjust(stats: Map<string, TeamStat>, adjust?: Map<string, number> | null): Map<string, TeamStat> {
+  if (!adjust || adjust.size === 0) return stats;
+  const out = new Map<string, TeamStat>();
+  for (const [id, st] of stats) { const d = adjust.get(id); out.set(id, d ? { ...st, points: st.points + d } : st); }
+  return out;
+}
+
 export function rankTeams(
   teamIds: string[], matches: GMatch[], tiebreakerRules?: any[], pts: PointsModel = DEFAULT_POINTS, extra: RankExtra = {},
 ): string[] {
@@ -759,7 +772,7 @@ export function rankTeamsDetailed(
   const exactNrrRuns: string[][] = [];
   const lotIndex = new Map((extra.lots ?? []).map((id, i) => [id, i]));
   const order = buildOrder(tiebreakerRules);
-  const globalStats = computeStats(teamIds, matches, undefined, pts);
+  const globalStats = withPointsAdjust(computeStats(teamIds, matches, undefined, pts), extra.adjust); // P2C-12
   let chess: ReturnType<typeof chessLog> | null = null; // Stage 12 · CH1
 
   // Stage 11 follow-up · USA Pickleball 15.B.4: the other teams' places on the
@@ -977,6 +990,7 @@ export function bestPlacedAcrossGroups(
     });
     stats = computeStats(rankedGroups.flat(), counted, undefined, extra.pts ?? DEFAULT_POINTS);
   }
+  stats = withPointsAdjust(stats, extra.adjust); // P2C-12
   const per = (id: string, f: (s: TeamStat) => number) => {
     const s = stats.get(id);
     return s && s.played > 0 ? f(s) / s.played : 0;

@@ -17,6 +17,8 @@ import {
   createEntry,
   directAddTeam,
   replaceWithdrawnTeam,
+  addPointsAdjustment,
+  removePointsAdjustment,
   updateEntry,
   approveEntries,
   getLuckyLosers,
@@ -92,6 +94,8 @@ router.delete('/:id/organisers/:userId', authenticateToken, removeTournamentOrga
 router.post('/:id/reassign-organiser', authenticateToken, reassignTournamentOrganiser);
 router.post('/:id/entries/direct', authenticateToken, directAddTeam);
 router.post('/:id/entries/:entryId/replace', authenticateToken, replaceWithdrawnTeam); // P2C-21
+router.post('/:id/points-adjustments', authenticateToken, addPointsAdjustment); // P2C-12
+router.delete('/:id/points-adjustments/:adjId', authenticateToken, removePointsAdjustment); // P2C-12
 router.post('/:id/entries/approve', authenticateToken, approveEntries); // E64-007: approve many at once
 router.post('/:id/entries', authenticateToken, createEntry);
 router.patch('/:id/entries/:entryId', authenticateToken, updateEntry);

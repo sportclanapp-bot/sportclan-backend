@@ -8,7 +8,7 @@ import { sportBoards, type SportLeaderMatch, type Board } from '../utils/sportLe
 import { hideTestFor, excludeTest, testUserIdSet } from '../utils/testContent';
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
-import { tableInputs } from '../utils/tournamentSettings';
+import { tableInputs, pointsAdjustMap, type PointAdjustment } from '../utils/tournamentSettings';
 import { rootTournamentId } from '../utils/tournamentEvents';
 import { sanitizeError } from '../utils/response';
 import { activeSportIds } from '../utils/sports';
@@ -108,6 +108,7 @@ export async function getTournamentStandings(req: Request, res: Response) {
     const teamIds = tin.teamIds;
     const stats = computeStats(teamIds, tin.matches as any, undefined, pts);
 
+    const adjustOf = pointsAdjustMap((tournament as { settings?: unknown }).settings); // P2C-12
     const table = new Map<string, {
       teamId: string; team: string; teamShort: string | null; groupLabel: string | null; withdrawn: boolean;
       played: number; won: number; lost: number; drawn: number; points: number;
@@ -128,7 +129,9 @@ export async function getTournamentStandings(req: Request, res: Response) {
       table.set(e.team_id, {
         teamId: e.team_id, team: t?.name ?? 'TBD', teamShort: t?.short_name ?? null, groupLabel: e.group_label ?? null,
         withdrawn: (e as any).status === 'withdrawn',
-        played: s.played, won: s.won, lost: s.lost, drawn: s.drawn, points: s.points,
+        // P2C-12: the organiser's points adjustment is in the points, and shown beside them.
+        played: s.played, won: s.won, lost: s.lost, drawn: s.drawn, points: s.points + (adjustOf.get(e.team_id) ?? 0),
+        ...(adjustOf.get(e.team_id) ? { points_adjust: adjustOf.get(e.team_id) } : {}),
         scored: s.scored, conceded: s.conceded, diff: s.diff,
         points_for: s.rallyFor, points_against: s.rallyAgainst, points_diff: s.rallyDiff, // badminton gap 10: rally points
         noResult: s.noResult, // BUILD 4.1
@@ -277,7 +280,10 @@ export async function getTournamentStandings(req: Request, res: Response) {
     // SC-268: sport slug → the FE picks the secondary standings column
     // (NRR cricket · GD football/hockey · PD basketball · none for rally/carrom).
     if (tournament.format === 'ladder') nrrExactOrder.length = 0; // a ladder is in its positions, not ordered by run rate
-    return res.json({ standings: aliased, isCricket, sportSlug: sport?.slug ?? null, level, by_lot: byLot, ...(nrrExactOrder.length ? { nrr_exact_order: nrrExactOrder } : {}), deciders: tournament.format === 'ladder' ? [] : decided?.view ?? [], ...(bestNext ? { best_next: bestNext } : {}) });
+    // P2C-12: every adjustment with its reason, for the note under the table (everyone sees it).
+    const adjustments = ((settingsOf(tournament as { settings?: unknown }) as { pointAdjustments?: PointAdjustment[] }).pointAdjustments ?? [])
+      .map((a) => ({ id: a.id, team_id: a.team_id, points: a.points, reason: a.reason, at: a.at }));
+    return res.json({ standings: aliased, ...(adjustments.length ? { adjustments } : {}), isCricket, sportSlug: sport?.slug ?? null, level, by_lot: byLot, ...(nrrExactOrder.length ? { nrr_exact_order: nrrExactOrder } : {}), deciders: tournament.format === 'ladder' ? [] : decided?.view ?? [], ...(bestNext ? { best_next: bestNext } : {}) });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }

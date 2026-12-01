@@ -7,7 +7,7 @@
 import { supabase } from './supabase';
 import { allRows, selectAllIn } from './selectAll';
 import { fairPlayPoints, type CardEvent } from './fairPlay';
-import { settingsOf, tiebreakToken } from './tournamentSettings';
+import { settingsOf, tiebreakToken, pointsAdjustMap } from './tournamentSettings';
 import type { RankExtra } from './standings';
 
 export const usesFairPlay = (rules: unknown): boolean =>
@@ -60,5 +60,6 @@ export async function rankExtrasFor(
     } catch { /* no seeds: the team id decides, as before */ }
   }
   const lots = settingsOf(t as { settings?: unknown }).lots ?? {};
-  return (group) => ({ ...(fairPlay ? { fairPlay } : {}), ...(ratings ? { ratings } : {}), ...(seeds ? { seeds } : {}), ...(lots[group ?? ''] ? { lots: lots[group ?? ''] } : {}) });
+  const adjust = pointsAdjustMap((t as { settings?: unknown }).settings); // P2C-12
+  return (group) => ({ ...(adjust.size ? { adjust } : {}), ...(fairPlay ? { fairPlay } : {}), ...(ratings ? { ratings } : {}), ...(seeds ? { seeds } : {}), ...(lots[group ?? ''] ? { lots: lots[group ?? ''] } : {}) });
 }

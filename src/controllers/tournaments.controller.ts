@@ -1,6 +1,7 @@
+import { randomUUID } from 'crypto';
 import { inBackground } from '../utils/background';
 import { matchSideNames } from '../utils/matchNames';
-import { sportKeyOf, storedPoints, pointsPresetFor, type TournamentSettings, type Replacement } from '../utils/tournamentSettings';
+import { sportKeyOf, storedPoints, pointsPresetFor, type TournamentSettings, type Replacement, type PointAdjustment } from '../utils/tournamentSettings';
 import { requestKeyOf, isUniqueClash } from '../utils/idempotency';
 import { swissMaxRounds, swissDefaultTiebreaks } from '../utils/tournamentSettings';
 import { deleteMatching, deleteWithReason } from '../utils/softDelete';
@@ -68,7 +69,7 @@ import { validateSportForCreate } from '../utils/sports';
 import { allRows, selectAll, selectAllIn, IN_CHUNK } from '../utils/selectAll';
 import { backNext, backRoundName, backRounds, loserTarget, scheduleRound, deScheduleShape, backByes } from '../utils/doubleElim'; // Stage 11 · PB4; N-R7-253 the back draw on the schedule; N-R7-259 its byes
 import { isValidTournamentFormat, TOURNAMENT_FORMATS, LIMITS, isCount, firstTooLong, firstInvalidUrl, firstDisallowedImageUrl } from '../utils/validation';
-import { rankTeams, rankTeamsDetailed, computeStats, pointsFor, bestPlacedAcrossGroups, openKnockoutPlaces, bestNextCount, groupsKnockoutSize, type PointsModel } from '../utils/standings';
+import { rankTeams, rankTeamsDetailed, computeStats, pointsFor, bestPlacedAcrossGroups, openKnockoutPlaces, bestNextCount, groupsKnockoutSize, withPointsAdjust, type PointsModel } from '../utils/standings';
 import { placeGroupTiersApart, crossGroupFirstRound, type ByeMove } from '../utils/koFirstRound';
 import { writeSettings } from '../utils/settingsKeys';
 import { awardsProfanity } from '../utils/awardWords';
@@ -91,7 +92,7 @@ import { notifyUnlessBlocked, notifyUsers, matchAudienceIds } from '../utils/not
 import { followFields, tournamentFollowerIds, notifyFollowers, teamFollowerIds } from '../utils/follows';
 import { possessive } from '../utils/possessive';
 import { TOURNAMENT_STATUSES, ALL_LIST_ORDER, bucketSlices, listStatusFilter, tournamentNameRefusal, tournamentDetailsRefusal } from '../utils/tournamentRules';
-import { settingsRefusal, storedSettings, settingsOf, tiebreakRefusal, storedTiebreaks, changedDrawKey, categoryProblem, swissCreateRefusal, ladderCreateRefusal, swissRoundsProblem, tableInputs, withdrawnRule, deletedWithdrawn, amateurDeclarationRefusal, waitlistOn } from '../utils/tournamentSettings';
+import { settingsRefusal, storedSettings, settingsOf, tiebreakRefusal, storedTiebreaks, changedDrawKey, categoryProblem, swissCreateRefusal, ladderCreateRefusal, swissRoundsProblem, tableInputs, withdrawnRule, deletedWithdrawn, pointsAdjustMap, pointAdjustRefusal, amateurDeclarationRefusal, waitlistOn } from '../utils/tournamentSettings';
 import { CONSOLATION_ONLY, consolationWaiting, drawLinkProblem, enterInto, luckyLosers, onKnockoutDecided, qualifyingPending } from '../utils/drawLinks';
 import { promoteWaitlist } from '../utils/waitlist';
 import { tellOrganisers } from '../utils/organiserNotices';
@@ -1634,6 +1635,91 @@ export async function replaceWithdrawnTeam(req: Request, res: Response) {
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }
+}
+
+/**
+ * P2C-12 (Dipak, 1 Dec 2026) · the organiser adds (+) or deducts (−) table points, with a reason everyone sees
+ * (an ineligible player, a slow over rate, misconduct). Stored in settings.pointAdjustments; every table, the league
+ * champion, the knockout seeding and best next-placed use it (rankExtrasFor). Not for a knockout; not once a
+ * tournament is finished, nor once a groups → knockout's knockout is drawn (the groups are over).
+ * POST /tournaments/:id/points-adjustments { team_id, points, reason } · DELETE /tournaments/:id/points-adjustments/:adjId
+ */
+async function pointsAdjustGuard(id: string, userId: string): Promise<{ status: number; body: Record<string, unknown> } | { t: { id: string; name?: string | null; format?: string | null; status?: string | null } }> {
+  const { data: t } = await supabase.from('tournaments').select('id, name, format, status').eq('id', id).maybeSingle();
+  if (!t) return { status: 404, body: { error: 'Tournament not found' } };
+  if (!(await isTournamentOrganiser(id, userId))) return { status: 403, body: { error: 'Only an organiser can change table points.' } };
+  if (!['league', 'round_robin', 'groups_knockout', 'swiss', 'box'].includes(String(t.format))) return { status: 409, body: { error: 'Points are adjusted on a table — this tournament has none.', code: 'NO_TABLE' } };
+  if (t.status === 'completed' || t.status === 'cancelled') return { status: 409, body: { error: 'The tournament is finished, so its table is fixed.', code: 'TOURNAMENT_FINISHED' } };
+  if (t.format === 'groups_knockout') {
+    const { data: ko1 } = await supabase.from('matches').select('team_a_id, team_b_id').eq('tournament_id', id).is('group_label', null).is('bracket', null).eq('round', 1);
+    if ((ko1 ?? []).some((k) => k.team_a_id || k.team_b_id)) return { status: 409, body: { error: 'The knockout is drawn, so the group tables are fixed.', code: 'KO_DRAWN' } };
+  }
+  return { t };
+}
+
+export async function addPointsAdjustment(req: Request, res: Response) {
+  const userId = req.userId;
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+  try {
+    const id = String(req.params.id);
+    const { team_id, points, reason } = req.body || {};
+    const g = await pointsAdjustGuard(id, userId);
+    if (!('t' in g)) return res.status(g.status).json(g.body);
+    if (!team_id || !isUuid(team_id)) return res.status(400).json({ error: 'Pick the team.', code: 'TEAM_REQUIRED' });
+    const why = pointAdjustRefusal(points, reason);
+    if (why) return res.status(400).json({ error: why, code: 'INVALID_ADJUSTMENT' });
+    const { data: entry } = await supabase.from('tournament_entries').select('status, team:teams!team_id(name)').eq('tournament_id', id).eq('team_id', team_id).maybeSingle();
+    if (!entry || (entry.status !== 'approved' && entry.status !== 'withdrawn')) return res.status(404).json({ error: 'That team isn’t on this tournament’s table.', code: 'NOT_ENTERED' });
+    const adj: PointAdjustment = { id: randomUUID(), team_id, points: Number(points), reason: String(reason).trim(), at: new Date().toISOString(), by: userId };
+    const w = await writeSettings(id, (cur) => ({ ...cur, pointAdjustments: [...((cur as { pointAdjustments?: PointAdjustment[] }).pointAdjustments ?? []), adj] } as TournamentSettings), { columns: { updated_at: adj.at } });
+    if (!w.ok) return res.status(409).json({ error: 'The tournament changed meanwhile — try again.', code: 'CONFLICT' });
+    // the team is told (best effort); the table moves at once
+    try {
+      const teamName = (Array.isArray(entry.team) ? entry.team[0]?.name : (entry.team as { name?: string } | null)?.name) ?? 'Your team';
+      const { data: members } = await supabase.from('team_members').select('user_id').eq('team_id', team_id);
+      const n = Number(points); const pts = `${Math.abs(n)} point${Math.abs(n) === 1 ? '' : 's'}`;
+      await notifyUsers(((members ?? []) as Array<{ user_id: string }>).map((x) => x.user_id), {
+        type: 'tournament_updated', title: n > 0 ? 'Points added' : 'Points deducted',
+        body: `${teamName}: ${n > 0 ? '+' : '−'}${pts} in ${g.t.name ?? 'the tournament'} · ${adj.reason}`,
+        data: { tournamentId: id, teamId: team_id },
+      }, { actorId: userId });
+    } catch { /* best effort */ }
+    await refreshAfterTableChange(id); // before the answer: the table and any champion are current
+    return res.json({ adjustment: adj });
+  } catch {
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+}
+
+export async function removePointsAdjustment(req: Request, res: Response) {
+  const userId = req.userId;
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+  try {
+    const id = String(req.params.id); const adjId = String(req.params.adjId);
+    const g = await pointsAdjustGuard(id, userId);
+    if (!('t' in g)) return res.status(g.status).json(g.body);
+    let found = false;
+    const w = await writeSettings(id, (cur) => {
+      const list = (cur as { pointAdjustments?: PointAdjustment[] }).pointAdjustments ?? [];
+      found = list.some((a) => a.id === adjId);
+      if (!found) return null;
+      const rest = list.filter((a) => a.id !== adjId);
+      const out = { ...cur } as TournamentSettings & { pointAdjustments?: PointAdjustment[] };
+      if (rest.length) out.pointAdjustments = rest; else delete out.pointAdjustments;
+      return out;
+    }, { columns: { updated_at: new Date().toISOString() } });
+    if (!found) return res.status(404).json({ error: 'That adjustment isn’t there any more.', code: 'NOT_FOUND' });
+    if (!w.ok) return res.status(409).json({ error: 'The tournament changed meanwhile — try again.', code: 'CONFLICT' });
+    await refreshAfterTableChange(id); // before the answer: the table and any champion are current
+    return res.json({ ok: true });
+  } catch {
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+}
+
+/** P2C-12: a league whose every fixture is played may now have another champion — the same check a last result runs. */
+async function refreshAfterTableChange(id: string): Promise<void> {
+  try { await crownLeagueChampion(id); } catch { /* best effort */ }
 }
 
 /**
@@ -4868,7 +4954,7 @@ export async function maybeSeedKnockout(tournamentId: string): Promise<void> {
   // SC-89: rank each group with the full tiebreak ladder (points -> head-to-head
   // -> score-diff -> score-scored -> team_id), honouring the tournament's
   // configured tiebreaker_rules when set. team_id terminator = no strand.
-  const globalStats = computeStats(Object.keys(nameOf), tableMatches, undefined, pts);
+  const globalStats = withPointsAdjust(computeStats(Object.keys(nameOf), tableMatches, undefined, pts), pointsAdjustMap((trow as any)?.settings)); // P2C-12
   const ptsOf = (id: string) => globalStats.get(id)?.points ?? 0;
 
   // ranks[r] = every team that finished position r (0-based) in its group.

@@ -500,6 +500,8 @@ export type TournamentSettings = {
   withdrawnResults?: 'delete' | 'keep' | 'halfway';
   /** P2C-21 · replacement teams (written by their own endpoint, kept as stored): `out` withdrew, `in` took its `fixtures` remaining fixtures. */
   replacements?: Replacement[];
+  /** P2C-12 · the organiser's points added / deducted (written by their own endpoint, kept as stored). */
+  pointAdjustments?: PointAdjustment[];
   /** Stage 8 · F7: awards the organiser gives (any number): best player, best keeper… */
   awards?: PickedAward[];
   /** Stage 8 · F8: teams still level after every tie-break, in the order a draw of lots put them (by group label, '' for one table). */
@@ -922,7 +924,7 @@ export function settingsOf(t: { settings?: unknown } | null | undefined): Tourna
   return (s && typeof s === 'object' && !Array.isArray(s) ? s : { v: 1 }) as TournamentSettings;
 }
 
-const KNOWN_KEYS = new Set(['v', 'points', 'bestThirds', 'seeding', 'walkoverScore', 'restMinutes', 'entry', 'thirdPlace', 'separateClubs', 'category', 'swiss', 'graceMinutes', 'minPlayers', 'tieFallback', 'withdrawnResults', 'awards', 'lots', 'deciders', 'bestNext', 'discipline', 'squad', 'waitlist', 'qualifying', 'consolation', 'ladder', 'box', 'directSeeds', 'doubleElim', 'genderMarks', 'replacements']); // Stage 14 follow-up: genderMarks (kept as stored; written by its own endpoint)
+const KNOWN_KEYS = new Set(['v', 'points', 'bestThirds', 'seeding', 'walkoverScore', 'restMinutes', 'entry', 'thirdPlace', 'separateClubs', 'category', 'swiss', 'graceMinutes', 'minPlayers', 'tieFallback', 'withdrawnResults', 'awards', 'lots', 'deciders', 'bestNext', 'discipline', 'squad', 'waitlist', 'qualifying', 'consolation', 'ladder', 'box', 'directSeeds', 'doubleElim', 'genderMarks', 'replacements', 'pointAdjustments']); // Stage 14 follow-up: genderMarks (kept as stored; written by its own endpoint)
 
 /** Why a settings object (whole, or a partial edit of one) can't be stored. */
 export function settingsRefusal(sport: string | null | undefined, format: string | null | undefined, s: unknown): Refusal | null {
@@ -1191,6 +1193,30 @@ function stage8Refusal(format: string | null | undefined, o: Record<string, any>
 
 /** P2C-21 (Dipak, 1 Dec 2026) · a replacement: the team that took a withdrawn team's remaining fixtures. */
 export type Replacement = { out: string; in: string; at: string; fixtures: number; by?: string };
+
+/** P2C-12 (Dipak, 1 Dec 2026) · an organiser's points adjustment: + adds, − deducts, with the reason shown to everyone. */
+export type PointAdjustment = { id: string; team_id: string; points: number; reason: string; at: string; by?: string };
+
+/** P2C-12 · each team's total adjustment (teams with none are left out). */
+export function pointsAdjustMap(settings: unknown): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const a of ((settings as { pointAdjustments?: PointAdjustment[] } | null)?.pointAdjustments ?? [])) {
+    const n = Number(a?.points);
+    if (!a?.team_id || !Number.isFinite(n) || n === 0) continue;
+    out.set(a.team_id, (out.get(a.team_id) ?? 0) + n);
+  }
+  for (const [k, v] of out) if (v === 0) out.delete(k);
+  return out;
+}
+
+/** P2C-12 · why an adjustment can't be stored (null = fine). Points: whole or half, not 0; a reason of 3+ letters. */
+export function pointAdjustRefusal(points: unknown, reason: unknown): string | null {
+  const n = typeof points === 'number' ? points : Number.NaN;
+  if (!Number.isFinite(n) || n === 0 || Math.round(n * 2) !== n * 2) return 'Points are a whole or half number, more or less than 0.';
+  if (typeof reason !== 'string' || reason.trim().length < 3) return 'Say why (a few words everyone will see).';
+  if (reason.trim().length > 300) return 'Keep the reason under 300 characters.';
+  return null;
+}
 
 type TableMatch = { team_a_id?: string | null; team_b_id?: string | null; status?: string | null; score_summary?: unknown };
 

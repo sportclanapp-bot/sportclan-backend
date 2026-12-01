@@ -248,7 +248,8 @@ export function outBatterOf(p: { batsman_id?: unknown; batsman_name?: unknown; o
  * the wicket, `is_extra` (no further ball), says `off`.
  * Off a wide a batter can be stumped, run out, out hit wicket or obstructing the field; off a no-ball
  * run out, obstructing the field or hit the ball twice (P2-001, Laws 21.18 / 22.7; handled the ball is
- * part of obstructing since 2017). Only a run-out or (E64 final 39) obstructing the field can be of the non-striker.
+ * part of obstructing since 2017). Only a run-out or (E64 final 39) obstructing the field — and (L3 FF-N5) handled the
+ * ball — can be of the non-striker.
  * Null when the wicket is possible.
  */
 export type WicketOff = 'wide' | 'no_ball' | 'bye' | 'leg_bye';
@@ -287,12 +288,12 @@ export function offBallTitle(kind: unknown): string {
  * E64 final 39 (Dipak, 1 Dec 2026): the pad asks "which batter?" for a run-out (off any ball) and for obstructing the
  * field; every other wicket is the striker's. E64 final fixes 52 (Dipak, 1 Dec 2026): obstructing off ANY ball — a
  * fair ball, a wide, a no-ball (a free hit too), byes / leg-byes — not only while running byes / leg-byes.
- * (`off` is kept in the signature for the callers; no kind it asks for depends on it now.)
+ * L3 FF-N5: handled the ball too (part of obstructing the field since 2017 — either batter can do it).
+ * L3 FF-N6: which ball it came off no longer matters, so it isn't a parameter.
  */
-export function asksWhichBatter(kind: unknown, off: WicketOff | null | undefined): boolean {
-  void off;
+export function asksWhichBatter(kind: unknown): boolean {
   const k = String(kind ?? '').toLowerCase().replace(/[^a-z]/g, '');
-  return k === 'runout' || k === 'obstructingthefield';
+  return k === 'runout' || k === 'obstructingthefield' || k === 'handledtheball';
 }
 export function wicketShapeProblem(p: { wicket_type?: unknown; off?: unknown; batsman_id?: unknown; non_striker_id?: unknown; out_batsman_id?: unknown; is_extra?: unknown } | null | undefined): string | null {
   const k = String(p?.wicket_type ?? '').toLowerCase().replace(/[^a-z]/g, '');
@@ -304,15 +305,17 @@ export function wicketShapeProblem(p: { wicket_type?: unknown; off?: unknown; ba
   if (p?.out_batsman_id != null) {
     // E64 final 39 (Dipak, 1 Dec 2026): obstructing the field can be of either batter too (the pad asks it off any
     // ball since final fixes 52); an older app sends no out_batsman_id and the striker is out, as before.
+    // L3 FF-N5: handled the ball (part of obstructing since 2017) as obstructing — new apps only, both batters named.
     const obstructing = k === 'obstructingthefield';
-    if (k !== 'runout' && !obstructing) return 'Only a run-out or obstructing the field can be of the batter at the other end.';
-    if (typeof p.out_batsman_id !== 'string' || !p.out_batsman_id || p.out_batsman_id === p.batsman_id) return obstructing ? 'Name the batter at the other end who was out obstructing the field.' : 'Name the batter at the other end who was run out.';
+    const handled = k === 'handledtheball';
+    if (k !== 'runout' && !obstructing && !handled) return 'Only a run-out, obstructing the field or handled the ball can be of the batter at the other end.';
+    if (typeof p.out_batsman_id !== 'string' || !p.out_batsman_id || p.out_batsman_id === p.batsman_id) return obstructing ? 'Name the batter at the other end who was out obstructing the field.' : handled ? 'Name the batter at the other end who handled the ball.' : 'Name the batter at the other end who was run out.';
     // L3 FB-N2: the batter named is the one at the other end. Obstructing (new with decision 39, whose apps send both
     // batters on every ball) must name both; a run-out is checked whenever the ball names the non-striker (apps from
     // F141 to N-R7-269 sent a run-out's out_batsman_id with no non_striker_id, and are still taken).
     const nonStriker = typeof p.non_striker_id === 'string' && p.non_striker_id ? p.non_striker_id : null;
-    if (obstructing && (!nonStriker || typeof p.batsman_id !== 'string' || !p.batsman_id)) return 'Name both batters for obstructing the field by the batter at the other end.';
-    if (nonStriker && p.out_batsman_id !== nonStriker) return obstructing ? 'The batter out obstructing the field is the striker or the non-striker.' : 'The batter run out is the striker or the non-striker.';
+    if ((obstructing || handled) && (!nonStriker || typeof p.batsman_id !== 'string' || !p.batsman_id)) return obstructing ? 'Name both batters for obstructing the field by the batter at the other end.' : 'Name both batters for handled the ball by the batter at the other end.';
+    if (nonStriker && p.out_batsman_id !== nonStriker) return obstructing ? 'The batter out obstructing the field is the striker or the non-striker.' : handled ? 'The batter out handled the ball is the striker or the non-striker.' : 'The batter run out is the striker or the non-striker.';
   }
   return null;
 }
@@ -322,10 +325,12 @@ export function wicketShapeProblem(p: { wicket_type?: unknown; off?: unknown; ba
  * total, the batter and the bowler, like runs off the bat. Only a run-out
  * carries them (`payload.runs`, a whole number, 0 or more); any other
  * wicket's runs are 0.
+ * E64 final fixes L3 FF-S1 (Dipak, 1 Dec 2026: correct runs): obstructing the field off a fair ball carries them too
+ * (off a wide / no-ball they ride on the extra, off byes / leg-byes on the bye). Older apps sent none: unchanged.
  */
 export function wicketRuns(p: { wicket_type?: unknown; type?: unknown; runs?: unknown } | null | undefined): number {
   const k = String(p?.wicket_type ?? p?.type ?? '').toLowerCase().replace(/[^a-z]/g, '');
-  if (k !== 'runout') return 0;
+  if (k !== 'runout' && k !== 'obstructingthefield') return 0;
   const n = Number(p?.runs ?? 0);
   return Number.isInteger(n) && n > 0 ? n : 0;
 }
@@ -521,7 +526,7 @@ export function powerplayState(
     if ((p.team_side === 'B' ? 'B' : 'A') !== side) continue;
     if (ev.event_type !== 'ball' && ev.event_type !== 'extra' && ev.event_type !== 'wicket') continue;
     if (balls >= limit) break;
-    runs += (ev.event_type === 'wicket' ? wicketRuns(p) : Math.max(0, Number(p.runs ?? 0) || 0)) + penaltyRunsOf(p); // BUILD 3.14: a roof penalty · audit #48: a wicket's runs only on a run-out
+    runs += (ev.event_type === 'wicket' ? wicketRuns(p) : Math.max(0, Number(p.runs ?? 0) || 0)) + penaltyRunsOf(p); // BUILD 3.14: a roof penalty · audit #48: a wicket's runs only on a run-out (+ obstructing, L3 FF-S1)
     if (ev.event_type === 'wicket' && isDismissal(p.wicket_type ?? p.type)) wickets += 1;
     if (isBallOfOver(ev.event_type, ev.payload)) balls += 1;
   }

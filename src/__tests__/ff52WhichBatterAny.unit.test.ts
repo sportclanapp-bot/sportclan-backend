@@ -16,7 +16,7 @@ jest.mock('../utils/supabase', () => ({ get supabase() { return db.client; } }))
 jest.mock('../utils/sportCache', () => ({ ...jest.requireActual('../utils/sportCache'), getSport: jest.fn(async () => ({ slug: 'cricket', is_active: true })) }));
 // eslint-disable-next-line import/first
 import { aggregateCricketPlayers, validateScoringEvent } from '../controllers/scoring.controller';
-import { sideTotals, freeHitNext, asksWhichBatter } from '../utils/cricketRules';
+import { sideTotals, freeHitNext, asksWhichBatter as asksRule } from '../utils/cricketRules';
 import { timelineLine } from '../utils/commentary';
 
 const S = 'bat-s', N = 'bat-n', BW = 'bowl-1';
@@ -25,15 +25,16 @@ const ev = (event_type: string, p: Record<string, unknown>) => ({ event_type, pa
 const natOut = { wicket_type: 'obstructing_the_field', out_batsman_id: N, out_batsman_name: 'Nat' };
 const line = (evs: unknown[], id: string) => aggregateCricketPlayers(evs as never)[id]!;
 
-test('the shared rule: which batter is asked for obstructing off every ball (and a run-out); no other kind', () => {
-  for (const off of [null, 'wide', 'no_ball', 'bye', 'leg_bye'] as const) {
-    expect(asksWhichBatter('obstructing_the_field', off)).toBe(true);
-    expect(asksWhichBatter('run_out', off)).toBe(true);
-  }
-  expect(asksWhichBatter('stumped', 'wide')).toBe(false);
-  expect(asksWhichBatter('hit_the_ball_twice', 'no_ball')).toBe(false);
-  expect(asksWhichBatter('handled_the_ball', null)).toBe(false);
-  expect(asksWhichBatter('caught', null)).toBe(false);
+// L3 FF-N6: the ball is no parameter (it doesn't matter); L3 FF-N5: handled the ball asks too (was false here).
+// (Called through a loose type, so the same lines compile against the rule before FF-N6.)
+const asksWhichBatter = asksRule as unknown as (kind: unknown) => boolean;
+test('the shared rule: which batter is asked for obstructing (off every ball), a run-out and handled the ball; no other kind', () => {
+  expect(asksWhichBatter('obstructing_the_field')).toBe(true);
+  expect(asksWhichBatter('run_out')).toBe(true);
+  expect(asksWhichBatter('handled_the_ball')).toBe(true);
+  expect(asksWhichBatter('stumped')).toBe(false);
+  expect(asksWhichBatter('hit_the_ball_twice')).toBe(false);
+  expect(asksWhichBatter('caught')).toBe(false);
 });
 
 test('a fair ball: Nat out (no ball faced), Sam faced the dot ball and is not out; 0 runs, 1 ball, 1 wicket; Bo 1 ball, 0 runs, no wicket', () => {

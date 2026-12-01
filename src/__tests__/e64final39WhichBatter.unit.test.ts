@@ -28,7 +28,7 @@ test('the rule: obstructing the field can name the non-striker (off byes, leg-by
   expect(wicketShapeProblem({ ...base, ...nonStrikerOut, off: 'bye', out_batsman_id: S })).toBe('Name the batter at the other end who was out obstructing the field.');
   expect(wicketShapeProblem({ ...base, ...nonStrikerOut, off: 'bye', out_batsman_id: 'someone-else' })).toBe('The batter out obstructing the field is the striker or the non-striker.');
   // still only a run-out or obstructing can be of the other batter
-  expect(wicketShapeProblem({ ...base, wicket_type: 'caught', out_batsman_id: N })).toBe('Only a run-out or obstructing the field can be of the batter at the other end.');
+  expect(wicketShapeProblem({ ...base, wicket_type: 'caught', out_batsman_id: N })).toBe('Only a run-out, obstructing the field or handled the ball can be of the batter at the other end.'); // L3 FF-N5
 });
 
 test.each([['B', 'bye'], ['Lb', 'leg_bye']])('%s: 1 run, then the NON-STRIKER out obstructing: Nat out, Sam faced (not out); 1 extra, 1 ball, 1 wicket; not the bowler\'s', (type, off) => {

@@ -31,6 +31,17 @@ test('too few play days in the dates: refused for capacity, as a short window is
   expect(r.ok).toBe(false);
 });
 
+test('F-R1-14: no date of the tournament is a play day — the refusal says so (not "the window is too short")', () => {
+  const one = buildSchedule(fx, { ...cfg, startDateYmd: '2026-12-09', endDateYmd: '2026-12-09', playDays: [0, 6] }) as { ok: false; error: string };
+  expect(one.ok).toBe(false);
+  expect(one.error).toBe('The tournament is one day, a Wed, but it plays only on Sat, Sun. Set an end date that takes in a play day, or change Plays on.');
+  const week = buildSchedule(fx, { ...cfg, startDateYmd: '2026-12-07', endDateYmd: '2026-12-11', playDays: [0, 6] }) as { ok: false; error: string };
+  expect(week.error).toBe('None of the tournament’s days is a play day (Sat, Sun). Move the dates or change Plays on.');
+  // a play day in the dates but hours too short: the window message as before
+  const short = buildSchedule(fx, { ...cfg, dailyEndMin: 9 * 60 + 30, playDays: [0, 6] }) as { ok: false; error: string };
+  expect(short.error).toMatch(/daily window is too short/);
+});
+
 test('the unbounded fallback still fits everything on the play days', () => {
   const r = buildSchedule(fx, { ...cfg, bounded: false, endDateYmd: null, playDays: [3] }) as { ok: true; assignments: Map<string, { scheduled_at: string }> };
   expect(r.ok).toBe(true);

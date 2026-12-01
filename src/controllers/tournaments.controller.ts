@@ -1308,7 +1308,7 @@ export type EntryVerdict = { team_id: string; ok: boolean; code: string | null; 
  * itself makes, in its order (as the captain asking, or as the organiser
  * adding). Shared by POST /:id/entry-check and GET /code/:code/teams.
  */
-async function entryVerdicts(tournament: EntryTournament, ids: string[], asOrganiser: boolean, userId: string): Promise<EntryVerdict[]> {
+async function entryVerdicts(tournament: EntryTournament, ids: string[], asOrganiser: boolean, userId: string, late = false): Promise<EntryVerdict[]> {
   // 7 Oct 2026: every query is made once for all the teams (about eight, most
   // in parallel), and each team is then judged in memory by the entry's own
   // rules in the entry's order. One team at a time took ~0.45 s per team on
@@ -1395,7 +1395,7 @@ async function entryVerdicts(tournament: EntryTournament, ids: string[], asOrgan
       return no(teamId, 'TOURNAMENT_FINISHED', t.status === 'completed' ? 'This tournament is finished.' : 'This tournament was cancelled.');
     }
     if (!asOrganiser && t.registration_deadline && new Date(t.registration_deadline) < new Date()) return no(teamId, 'REGISTRATION_CLOSED', 'Registration closed');
-    if (t.fixtures_generated && !swissTakesLateEntries(t as never)) return no(teamId, 'REGISTRATION_CLOSED', 'Registration is closed — the bracket has already been generated.'); // Stage 12 · CH2
+    if (t.fixtures_generated && !late && !swissTakesLateEntries(t as never)) return no(teamId, 'REGISTRATION_CLOSED', 'Registration is closed — the bracket has already been generated.'); // Stage 12 · CH2 · F-R1-16: a late entry draws again
     if (!team) return no(teamId, 'TEAM_NOT_FOUND', 'Team not found');
     if (t.sport_id && team.sport_id && team.sport_id !== t.sport_id) {
       return no(teamId, 'WRONG_SPORT', sportName ? `This is a ${sportName} tournament — enter a ${sportName} team.` : 'This tournament is for another sport — enter a team of its sport.');
@@ -1444,14 +1444,15 @@ export async function entryCheck(req: Request, res: Response) {
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
   try {
     const { id } = req.params;
-    const body = (req.body ?? {}) as { team_ids?: unknown; as?: unknown };
+    const body = (req.body ?? {}) as { team_ids?: unknown; as?: unknown; late?: unknown };
     const ids = Array.isArray(body.team_ids) ? body.team_ids.filter((x): x is string => typeof x === 'string' && isUuid(x)) : [];
     if (ids.length === 0) return res.status(400).json({ error: 'Send at least one team id.', code: 'BAD_TEAM_IDS' });
     const asOrganiser = body.as === 'organiser';
     const { data: tournament } = await supabase.from('tournaments').select(ENTRY_TOURNAMENT_COLS).eq('id', id).maybeSingle();
     if (!tournament) return res.status(404).json({ error: 'Tournament not found' });
     if (asOrganiser && !(await isTournamentOrganiser(id, userId))) return res.status(403).json({ error: 'Only the organiser can check teams to add.' });
-    const teams = await entryVerdicts(tournament as EntryTournament, ids, asOrganiser, userId);
+    // F-R1-16: an organiser's late entry (the draw is made again with it) — judged as if not drawn yet
+    const teams = await entryVerdicts(tournament as EntryTournament, ids, asOrganiser, userId, asOrganiser && body.late === true);
     return res.json({ teams });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });

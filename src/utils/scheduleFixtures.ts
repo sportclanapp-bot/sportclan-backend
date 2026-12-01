@@ -146,6 +146,19 @@ export function buildSchedule(fixtures: FixtureShape[], cfg: SchedulingConfig): 
   }
   const totalTimeSlots = timeSlotMeta.length;
 
+  // R1 phone run F-R1-14: every date of the tournament is a day it doesn't play on (a single Wednesday, Sat + Sun only) —
+  // say that, not that the hours are too short
+  if (totalTimeSlots < 1 && playSet && cfg.bounded && cfg.endDateYmd && !Array.from({ length: days }, (_, i) => i).some(isPlayDay)) {
+    const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const on = [1, 2, 3, 4, 5, 6, 0].filter((d) => playSet.has(d)).map((d) => WD[d]).join(', ');
+    return {
+      ok: false,
+      code: 'CAPACITY',
+      error: days === 1
+        ? `The tournament is one day, a ${WD[new Date(`${cfg.startDateYmd}T00:00:00Z`).getUTCDay()]}, but it plays only on ${on}. Set an end date that takes in a play day, or change Plays on.`
+        : `None of the tournament’s days is a play day (${on}). Move the dates or change Plays on.`,
+    };
+  }
   if (totalTimeSlots < 1) {
     return {
       ok: false,

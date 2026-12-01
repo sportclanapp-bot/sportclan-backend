@@ -6,6 +6,7 @@ import { bulkTeams } from '../controllers/bulkAdd.controller'; // P2C-1
 import { myFee, feeClaims, claimPaid, confirmPaid, rejectPaid } from '../controllers/fees.controller'; // P2C-17
 import { setWatchLink } from '../controllers/watch.controller'; // P2C-19
 import { redraw } from '../controllers/redraw.controller';
+import { lateEntry } from '../controllers/lateEntry.controller'; // F-R1-16
 import { listAnnouncements, postAnnouncement, deleteAnnouncement } from '../controllers/announcements.controller';
 import { followTournament, unfollowTournament } from '../controllers/follows.controller';
 import { getSquad, setSquad, checkSquadPlayer, setSquadLock, getDiscipline } from '../controllers/squads.controller';
@@ -87,6 +88,7 @@ router.post('/:id/events', authenticateToken, addEvents); // badminton gap 1
 router.patch('/:id/fixtures', authenticateToken, updateFixtures);
 router.post('/:id/generate-fixtures', authenticateToken, generateFixtures);
 router.post('/:id/redraw', authenticateToken, redraw); // badminton 7.13
+router.post('/:id/late-entry', authenticateToken, lateEntry); // F-R1-16: a late team, the draw made again
 router.get('/:id/analytics', authenticateToken, getTournamentAnalytics);
 router.get('/:id/standings', authenticateToken, getTournamentStandings);
 router.get('/:id/top-performers', authenticateToken, getTournamentTopPerformers);

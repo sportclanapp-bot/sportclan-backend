@@ -9,7 +9,20 @@ describe('test target (audit #150)', () => {
     expect(() => resolveBase({ SC_BASE: 'https://sportclan-backend.onrender.com' } as NodeJS.ProcessEnv)).toThrow(/Refusing/);
   });
   it('allows live only with SC_LIVE=1', () => {
-    expect(resolveBase({ SC_BASE: 'https://sportclan-backend.onrender.com/', SC_LIVE: '1' } as NodeJS.ProcessEnv)).toBe('https://sportclan-backend.onrender.com');
+    expect(resolveBase({ SC_BASE: 'https://sportclan-backend.onrender.com/', SC_LIVE: '1' } as NodeJS.ProcessEnv, () => undefined)).toBe('https://sportclan-backend.onrender.com');
+  });
+  it('Dipak 1 Dec 2026: the default is exactly the local backend on port 4100', () => {
+    expect(LOCAL_BASE).toBe('http://localhost:4100');
+    expect(isLocalBase(resolveBase({} as NodeJS.ProcessEnv))).toBe(true);
+  });
+  it('SC_TARGET=live reaches live and prints the loud warning; local never warns', () => {
+    let said = '';
+    expect(resolveBase({ SC_BASE: 'https://sportclan-backend.onrender.com', SC_TARGET: 'live' } as NodeJS.ProcessEnv, (m) => { said += m; })).toBe('https://sportclan-backend.onrender.com');
+    expect(said).toMatch(/LIVE TARGET/);
+    said = '';
+    resolveBase({ SC_BASE: 'http://localhost:4100' } as NodeJS.ProcessEnv, (m) => { said += m; });
+    expect(said).toBe('');
+    expect(() => resolveBase({ SC_BASE: 'https://sportclan-backend.onrender.com', SC_TARGET: 'local' } as NodeJS.ProcessEnv, () => undefined)).toThrow(/Refusing/);
   });
   it('treats localhost, 127.0.0.1 and the emulator host as local', () => {
     expect(isLocalBase('http://localhost:4100')).toBe(true);

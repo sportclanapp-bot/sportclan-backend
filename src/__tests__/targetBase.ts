@@ -1,6 +1,6 @@
 /**
  * Audit #150: the integration suites talk to the LOCAL server by default.
- * Reaching any other server (live) needs SC_LIVE=1 as well as SC_BASE, so
+ * Reaching any other server (live) needs SC_TARGET=live (or SC_LIVE=1) as well as SC_BASE, and warns loudly, so
  * `npx jest` with no settings can never write to live.
  */
 export const LOCAL_BASE = 'http://localhost:4100';
@@ -14,11 +14,23 @@ export function isLocalBase(base: string): boolean {
   }
 }
 
-export function resolveBase(env: NodeJS.ProcessEnv = process.env): string {
+/** Dipak (1 Dec 2026): live needs an explicit SC_TARGET=live (SC_LIVE=1, the older spelling, still counts). */
+export function liveAsked(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.SC_TARGET === 'live' || env.SC_LIVE === '1';
+}
+
+export function liveWarning(base: string): string {
+  const bar = '!'.repeat(72);
+  return `\n${bar}\n!!  LIVE TARGET: ${base}\n!!  This run talks to the LIVE server and the LIVE database (SC_TARGET=live).\n!!  Never run tests, seeds or SQL here unless Dipak asked for this exact check.\n${bar}\n`;
+}
+
+export function resolveBase(env: NodeJS.ProcessEnv = process.env, warn: (m: string) => void = (m) => { process.stderr.write(m); }): string {
   const base = (env.SC_BASE || LOCAL_BASE).replace(/\/+$/, '');
-  if (!isLocalBase(base) && env.SC_LIVE !== '1') {
-    throw new Error(`Refusing to run against ${base}: not a local server. Set SC_LIVE=1 too if you really mean live.`);
+  if (isLocalBase(base)) return base;
+  if (!liveAsked(env)) {
+    throw new Error(`Refusing to run against ${base}: not a local server. Set SC_TARGET=live too if you really mean live.`);
   }
+  warn(liveWarning(base));
   return base;
 }
 

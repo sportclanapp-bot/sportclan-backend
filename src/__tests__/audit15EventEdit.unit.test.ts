@@ -21,6 +21,11 @@ describe('audit #15: what an event edit may change', () => {
   });
   it('refuses moving the event to another side or player', () => {
     expect(eventEditRefusal(ball, { team_side: 'C' })?.code).toBe('FIELD_NOT_EDITABLE');
-    expect(eventEditRefusal(ball, { bowler_id: 'guest:x' })?.code).toBe('FIELD_NOT_EDITABLE');
+    // R1 phone run F-R1-21: the bowler may be put right — the shape check lets bowler_id through; editMatchEvent then
+    // refuses anyone not on the fielding side's line-up (BAD_BOWLER, kit r1_bowler.mjs); the name is never sent
+    expect(eventEditRefusal(ball, { bowler_id: 'w2' })).toBeNull();
+    expect(eventEditRefusal(ball, { bowler_name: 'Anyone' })?.code).toBe('FIELD_NOT_EDITABLE');
+    expect(eventEditRefusal(ball, { batsman_id: 'b2' })?.code).toBe('FIELD_NOT_EDITABLE');
+    expect(eventEditRefusal({ runs: 1, team_side: 'A' }, { bowler_id: 'w2' })?.code).toBe('FIELD_NOT_EDITABLE');
   });
 });

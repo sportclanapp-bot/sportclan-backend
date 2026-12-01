@@ -573,6 +573,9 @@ export function eventEditRefusal(oldPayload: unknown, changes: unknown): { error
   const entries = Object.entries(changes as Record<string, unknown>);
   if (entries.length === 0) return { error: 'Nothing to change.', code: 'BAD_CHANGES' };
   for (const [k, v] of entries) {
+    // R1 phone run F-R1-21 (P2C-6): a cricket ball's bowler may be put right (a wicket credited to the wrong bowler) —
+    // the new one is checked against the line-up in editMatchEvent; the name always comes from there, never typed
+    if (k === 'bowler_id' && 'bowler_id' in old && typeof v === 'string' && v.length > 0) continue;
     if (IDENTITY_FIELDS.has(k)) return { error: `“${k}” can’t be edited — undo the event and score it again.`, code: 'FIELD_NOT_EDITABLE' };
     if (!(k in old)) return { error: `This event has no “${k}” to edit.`, code: 'UNKNOWN_FIELD' };
     const was = old[k];
@@ -614,6 +617,15 @@ export async function editMatchEvent(req: Request, res: Response) {
     if (refused && (refused.code === 'UNKNOWN_FIELD' || refused.code === 'FIELD_NOT_EDITABLE') && isOlderApp(req)) { const u = updateRequired('edit this event'); return res.status(u.status).json(u.body); }
     if (refused) return res.status(400).json(refused);
     const newPayload = { ...oldPayload, ...changes };
+    // F-R1-21: a new bowler must be in the match's line-up on the fielding side (not the batting side's team_side);
+    // their name is the line-up's
+    if (typeof (changes as Record<string, unknown>).bowler_id === 'string' && (changes as Record<string, unknown>).bowler_id !== (oldPayload as Record<string, unknown>).bowler_id) {
+      const battingSide = String((oldPayload as Record<string, unknown>).team_side ?? '');
+      const { data: p } = await supabase.from('match_participants').select('user_id, team_side').eq('match_id', id).eq('user_id', String((changes as Record<string, unknown>).bowler_id)).maybeSingle();
+      if (!p || !(p as { team_side?: string }).team_side || (p as { team_side?: string }).team_side === battingSide) return res.status(400).json({ error: 'The bowler has to be a player of the fielding side in this match.', code: 'BAD_BOWLER' });
+      const { data: u } = await supabase.from('users').select('name, username').eq('id', String((changes as Record<string, unknown>).bowler_id)).maybeSingle();
+      (newPayload as Record<string, unknown>).bowler_name = (u as { name?: string | null; username?: string | null } | null)?.name ?? (u as { username?: string | null } | null)?.username ?? 'Bowler';
+    }
     // E64 final (L3 FB-N1): an edited wicket is still one that can happen — the same checks as scoring it
     // ("Nat b Bo" from an obstructing wicket edited to bowled; a kind nobody can name).
     if ((event as { event_type?: string }).event_type === 'wicket') {

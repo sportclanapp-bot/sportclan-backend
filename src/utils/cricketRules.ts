@@ -285,11 +285,14 @@ export function offBallTitle(kind: unknown): string {
 }
 /**
  * E64 final 39 (Dipak, 1 Dec 2026): the pad asks "which batter?" for a run-out (off any ball) and for obstructing the
- * field while running byes / leg-byes; every other wicket is the striker's.
+ * field; every other wicket is the striker's. E64 final fixes 52 (Dipak, 1 Dec 2026): obstructing off ANY ball — a
+ * fair ball, a wide, a no-ball (a free hit too), byes / leg-byes — not only while running byes / leg-byes.
+ * (`off` is kept in the signature for the callers; no kind it asks for depends on it now.)
  */
 export function asksWhichBatter(kind: unknown, off: WicketOff | null | undefined): boolean {
+  void off;
   const k = String(kind ?? '').toLowerCase().replace(/[^a-z]/g, '');
-  return k === 'runout' || (k === 'obstructingthefield' && (off === 'bye' || off === 'leg_bye'));
+  return k === 'runout' || k === 'obstructingthefield';
 }
 export function wicketShapeProblem(p: { wicket_type?: unknown; off?: unknown; batsman_id?: unknown; non_striker_id?: unknown; out_batsman_id?: unknown; is_extra?: unknown } | null | undefined): string | null {
   const k = String(p?.wicket_type ?? '').toLowerCase().replace(/[^a-z]/g, '');
@@ -299,8 +302,8 @@ export function wicketShapeProblem(p: { wicket_type?: unknown; off?: unknown; ba
     if (p.is_extra !== true) return 'A wicket off a wide, a no-ball, byes or leg-byes is no ball of the over.';
   }
   if (p?.out_batsman_id != null) {
-    // E64 final 39 (Dipak, 1 Dec 2026): obstructing the field can be of either batter too (the pad asks it while
-    // running byes / leg-byes); an older app sends no out_batsman_id and the striker is out, as before.
+    // E64 final 39 (Dipak, 1 Dec 2026): obstructing the field can be of either batter too (the pad asks it off any
+    // ball since final fixes 52); an older app sends no out_batsman_id and the striker is out, as before.
     const obstructing = k === 'obstructingthefield';
     if (k !== 'runout' && !obstructing) return 'Only a run-out or obstructing the field can be of the batter at the other end.';
     if (typeof p.out_batsman_id !== 'string' || !p.out_batsman_id || p.out_batsman_id === p.batsman_id) return obstructing ? 'Name the batter at the other end who was out obstructing the field.' : 'Name the batter at the other end who was run out.';

@@ -47,7 +47,17 @@ export type TeamStat = {
   oversFaced: number;
   runsConceded: number;
   oversBowled: number;
-  /** runsScored/oversFaced − runsConceded/oversBowled. null when no overs are known. */
+  /**
+   * FF-NRR (Dipak, 1 Dec 2026, option A): the same overs in whole legal balls —
+   * what the exact NRR is worked out from (oversFaced = ballsFaced / 6).
+   */
+  ballsFaced: number;
+  ballsBowled: number;
+  /**
+   * runsScored/oversFaced − runsConceded/oversBowled, for DISPLAY: the exact
+   * value rounded half away from zero to 3 decimals. null when no overs are
+   * known. Order and tie-breaks use the exact value (nrrExact), not this.
+   */
   nrr: number | null;
   /**
    * Badminton gap 10 · rally points: every game's points, won and lost (from
@@ -184,7 +194,23 @@ export function parseOversNum(x: any): number | null {
   return whole + balls / 6;
 }
 
+/**
+ * FF-NRR: overs as whole legal balls. `o.b` notation is exact (4.3 overs = 27
+ * balls); a decimal-overs value (the ball digit 6 or more, e.g. 37.8333…) is
+ * the nearest whole ball, as the chase's balls are (chaseBalls).
+ */
+export function parseOversBalls(x: any): number | null {
+  if (x == null) return null;
+  const n = Number(String(x).trim());
+  if (!Number.isFinite(n) || n < 0) return null;
+  const whole = Math.floor(n);
+  const balls = Math.round((n - whole) * 10);
+  if (balls >= 6) return Math.round(n * 6); // decimal overs, not o.b notation
+  return whole * 6 + balls;
+}
+
 type SideRuns = { runs: number; overs: number | null };
+type SideBalls = { runs: number; balls: number | null };
 
 /**
  * Runs and overs actually used by each side of a cricket fixture.
@@ -215,14 +241,25 @@ export function countsForNrr(m: GMatch): boolean {
 }
 
 export function inningsOf(m: GMatch): { a: SideRuns; b: SideRuns } {
-  const ss: any = m.score_summary ?? {};
-  const allotted = typeof m.overs === 'number' && m.overs > 0 ? m.overs : null;
+  const { a, b } = inningsBallsOf(m);
+  const side = (x: SideBalls): SideRuns => ({ runs: x.runs, overs: x.balls == null ? null : x.balls / 6 });
+  return { a: side(a), b: side(b) };
+}
 
-  const sideOf = (flatScore: any, flatOvers: any, nested: any): SideRuns => {
+/**
+ * FF-NRR: each side's runs and the legal balls it is charged with (whole balls),
+ * by the same rules as always — the flat overs, else the scorer's ball count;
+ * all out → the full quota (ICC); a series sums its games; DLS charges the set overs.
+ */
+export function inningsBallsOf(m: GMatch): { a: SideBalls; b: SideBalls } {
+  const ss: any = m.score_summary ?? {};
+  const allotted = typeof m.overs === 'number' && m.overs > 0 ? Math.round(m.overs * 6) : null; // in balls
+
+  const sideOf = (flatScore: any, flatOvers: any, nested: any): SideBalls => {
     const runs = parseScoreNum(flatScore ?? nested?.score ?? nested?.runs);
-    let overs = parseOversNum(flatOvers);
+    let overs = parseOversBalls(flatOvers); // in balls
     if (overs == null && nested?.balls != null && Number.isFinite(Number(nested.balls))) {
-      overs = Number(nested.balls) / 6;
+      overs = Math.round(Number(nested.balls));
     }
     // All out → charge the full quota (ICC).
     // BUILD 1.3: all out is the side's own all-out count (line-up − 1), which
@@ -230,22 +267,22 @@ export function inningsOf(m: GMatch): { a: SideRuns; b: SideRuns } {
     // true/false, or all_out_at) is believed — a 12-a-side side with 10 down
     // isn't all out; 10 wickets stays the rule only for older rows that don't say.
     if (allotted != null && isAllOut(nested)) overs = allotted;
-    return { runs, overs };
+    return { runs, balls: overs };
   };
 
   // Stage 15 follow-up: a cricket best-of-N series — every game's runs and overs, not only the last game's
   // (an all-out side is charged the full overs of that game, as for any match).
   const games: any[] | null = ss?.tie?.series === true && Array.isArray(ss.rubbers) && ss.rubbers.some((g: any) => g?.ballsA != null) ? ss.rubbers : null;
   if (games) {
-    const sum = (side: 'A' | 'B'): SideRuns => {
-      let runs = 0; let overs = 0; let known = false;
+    const sum = (side: 'A' | 'B'): SideBalls => {
+      let runs = 0; let overs = 0; let known = false; // overs: in balls
       for (const g of games) {
         const balls = Number(g?.[`balls${side}`]);
         runs += Number(g?.[`runs${side}`] ?? 0) || 0;
         if (allotted != null && g?.[`allOut${side}`] === true) { overs += allotted; known = true; }
-        else if (Number.isFinite(balls)) { overs += balls / 6; known = true; }
+        else if (Number.isFinite(balls)) { overs += Math.round(balls); known = true; }
       }
-      return { runs, overs: known ? overs : null };
+      return { runs, balls: known ? overs : null };
     };
     return { a: sum('A'), b: sum('B') };
   }
@@ -262,16 +299,114 @@ export function inningsOf(m: GMatch): { a: SideRuns; b: SideRuns } {
   if (ss?.dls_applied && chaser && Number.isFinite(dlsOvers) && dlsOvers > 0 && Number.isFinite(dlsTarget) && dlsTarget > 0) {
     const ch = chaser === 'A' ? out.a : out.b;
     const df = chaser === 'A' ? out.b : out.a;
-    if (isAllOut(chaser === 'A' ? ss?.A : ss?.B) || ch.overs == null) ch.overs = dlsOvers;
-    df.runs = dlsTarget - 1; df.overs = dlsOvers;
+    const dlsBalls = Math.round(dlsOvers * 6);
+    if (isAllOut(chaser === 'A' ? ss?.A : ss?.B) || ch.balls == null) ch.balls = dlsBalls;
+    df.runs = dlsTarget - 1; df.balls = dlsBalls;
   }
   return out;
 }
 
-/** The NRR of a completed table row, or null when no overs were ever recorded. */
-export function netRunRate(s: Pick<TeamStat, 'runsScored' | 'oversFaced' | 'runsConceded' | 'oversBowled'>): number | null {
-  if (!(s.oversFaced > 0) || !(s.oversBowled > 0)) return null;
-  return Number((s.runsScored / s.oversFaced - s.runsConceded / s.oversBowled).toFixed(3));
+// ── FF-NRR · exact net run rate (Dipak, 1 Dec 2026, option A) ───────────────
+// NRR = runs for / overs faced − runs against / overs bowled. In balls it is the
+// fraction 6·(runsFor·ballsBowled − runsAgainst·ballsFaced) / (ballsFaced·ballsBowled),
+// worked out exactly in BigInt. The table's order, its tie-breaks and the best
+// next-placed teams across groups compare these fractions; the 3-decimal figure is
+// for display only, rounded half away from zero (2.3125 → 2.313, −2.3125 → −2.313).
+// It used to be overs summed as floating-point fractions and the ROUNDED figure
+// ordered the table, so an exact 2.3125 could show 2.312, and two different rates
+// that round alike were level.
+
+/** An exact fraction, den > 0. */
+export type NrrFraction = { num: bigint; den: bigint };
+type Frac = { n: bigint; d: bigint };
+const B0 = BigInt(0); const B1 = BigInt(1); const B2 = BigInt(2); const B6 = BigInt(6); const B10 = BigInt(10); const B1000 = BigInt(1000);
+
+/** A finite number as the exact fraction of its shortest decimal form (runs are whole numbers). */
+function fracOf(x: number): Frac | null {
+  if (!Number.isFinite(x)) return null;
+  if (Number.isSafeInteger(x)) return { n: BigInt(x), d: B1 };
+  const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(String(x));
+  if (!m) return null; // exponent form: no real run or ball count
+  const digits = m[3] ?? '';
+  let d = B1;
+  for (let i = 0; i < digits.length; i++) d *= B10;
+  const n = BigInt(m[2]! + digits);
+  return { n: m[1] ? -n : n, d };
+}
+
+type NrrInputs = Partial<Pick<TeamStat, 'runsScored' | 'runsConceded' | 'ballsFaced' | 'ballsBowled' | 'oversFaced' | 'oversBowled' | 'nrr'>>;
+
+/** The exact NRR from runs and balls (overs → nearest whole ball when no balls are given), or null with no overs. */
+function nrrFromInputs(s: NrrInputs): NrrFraction | null | undefined {
+  const ballsOf = (balls: unknown, overs: unknown): number | null =>
+    typeof balls === 'number' ? balls : typeof overs === 'number' ? Math.round(overs * 6) : null;
+  const bf = ballsOf(s.ballsFaced, s.oversFaced);
+  const bb = ballsOf(s.ballsBowled, s.oversBowled);
+  if (bf == null || bb == null) return undefined; // no balls or overs on the row at all
+  if (!(bf > 0) || !(bb > 0)) return null;
+  const rf = fracOf(s.runsScored ?? 0); const ra = fracOf(s.runsConceded ?? 0);
+  const f = fracOf(bf); const b = fracOf(bb);
+  if (!rf || !ra || !f || !b) return null;
+  // rf = a/bq, ra = c/dq, bf = e/fq, bb = g/hq →
+  // 6·(rf·bb − ra·bf)/(bf·bb) = 6·(a·g·dq·fq − c·e·bq·hq) / (bq·dq·e·g)
+  const num = B6 * (rf.n * b.n * ra.d * f.d - ra.n * f.n * rf.d * b.d);
+  const den = rf.d * ra.d * f.n * b.n;
+  return { num, den };
+}
+
+/**
+ * FF-NRR · a row's exact NRR: from its runs and balls; a row that carries only
+ * the 3-decimal figure (no balls or overs) is that figure. null: no NRR.
+ */
+export function nrrExact(s: NrrInputs | null | undefined): NrrFraction | null {
+  if (!s) return null;
+  const fromInputs = nrrFromInputs(s);
+  if (fromInputs !== undefined) return fromInputs;
+  if (typeof s.nrr !== 'number') return null;
+  const v = fracOf(s.nrr);
+  return v ? { num: v.n, den: v.d } : null;
+}
+
+/** FF-NRR · −1, 0 or 1 as exact NRR x is below, equal to or above y. */
+export function compareNrr(x: NrrFraction, y: NrrFraction): number {
+  const l = x.num * y.den; const r = y.num * x.den;
+  return l < r ? -1 : l > r ? 1 : 0;
+}
+
+/** FF-NRR · the display figure: the exact value rounded half away from zero to 3 decimals. */
+export function nrrDisplay(x: NrrFraction): number {
+  const neg = x.num < B0;
+  const mag = neg ? -x.num : x.num;
+  const k = (mag * B1000 * B2 + x.den) / (B2 * x.den); // floor(|v|·1000 + ½)
+  if (k === B0) return 0;
+  const v = Number(k) / 1000;
+  return neg ? -v : v;
+}
+
+/**
+ * FF-NRR · each team's place in exact-NRR order among `ids`, as a number that
+ * orders and ties exactly as the fractions do (0 the lowest, equal rates equal);
+ * −1 for a team with none (below every team that has one, a negative one included).
+ */
+function nrrRankKeys(ids: string[], rowOf: (id: string) => NrrInputs | null | undefined): Map<string, number> {
+  const withRate = ids.map((id) => ({ id, x: nrrExact(rowOf(id)) })).filter((e): e is { id: string; x: NrrFraction } => e.x != null);
+  withRate.sort((p, q) => compareNrr(p.x, q.x));
+  const keys = new Map<string, number>(ids.map((id) => [id, -1]));
+  let rank = -1;
+  withRate.forEach((e, i) => {
+    if (i === 0 || compareNrr(withRate[i - 1]!.x, e.x) !== 0) rank++;
+    keys.set(e.id, rank);
+  });
+  return keys;
+}
+
+/**
+ * The NRR of a completed table row for display (3 decimals, half away from zero,
+ * from the exact value), or null when no overs were ever recorded.
+ */
+export function netRunRate(s: NrrInputs): number | null {
+  const x = nrrFromInputs(s);
+  return x ? nrrDisplay(x) : null;
 }
 
 /** A walkover: marked on its summary (SC-254), or an abandoned match that still has a winner. */
@@ -331,7 +466,7 @@ export function computeStats(
   for (const id of teamIds) {
     table.set(id, {
       id, played: 0, won: 0, drawn: 0, lost: 0, points: 0, scored: 0, conceded: 0, diff: 0, noResult: 0,
-      runsScored: 0, oversFaced: 0, runsConceded: 0, oversBowled: 0, nrr: null, rallyFor: 0, rallyAgainst: 0, rallyDiff: 0, gamesFor: 0, gamesAgainst: 0, gamesDiff: 0, cappedFor: 0, cappedGames: 0,
+      runsScored: 0, oversFaced: 0, runsConceded: 0, oversBowled: 0, ballsFaced: 0, ballsBowled: 0, nrr: null, rallyFor: 0, rallyAgainst: 0, rallyDiff: 0, gamesFor: 0, gamesAgainst: 0, gamesDiff: 0, cappedFor: 0, cappedGames: 0,
     });
   }
   for (const m of matches) {
@@ -399,18 +534,20 @@ export function computeStats(
     // SC-376: NRR inputs. Only counted when BOTH sides' overs are known —
     // half a fixture would put runs into the numerator with no matching
     // denominator and silently skew the rate.
-    const inn = inningsOf(m);
-    if (countsForNrr(m) && inn.a.overs != null && inn.b.overs != null && (inn.a.overs > 0 || inn.b.overs > 0)) {
-      ra.runsScored += inn.a.runs; ra.oversFaced += inn.a.overs;
-      ra.runsConceded += inn.b.runs; ra.oversBowled += inn.b.overs;
-      rb.runsScored += inn.b.runs; rb.oversFaced += inn.b.overs;
-      rb.runsConceded += inn.a.runs; rb.oversBowled += inn.a.overs;
+    // FF-NRR: in whole balls (exact); the overs follow from them.
+    const inn = inningsBallsOf(m);
+    if (countsForNrr(m) && inn.a.balls != null && inn.b.balls != null && (inn.a.balls > 0 || inn.b.balls > 0)) {
+      ra.runsScored += inn.a.runs; ra.ballsFaced += inn.a.balls;
+      ra.runsConceded += inn.b.runs; ra.ballsBowled += inn.b.balls;
+      rb.runsScored += inn.b.runs; rb.ballsFaced += inn.b.balls;
+      rb.runsConceded += inn.a.runs; rb.ballsBowled += inn.a.balls;
     }
   }
   for (const r of table.values()) {
     r.diff = r.scored - r.conceded;
     r.rallyDiff = r.rallyFor - r.rallyAgainst;
     r.gamesDiff = r.gamesFor - r.gamesAgainst;
+    r.oversFaced = r.ballsFaced / 6; r.oversBowled = r.ballsBowled / 6;
     r.nrr = netRunRate(r);
   }
   return table;
@@ -473,6 +610,8 @@ const GLOBAL_CRITERION: Record<Exclude<Criterion, 'head_to_head' | 'fair_play' |
   // Audit #60: a team with no NRR (no match played to a result with overs —
   // e.g. walkover wins only) ranks below every team that has one, a negative
   // one included; teams that all lack one stay level (so non-cricket falls through).
+  // FF-NRR: the ladder (keyMapFor) and the best next-placed teams order by the
+  // EXACT rate (nrrRankKeys); this 3-decimal reading is not used to order.
   score_rate: (s) => s.nrr ?? -Number.MAX_VALUE,
   // BUILD 4.2: scored ÷ conceded — volleyball's set ratio, table tennis's
   // game ratio. Nothing conceded reads as a very large ratio (or 0 with
@@ -710,6 +849,8 @@ export function rankTeamsDetailed(
       };
       return new Map(ids.map((id) => [id, valueOf(id)]));
     }
+    // FF-NRR: net run rate by the exact fractions, not the rounded figure.
+    if (crit === 'score_rate') return nrrRankKeys(ids, (id) => globalStats.get(id));
     const fn = GLOBAL_CRITERION[crit];
     return new Map(ids.map((id) => [id, fn(globalStats.get(id)!)]));
   }
@@ -825,11 +966,18 @@ export function bestPlacedAcrossGroups(
   // N-SPP2-1: with no order set, the tables' own default — for cricket that has net run rate.
   const order = buildOrder(tiebreakerRules);
   const lotIndex = new Map((extra.lots ?? []).map((id, i) => [id, i]));
+  const pool = rankedGroups.map((g) => g[place]).filter((id): id is string => !!id);
+  // FF-NRR: the candidates' places in exact-NRR order (a team with none: null, as before).
+  let rateKeys: Map<string, number> | null = null;
   const value = (id: string, c: Criterion): number | null => {
     if (c === 'fair_play') return extra.fairPlay?.get(id) ?? 0;
     // N-SPP2-1: net run rate is each team's own figure over all its games — it compares teams that
     // never met (it was left out, so cricket fell to raw run difference). Not for a sport without it.
-    if (c === 'score_rate') return stats.get(id)?.nrr ?? null;
+    if (c === 'score_rate') {
+      rateKeys = rateKeys ?? nrrRankKeys(pool, (pid) => stats.get(pid));
+      const k = rateKeys.get(id);
+      return k == null || k < 0 ? null : k;
+    }
     if (c === 'head_to_head' || isChessCriterion(c) || isBetween(c) || c === 'points_diff_vs_next') return null; // TT4: teams from different groups never met · CH1: nor the chess ones
     if (c === 'score_ratio') return GLOBAL_CRITERION.score_ratio(stats.get(id) ?? ({} as TeamStat));
     if (c === 'points_ratio') return GLOBAL_CRITERION.points_ratio(stats.get(id) ?? ({ rallyFor: 0, rallyAgainst: 0 } as TeamStat)); // Stage 14 · VB5: a ratio is already per game
@@ -839,8 +987,7 @@ export function bestPlacedAcrossGroups(
     if (c === 'played') return null;
     return per(id, GLOBAL_CRITERION[c]);
   };
-  const pool = rankedGroups.map((g) => g[place]).filter((id): id is string => !!id);
-  const sorted = pool.sort((x, y) => {
+  const sorted = pool.slice().sort((x, y) => {
     for (const c of order) {
       const vx = value(x, c); const vy = value(y, c);
       if (vx == null || vy == null) continue;

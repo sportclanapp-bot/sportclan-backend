@@ -3151,6 +3151,10 @@ export async function getBracket(req: Request, res: Response) {
           // runs, football goals — read the same shapes the result screen does.
           score_a: noScore ? null : seriesTie ? Number(seriesTie.rubbersA ?? 0) : ss.team_a_score ?? ss?.A?.score ?? ss?.A?.runs ?? ss.goals_a ?? null,
           score_b: noScore ? null : seriesTie ? Number(seriesTie.rubbersB ?? 0) : ss.team_b_score ?? ss?.B?.score ?? ss?.B?.runs ?? ss.goals_b ?? null,
+          // R1 run F-R1-13 (RL-078): a cricket innings as written ("73/4 (10)") and the match's result line, for the
+          // results export (score_a stays the runs, for the bracket card and older apps)
+          ...(slug === 'cricket' && !noScore && !seriesTie ? cricketScoreTexts(ss) : {}),
+          ...(typeof ss.result === 'string' && ss.result.trim() ? { result_line: ss.result.trim() } : {}),
           winner_team_id: m.winner_team_id,
           status: m.status,
           // V109/SC-428: fetched above but dropped here, so a voided final never
@@ -6237,4 +6241,15 @@ export async function nextBoxRound(req: Request, res: Response) {
     if (ids.length) void notifyUsers(ids, { type: 'box_moved', title: `${was == null ? 'In' : up ? 'Up' : 'Down'} to ${boxLabel(e.group_label)} · ${t.name ?? 'the box league'}`, body: `Round ${round + 1}: you play in ${boxLabel(e.group_label)}.`, data: { tournamentId: String(id) } });
   }
   return res.json({ round: round + 1, matchesCreated: rows.length, boxes: boxesOf(order, bx.size).length });
+}
+
+/** R1 run F-R1-13 · "73/4 (10)" / "41/7 (5.2)" for each innings that has runs (balls → overs). */
+export function cricketScoreTexts(ss: { A?: { runs?: unknown; wickets?: unknown; balls?: unknown }; B?: { runs?: unknown; wickets?: unknown; balls?: unknown } }): { score_text_a?: string; score_text_b?: string } {
+  const one = (x?: { runs?: unknown; wickets?: unknown; balls?: unknown }) => {
+    if (!x || x.runs == null || !Number.isFinite(Number(x.runs))) return undefined;
+    const b = Number(x.balls); const ov = Number.isFinite(b) && b > 0 ? ` (${Math.floor(b / 6)}${b % 6 ? `.${b % 6}` : ''})` : '';
+    return `${Number(x.runs)}/${Number(x.wickets ?? 0) || 0}${ov}`;
+  };
+  const a = one(ss.A); const b = one(ss.B);
+  return { ...(a ? { score_text_a: a } : {}), ...(b ? { score_text_b: b } : {}) };
 }

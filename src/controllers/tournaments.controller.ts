@@ -91,7 +91,7 @@ import { notifyUnlessBlocked, notifyUsers, matchAudienceIds } from '../utils/not
 import { followFields, tournamentFollowerIds, notifyFollowers, teamFollowerIds } from '../utils/follows';
 import { possessive } from '../utils/possessive';
 import { TOURNAMENT_STATUSES, ALL_LIST_ORDER, bucketSlices, listStatusFilter, tournamentNameRefusal, tournamentDetailsRefusal } from '../utils/tournamentRules';
-import { settingsRefusal, storedSettings, settingsOf, tiebreakRefusal, storedTiebreaks, changedDrawKey, categoryProblem, swissCreateRefusal, ladderCreateRefusal, swissRoundsProblem, tableInputs, amateurDeclarationRefusal, waitlistOn } from '../utils/tournamentSettings';
+import { settingsRefusal, storedSettings, settingsOf, tiebreakRefusal, storedTiebreaks, changedDrawKey, categoryProblem, swissCreateRefusal, ladderCreateRefusal, swissRoundsProblem, tableInputs, withdrawnRule, deletedWithdrawn, amateurDeclarationRefusal, waitlistOn } from '../utils/tournamentSettings';
 import { CONSOLATION_ONLY, consolationWaiting, drawLinkProblem, enterInto, luckyLosers, onKnockoutDecided, qualifyingPending } from '../utils/drawLinks';
 import { promoteWaitlist } from '../utils/waitlist';
 import { tellOrganisers } from '../utils/organiserNotices';
@@ -2297,7 +2297,7 @@ export async function updateTournament(req: Request, res: Response) {
         return res.status(409).json({ error: 'Results are already in, so the points can’t change.', code: 'POINTS_LOCKED' });
       }
       // Badminton gap 6: so is what a withdrawal does to the table.
-      if ('withdrawnResults' in incoming && (incoming.withdrawnResults === 'delete') !== (current.withdrawnResults === 'delete')
+      if ('withdrawnResults' in incoming && withdrawnRule(incoming) !== withdrawnRule(current) // P2C-22: three rules now
           && (await tournamentHasResult(id!))) {
         return res.status(409).json({ error: 'Results are already in, so what a withdrawal does to the table can’t change.', code: 'WITHDRAWN_RULE_LOCKED' });
       }
@@ -4652,8 +4652,9 @@ export async function walkoverOnWithdraw(tournamentId: string, teamId: string): 
     // (advanceTournamentWinnerInner, below).
     if (!opponentId) continue;
     if (opponentWithdrawn) {
-      // No one to advance — abandon the match, leave the next slot empty.
-      await supabase.from('matches').update({ status: 'abandoned', updated_at: now }).eq('id', mt.id);
+      // No one to advance — abandon the match, leave the next slot empty. P2C-22: marked, so the
+      // half-way rule doesn't count it as a no-result played on the field.
+      await supabase.from('matches').update({ status: 'abandoned', score_summary: { ...((mt.score_summary as object) ?? {}), withdrawnBoth: true }, updated_at: now }).eq('id', mt.id);
       if (mt.status === 'live') await writeAbandonNotes([{ match_id: mt.id }], null); // N-R7-S173
       continue;
     }
@@ -4739,9 +4740,9 @@ export async function maybeSeedKnockout(tournamentId: string): Promise<void> {
   const nameOf: Record<string, string> = {};
   const groupTeams: Record<string, string[]> = {};
   // Badminton gap 6: with withdrawnResults 'delete', a withdrawn entry leaves its group and its results go.
-  const goneIds = (trow as any)?.settings?.withdrawnResults === 'delete'
-    ? new Set(((entries ?? []) as Array<{ team_id: string; status?: string }>).filter((e) => e.status === 'withdrawn').map((e) => e.team_id))
-    : new Set<string>();
+  // P2C-22: with 'halfway', only one that played fewer than half its group matches.
+  const goneIds = deletedWithdrawn((trow as any)?.settings, groupMatches as any[],
+    ((entries ?? []) as Array<{ team_id: string; status?: string }>).filter((e) => e.status === 'withdrawn').map((e) => e.team_id));
   for (const e of entries ?? []) {
     if (goneIds.has(e.team_id as string)) continue;
     const label = (e.group_label as string) ?? '?';

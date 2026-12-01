@@ -493,8 +493,11 @@ export type TournamentSettings = {
    * Badminton gap 6 · BWF GCR: when a player withdraws or retires during the
    * group stage, all their group results are deleted ('delete'). Absent or
    * 'keep' = the results they played stand for their opponents (as before).
+   * P2C-22 (Dipak, 1 Dec 2026) · 'halfway' = the ICC rule: an entry that
+   * withdrew having played fewer than half its table matches has every result
+   * deleted; half or more, they stand (see `deletedWithdrawn`).
    */
-  withdrawnResults?: 'delete' | 'keep';
+  withdrawnResults?: 'delete' | 'keep' | 'halfway';
   /** Stage 8 · F7: awards the organiser gives (any number): best player, best keeper… */
   awards?: PickedAward[];
   /** Stage 8 · F8: teams still level after every tie-break, in the order a draw of lots put them (by group label, '' for one table). */
@@ -940,7 +943,7 @@ export function settingsRefusal(sport: string | null | undefined, format: string
   // 0 clears a rule (an edit), like the rest.
   if (o.graceMinutes != null && o.graceMinutes !== 0 && !whole(o.graceMinutes, GRACE_MINUTES)) return refuse('The grace time must be a whole number of minutes.');
   if (o.tieFallback != null && o.tieFallback !== 'seed' && o.tieFallback !== 'boundaries' && o.tieFallback !== 'toss') return refuse('A tied knockout goes to the higher seed, more boundaries or a toss.');
-  if (o.withdrawnResults != null && o.withdrawnResults !== 'delete' && o.withdrawnResults !== 'keep') return refuse('A withdrawn player’s group results are deleted or kept.');
+  if (o.withdrawnResults != null && o.withdrawnResults !== 'delete' && o.withdrawnResults !== 'keep' && o.withdrawnResults !== 'halfway') return refuse('A withdrawn player’s group results are deleted, kept, or deleted only before half their matches are played.');
   // Stage 8 · F7 / F8 / F5 and best runners-up: validated here, no app-imposed counts.
   const stage8 = stage8Refusal(format, o);
   if (stage8) return stage8;
@@ -1059,7 +1062,7 @@ export function storedSettings(s: Record<string, any> | null | undefined, curren
   }
   // Gap 9: the tie fallback ('seed' is the default, so it isn't stored).
   if ('withdrawnResults' in s) {
-    if (s.withdrawnResults === 'delete') out.withdrawnResults = 'delete';
+    if (s.withdrawnResults === 'delete' || s.withdrawnResults === 'halfway') out.withdrawnResults = s.withdrawnResults; // P2C-22
     else delete out.withdrawnResults;
   }
   if ('tieFallback' in s) {
@@ -1184,16 +1187,56 @@ function stage8Refusal(format: string | null | undefined, o: Record<string, any>
   return null;
 }
 
+type TableMatch = { team_a_id?: string | null; team_b_id?: string | null; status?: string | null; score_summary?: unknown };
+
+/** P2C-22 · the withdrawal rule in force ('keep' when none is stored). */
+export function withdrawnRule(settings: unknown): 'delete' | 'keep' | 'halfway' {
+  const w = (settings as { withdrawnResults?: string } | null)?.withdrawnResults;
+  return w === 'delete' || w === 'halfway' ? w : 'keep';
+}
+
+/**
+ * P2C-22 (Dipak, 1 Dec 2026) · the ICC "half-way" rule. A table match counts as
+ * played when it finished on the field: completed, or abandoned as a no-result —
+ * never a walkover (the withdrawal's own walkovers included) nor a fixture both
+ * sides had left (`withdrawnBoth`).
+ */
+export function playedOnField(m: { status?: string | null; score_summary?: unknown }): boolean {
+  const ss = (m.score_summary ?? {}) as { walkover?: unknown; withdrawnBoth?: unknown };
+  if (ss.walkover || ss.withdrawnBoth) return false;
+  return m.status === 'completed' || m.status === 'abandoned';
+}
+
+/**
+ * The withdrawn entries whose table results are deleted: every one with
+ * 'delete'; none with 'keep'; with 'halfway', each that played fewer than half
+ * its table matches (`matches` = that table's matches, so a group stage counts
+ * its group). One with no table match at all played none, so it goes too.
+ */
+export function deletedWithdrawn(settings: unknown, matches: TableMatch[], withdrawn: Iterable<string>): Set<string> {
+  const rule = withdrawnRule(settings);
+  const gone = new Set(withdrawn);
+  if (rule === 'keep' || gone.size === 0) return new Set();
+  if (rule === 'delete') return gone;
+  const out = new Set<string>();
+  for (const id of gone) {
+    const mine = matches.filter((m) => m.team_a_id === id || m.team_b_id === id);
+    const played = mine.filter(playedOnField).length;
+    if (played * 2 < mine.length || mine.length === 0) out.add(id);
+  }
+  return out;
+}
+
 /**
  * Badminton gap 6 · what a group table is built from. With `withdrawnResults:
  * 'delete'` (BWF GCR), a withdrawn (or retired-and-withdrawn) entry leaves the
- * table and every match it played is dropped; otherwise nothing changes.
+ * table and every match it played is dropped; with 'halfway' (P2C-22) only one
+ * that played fewer than half its matches; otherwise nothing changes.
  */
-export function tableInputs<M extends { team_a_id?: string | null; team_b_id?: string | null }>(
+export function tableInputs<M extends TableMatch>(
   settings: unknown, teamIds: string[], matches: M[], withdrawn: Iterable<string>,
 ): { teamIds: string[]; matches: M[] } {
-  if ((settings as { withdrawnResults?: string } | null)?.withdrawnResults !== 'delete') return { teamIds, matches };
-  const gone = new Set(withdrawn);
+  const gone = deletedWithdrawn(settings, matches, withdrawn);
   if (gone.size === 0) return { teamIds, matches };
   return {
     teamIds: teamIds.filter((t) => !gone.has(t)),

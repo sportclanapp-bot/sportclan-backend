@@ -160,7 +160,7 @@ describe('the GCR group rule', () => {
   });
   test('the setting is checked and stored', () => {
     expect(settingsRefusal('badminton', 'round_robin', { withdrawnResults: 'delete' })).toBeNull();
-    expect(settingsRefusal('badminton', 'round_robin', { withdrawnResults: 'maybe' })!.error).toBe('A withdrawn player’s group results are deleted or kept.');
+    expect(settingsRefusal('badminton', 'round_robin', { withdrawnResults: 'maybe' })!.error).toBe('A withdrawn player’s group results are deleted, kept, or deleted only before half their matches are played.');
     expect(storedSettings({ withdrawnResults: 'delete' })).toEqual({ v: 1, withdrawnResults: 'delete' });
     expect(storedSettings({ withdrawnResults: 'keep' }, { v: 1, withdrawnResults: 'delete' })).toEqual({ v: 1 });
   });

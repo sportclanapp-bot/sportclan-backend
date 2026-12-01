@@ -64,8 +64,10 @@ export function describeEvent(type: string | null | undefined, p: P | null | und
       return over > 0 ? `${kind} + ${over}` : kind;
     }
     case 'wicket': {
+      // F141 / E64 final 39 (L3 FB-S1): the batter out — the non-striker can be (run out, obstructing the field).
+      const out = typeof x.out_batsman_name === 'string' && x.out_batsman_name.trim() ? x.out_batsman_name.trim() : who;
       const how = WICKET[String(x.wicket_type ?? x.type ?? '')] ?? (x.wicket_type ? words(String(x.wicket_type)) : null);
-      return `wicket${who ? ` — ${who}` : ''}${how ? ` (${how})` : ''}`;
+      return `wicket${out ? ` — ${out}` : ''}${how ? ` (${how})` : ''}`;
     }
     case 'declaration': return `${team} declared`;
     // Goals, points, baskets — every "score" shape
@@ -199,6 +201,8 @@ export interface AuditRow {
  */
 export function editLine(row: AuditRow, who: string, ctx: LogContext, label?: string | null): string {
   const old = row.old_payload ?? {};
+  // E64 final F-36: a line written as it reads (an organiser's confirmation), not an event's change.
+  if (typeof old.__note === 'string' && typeof row.new_payload?.text === 'string') return row.new_payload.text;
   // Undo / delete (migration 107 on): old_payload is the whole event row.
   // Edit: old_payload is the payload, with __event_type added (109 on).
   const isRow = typeof old.event_type === 'string' && old.payload && typeof old.payload === 'object';
@@ -241,4 +245,16 @@ export function cricketBallLabels(events: Array<{ id: string; event_type: string
     out.set(ev.id, `ball ${Math.floor((n - 1) / 6)}.${((n - 1) % 6) + 1}`);
   }
   return out;
+}
+
+/**
+ * E64 final F-36: the log line for a hub result the organiser confirmed with a side short of players —
+ * "Result entered with Lions short of players (4 of 6), confirmed by Priya".
+ */
+export function shortSquadLogLine(short: ReadonlyArray<{ name: string; count: number; need: number }>, who: string): string {
+  const of = (s: { count: number; need: number }) => `${s.count} of ${s.need}`;
+  const sides = short.length === 1
+    ? `${short[0]!.name} short of players (${of(short[0]!)})`
+    : `${short.map((s) => `${s.name} (${of(s)})`).join(' and ')} short of players`;
+  return `Result entered with ${sides}, confirmed by ${who}`;
 }

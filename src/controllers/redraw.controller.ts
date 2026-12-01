@@ -9,6 +9,7 @@ import { deleteMatching } from '../utils/softDelete';
 import { allRows, selectAllIn } from '../utils/selectAll';
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
+import { writeSettings } from '../utils/settingsKeys';
 import { isUuid } from '../utils/uuid';
 import { isTournamentOrganiser } from '../utils/tournamentAuth';
 import { notifyUsers } from '../utils/notify';
@@ -57,10 +58,15 @@ export async function redraw(req: Request, res: Response) {
       if (error) return res.status(409).json({ error: 'The draw couldn’t be cleared. Edit the fixtures instead.', code: 'REDRAW_FAILED' });
     }
     // Ready for "Generate fixtures": the flag down; a random draw's seeds go (it writes new ones).
-    const settings = { ...(row.settings ?? {}) } as Record<string, unknown>;
-    const swiss = settings.swiss as { rounds?: number; paired?: number } | undefined;
-    if (swiss && swiss.paired) settings.swiss = { ...swiss, paired: 0 };
-    await supabase.from('tournaments').update({ fixtures_generated: false, status: 'upcoming', settings, updated_at: new Date().toISOString() }).eq('id', id);
+    // E64 final L3 FC-S2: made on the settings as stored when written (another write's keys kept).
+    const unpaired = (cur: Record<string, unknown>) => {
+      const next = { ...cur };
+      const swiss = next.swiss as { rounds?: number; paired?: number } | undefined;
+      if (swiss && swiss.paired) next.swiss = { ...swiss, paired: 0 };
+      return next;
+    };
+    const w = await writeSettings(id, (cur) => unpaired(cur as Record<string, unknown>) as never, { columns: { fixtures_generated: false, status: 'upcoming', updated_at: new Date().toISOString() } });
+    const settings = (w.ok ? w.settings : unpaired({ ...(row.settings ?? {}) })) as Record<string, unknown>;
     if (settings.seeding === 'random') await supabase.from('tournament_entries').update({ seed: null }).eq('tournament_id', id);
     if (row.parent_id) await refreshParentOf(id);
     // Everyone entered hears it once.

@@ -224,3 +224,27 @@ describe('completing a tied knockout', () => {
     expect((await call({ tie_fallback: 'seed', winner_team_id: TA, winner_side: 'A' })).body.code).toBe('TIE_FALLBACK_NOT_ALLOWED');
   });
 });
+
+// E64 gaps (L3 review of G-05): a run-out while running a bye that was the super over's 6th ball belongs to that
+// super over — the bye ended it, the wicket off it is no further ball. Not any other late wicket.
+describe('a wicket off the extra that ended a super over', () => {
+  const w = (payload: object) => validateScoringEvent(MATCH, { id: MATCH, status: 'live', tournament_id: 'T', team_a_id: TA, team_b_id: TB, sport_id: 's', round: 1, group_label: null, score_summary: summary, rules: { v: 1, style: 'limited', overs: 1 } } as never, { event_type: 'wicket', payload: { team_side: 'B', wicket_type: 'run_out', is_extra: true, super_over: 1, ...payload } });
+  test('after its own bye (same super over, same side): accepted, decided or level', async () => {
+    setup();
+    for (const done of [{ n: 1, done: true, winner: 'B' }, { n: 1, done: true, winner: null }]) {
+      summary = { A: { runs: 4, balls: 6 }, B: { runs: 4, balls: 6 }, super_overs: [done] };
+      events = [{ event_type: 'extra', payload: { team_side: 'B', type: 'B', runs: 2, is_extra: true, super_over: 1 }, created_at: '2026-10-05T10:00:00Z' }];
+      expect(await w({ off: 'bye' })).toBeNull();
+    }
+  });
+  test('a plain wicket, or one whose extra was another side’s / another super over’s: still refused', async () => {
+    setup();
+    summary = { A: { runs: 4, balls: 6 }, B: { runs: 4, balls: 6 }, super_overs: [{ n: 1, done: true, winner: 'B' }] };
+    events = [{ event_type: 'extra', payload: { team_side: 'B', type: 'B', runs: 2, is_extra: true, super_over: 1 }, created_at: '2026-10-05T10:00:00Z' }];
+    expect((await w({}))?.body.code).toBe('SUPER_OVER_DECIDED');
+    events = [{ event_type: 'extra', payload: { team_side: 'A', type: 'B', runs: 2, is_extra: true, super_over: 1 }, created_at: '2026-10-05T10:00:00Z' }];
+    expect((await w({ off: 'bye' }))?.body.code).toBe('SUPER_OVER_DECIDED');
+    events = [{ event_type: 'ball', payload: { team_side: 'B', runs: 1, super_over: 1 }, created_at: '2026-10-05T10:00:00Z' }];
+    expect((await w({ off: 'bye' }))?.body.code).toBe('SUPER_OVER_DECIDED');
+  });
+});

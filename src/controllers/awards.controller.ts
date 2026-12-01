@@ -21,6 +21,7 @@ import { selectAllIn } from '../utils/selectAll';
 import { rankExtrasFor } from '../utils/rankExtras';
 import { plural } from '../utils/plural';
 import { detectProfanity } from '../utils/profanity';
+import { writeSettings } from '../utils/settingsKeys';
 
 export type Placing = { place: 1 | 2 | 3 | 4; title: string; team_id: string; name: string; players: Array<{ id: string; name: string }> };
 type M = { id: string; team_a_id: string | null; team_b_id: string | null; team_a_name: string | null; team_b_name: string | null; winner_team_id: string | null; status: string; round: number | null; group_label: string | null; third_place?: boolean | null; voided_at: string | null; score_summary?: unknown; overs?: number | null; bracket?: string | null; result_type?: string | null };
@@ -240,15 +241,9 @@ export async function getAwards(req: Request, res: Response) {
   }
 }
 
-/** N-R7-S122: the words from the check in any award's title or typed name (none: []). */
-export function awardsProfanity(awards: unknown): string[] {
-  if (!Array.isArray(awards)) return [];
-  const found = awards.flatMap((x) => {
-    const a = (x ?? {}) as { title?: unknown; name?: unknown };
-    return [a.title, a.name].flatMap((v) => (typeof v === 'string' && v.trim() ? detectProfanity(v) : []));
-  });
-  return [...new Set(found)];
-}
+/** N-R7-S122: the words from the check in any award's title or typed name (none: []); E64 final L3 FC-N4: now in utils. */
+export { awardsProfanity } from '../utils/awardWords';
+import { awardsProfanity } from '../utils/awardWords';
 
 export async function setAwards(req: Request, res: Response) {
   const userId = req.userId;
@@ -267,9 +262,11 @@ export async function setAwards(req: Request, res: Response) {
     // — they go on the awards poster and on a player's certificate.
     const words = awardsProfanity(awards);
     if (words.length > 0) return res.status(400).json({ error: 'PROFANITY_DETECTED', detected_words: words });
-    const next = storedSettings({ awards: awards ?? [] }, settingsOf(t as { settings?: unknown }));
-    const { error } = await supabase.from('tournaments').update({ settings: next }).eq('id', id);
-    if (error) return res.status(500).json({ error: 'Couldn’t save the awards.' });
+    // E64 final 45 (L3 DC-7): merged into the settings as they are when written — computed award winners stored
+    // at completion in between are kept (the write is redone on them), never lost or recomputed.
+    let next;
+    try { const w = await writeSettings(id, (cur) => storedSettings({ awards: awards ?? [] }, cur)); next = w.ok ? w.settings : null; } catch { next = null; }
+    if (!next) return res.status(500).json({ error: 'Couldn’t save the awards.' });
     return res.json({ picked: await pickedView(next.awards ?? []) });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });

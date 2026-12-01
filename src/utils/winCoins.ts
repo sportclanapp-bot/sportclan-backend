@@ -17,6 +17,7 @@
  * restore puts back the true difference.
  */
 import { supabase } from './supabase';
+import { matchSideLabels, sideTexts } from './matchNames';
 import { awardCoins } from './coins';
 
 export const WIN_COINS = 5;
@@ -56,9 +57,13 @@ export async function reconcileWinCoins(matchId: string): Promise<void> {
   const participants = (parts ?? []) as Array<{ user_id: string; team_side: string | null }>;
   if (participants.length === 0) return;
 
-  const ss = (match.score_summary ?? {}) as { winner_side?: 'A' | 'B' | null; chess_tiebreak?: unknown };
+  const ss = (match.score_summary ?? {}) as { winner_side?: 'A' | 'B' | null; chess_tiebreak?: unknown; decision?: { kind?: string } };
+  // E64 decisions (L3 DC-2): an organiser's decision (result stands / awarded) pays no win coins — decideMatch
+  // never paid any, so a void then restore of one must not pay them either (as matchVoid.recordDeltas treats
+  // a decided result for records).
+  const decided = ss.decision?.kind === 'stands' || ss.decision?.kind === 'awarded';
   // N-SPP1-CHS-4: a drawn chess game decided by a tie-break was a draw — no win to pay for.
-  const winnerSide: 'A' | 'B' | null = ss.chess_tiebreak ? null
+  const winnerSide: 'A' | 'B' | null = decided || ss.chess_tiebreak ? null
     : match.winner_team_id && match.winner_team_id === match.team_a_id ? 'A'
     : match.winner_team_id && match.winner_team_id === match.team_b_id ? 'B'
     : ss.winner_side === 'A' || ss.winner_side === 'B' ? ss.winner_side : null;
@@ -78,8 +83,12 @@ export async function reconcileWinCoins(matchId: string): Promise<void> {
   }
   const balances = new Map((users ?? []).map((u) => [u.id as string, Number(u.coin_balance ?? 0)]));
 
-  const label = `${match.team_a_name || 'Team A'} vs ${match.team_b_name || 'Team B'}`;
-  for (const { userId, delta } of planWinCoins({ counts, winnerSide, participants, ledger, balances })) {
+  const plan = planWinCoins({ counts, winnerSide, participants, ledger, balances });
+  if (plan.length === 0) return;
+  // E64 decisions D-30: a registered team's name on the ledger line (a team match stores none — they're attached when read).
+  const nm = sideTexts(await matchSideLabels(match)); // E64 final h: never "Team A"
+  const label = `${nm.A} vs ${nm.B}`;
+  for (const { userId, delta } of plan) {
     const key = `${prefix}_adj_${seen.get(userId) ?? 0}`;
     await awardCoins(
       userId,

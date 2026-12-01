@@ -2,6 +2,7 @@
  * P2-010 (E64 Phase 2 pair tests, match rows 10, 12, 16, 24, 27, 31, 34, 38, 41, 44, 56, 63, 77): a person
  * who follows a match hears how it ended when it's completed (W-5), but not when it's abandoned or
  * decided (result stands / awarded / replay) — those told only the line-ups and team members.
+ * (The abandon half is in phase4K2Matches: "P2-010: abandon → its followers are told too (once each, never me)".)
  */
 import { fakeDb } from './helpers/fakeSupabase';
 
@@ -39,6 +40,9 @@ test.each([
 ])('decide (%s): the follower is told too, once each', async (_k, body) => {
   const r = await run(body);
   expect(r.statusCode).toBe(200);
-  const n = told.find((t) => t.type === 'match_decided')!;
-  expect(n.ids.sort()).toEqual([FAN, PLAYER].sort());
+  // E64 gaps G-07 (audit 3.2): every send, not just the first — one notice, each person once.
+  const all = told.filter((t) => t.type === 'match_decided');
+  expect(all).toHaveLength(1);
+  expect([...all[0]!.ids].sort()).toEqual([FAN, PLAYER].sort());
+  expect(new Set(all[0]!.ids).size).toBe(all[0]!.ids.length);
 });

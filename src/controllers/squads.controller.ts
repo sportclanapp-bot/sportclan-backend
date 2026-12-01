@@ -15,11 +15,16 @@
  * Any sport whose entries are teams. Soft deletes only (removed_at).
  */
 import { Request, Response } from 'express';
+import { lineupToStartRefusal, orderToStartRefusal, shortLineupRefusal, shortSquadLine } from '../utils/walkoverRules';
+import { getSport } from '../utils/sportCache';
+import { letterSideOf, positionsOf, tieTossOf, type TieSpec } from '../utils/tieCore';
+import { matchSideNames, matchSideTexts, UNNAMED_SIDE } from '../utils/matchNames';
 import { supabase } from '../utils/supabase';
+import { writeSettings } from '../utils/settingsKeys';
 import { isUuid } from '../utils/uuid';
 import { allRows, selectAllIn } from '../utils/selectAll';
 import { canOfficiateMatch, isTournamentOrganiser } from '../utils/tournamentAuth';
-import { rulesOf } from '../utils/matchRules';
+import { rulesOf, tieSpecOf } from '../utils/matchRules';
 import { excludeDeletedEmbed } from '../utils/activeUser';
 import { settingsOf, storedSettings, womenOnCourtProblem, type SquadRules } from '../utils/tournamentSettings';
 import { possessive } from '../utils/possessive';
@@ -250,10 +255,12 @@ export async function setSquadLock(req: Request, res: Response) {
     const t = await loadT(tid);
     if (!t) return res.status(404).json({ error: 'Tournament not found' });
     if (!(await isTournamentOrganiser(tid, userId))) return res.status(403).json({ error: 'Only the organiser can lock squads.' });
-    const cur = settingsOf(t as { settings?: unknown });
     const locked = (req.body ?? {}).locked === true;
-    const next = storedSettings({ squad: { ...(cur.squad ?? {}), lock: 'manual', lockedAt: locked ? new Date().toISOString() : null } }, cur);
-    await supabase.from('tournaments').update({ settings: next }).eq('id', tid);
+    const at = locked ? new Date().toISOString() : null;
+    // E64 final L3 FC-S2: on the settings as stored when written (another write's keys kept).
+    const w = await writeSettings(tid, (cur) => storedSettings({ squad: { ...(cur.squad ?? {}), lock: 'manual', lockedAt: at } }, cur));
+    if (!w.ok) return res.status(404).json({ error: 'Tournament not found' });
+    const next = w.settings;
     return res.json({ squad: next.squad, locked: squadLocked({ ...t, settings: next }) });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
@@ -319,6 +326,144 @@ function tooManyStarters(
   return null;
 }
 
+/** D-24: a side's name for a refusal — the stored name, else the registered team's (a team fixture stores none). */
+async function sideNameFor(match: { team_a_id?: string | null; team_b_id?: string | null; team_a_name?: string | null; team_b_name?: string | null }, side: 'A' | 'B', fallback: string): Promise<string> {
+  const { a, b } = await matchSideNames(match);
+  return (side === 'A' ? a : b) ?? fallback;
+}
+
+/** E64 final F-a / F-36 / F-44: the tournament's fewest players for a team fixture, or null (not set; players or pairs enter). */
+export async function fewestPlayersFor(tournamentId: string | null | undefined): Promise<number | null> {
+  if (!tournamentId) return null;
+  const t = await loadT(tournamentId);
+  if (!t || t.entry_kind === 'singles' || t.entry_kind === 'doubles') return null;
+  const min = Number(settingsOf(t as { settings?: unknown }).minPlayers) || 0;
+  return min > 0 ? min : null;
+}
+
+/** E64 final F-44: the most different players a side can name in a tie's order — each of its positions once, and every player of the free-choice matches. */
+export function tieOrderMostPlayers(spec: TieSpec, letters: 'A' | 'B'): number {
+  return positionsOf(spec, letters).length + spec.rubbers.filter((r) => !(r.a && r.b)).reduce((n, r) => n + r.players, 0);
+}
+
+/** E64 final F-44: the different players a side's tie order needs — the tournament's fewest players, never more than the order can name. */
+export function tieOrderNeeds(spec: TieSpec, letters: 'A' | 'B', minPlayers: number): number {
+  return Math.min(minPlayers, tieOrderMostPlayers(spec, letters));
+}
+
+type PartRow = { user_id: string; team_side: string | null; role?: string | null };
+const isTieRole = (role: string | null | undefined) => typeof role === 'string' && role.startsWith('tie:');
+
+/** E64 final F-a / F-36: a side's players for the fewest-players rule — a tie's order (each player once), else its line-up's players (not subs, not tie rows). */
+export function sidePlayerCount(rows: ReadonlyArray<PartRow>, side: 'A' | 'B', tie: boolean): number {
+  return new Set(rows.filter((r) => r.team_side === side && (tie ? isTieRole(r.role) : r.role !== 'sub' && !isTieRole(r.role))).map((r) => r.user_id)).size;
+}
+
+type RuleFixture = {
+  id: string; status?: string | null; tournament_id?: string | null; sport_id?: string | null; rules?: unknown;
+  team_a_id?: string | null; team_b_id?: string | null; team_a_name?: string | null; team_b_name?: string | null;
+};
+
+type SideCount = { side: 'A' | 'B'; count: number; need: number; /** what was counted: a tie's order, the match line-up, or nothing yet */ from: 'order' | 'lineup' | 'none' };
+
+/**
+ * Each side's players now and what it needs, for a tournament fixture between two teams with a fewest-players rule;
+ * null otherwise. A rubber tie counts the players its order names; L3 FA-M1 (lead's choice, 1 Dec 2026): a tie side
+ * with no order counts its plain match line-up (not subs) — the pad scores a tie on it today.
+ */
+async function fixtureSideCounts(match: RuleFixture): Promise<{ min: number; tie: boolean; sides: SideCount[] } | null> {
+  if (!match.tournament_id || !match.team_a_id || !match.team_b_id) return null;
+  const min = await fewestPlayersFor(match.tournament_id);
+  if (!min) return null;
+  const slug = match.sport_id ? (await getSport(match.sport_id))?.slug ?? null : null;
+  // a best-of-N SERIES is the same two line-ups in every game: it counts its line-up like any match (lead, 1 Dec 2026,
+  // tournament_play row 7); only a tie of rubbers counts the players its order names (F-44)
+  const tieSpec = tieSpecOf(slug, (match.rules ?? null) as never);
+  const spec = tieSpec && !tieSpec.series ? tieSpec : null;
+  const { data: rows } = await supabase.from('match_participants').select('user_id, team_side, role').eq('match_id', match.id);
+  let toss: ReturnType<typeof tieTossOf> = null;
+  if (spec && spec.rubbers.some((r) => r.a && r.b)) {
+    const { data: tt } = await supabase.from('matches').select('tie_toss').eq('id', match.id).maybeSingle();
+    toss = tieTossOf((tt as { tie_toss?: unknown } | null)?.tie_toss ?? null);
+  }
+  const parts = (rows ?? []) as PartRow[];
+  return {
+    min,
+    tie: !!spec,
+    sides: (['A', 'B'] as const).map((side): SideCount => {
+      const need = spec ? tieOrderNeeds(spec, letterSideOf(side, toss), min) : min;
+      const order = spec ? sidePlayerCount(parts, side, true) : 0;
+      if (order > 0) return { side, count: order, need, from: 'order' };
+      const plain = sidePlayerCount(parts, side, false);
+      return { side, count: plain, need, from: plain > 0 ? 'lineup' : 'none' };
+    }),
+  };
+}
+
+/**
+ * E64 final F-a (audit #2 §5 / §8.1, D-24 hole a): scoring can't START on a tournament fixture whose side has no
+ * line-up, or one below the tournament's fewest players (a team tie: its order, or with none its line-up) — 409
+ * TOO_FEW_PLAYERS naming the team; `lineup` says which screen sets it ('order' for a tie, else 'lineup'). Only a
+ * scheduled match between two registered teams of a tournament entered by teams with the rule set; a live match is
+ * never stopped. Read only at the start (the caller asks while the match is scheduled).
+ */
+export async function lineupToStartProblem(match: RuleFixture): Promise<{ error: string; code: string; lineup: 'order' | 'lineup' } | null> {
+  if (match.status !== 'scheduled') return null;
+  const c = await fixtureSideCounts(match);
+  if (!c) return null;
+  for (const s of c.sides) {
+    if (s.count >= s.need) continue;
+    const name = await sideNameFor(match, s.side, UNNAMED_SIDE[s.side]);
+    const why = c.tie && s.from === 'none' ? orderToStartRefusal(name, s.need) : lineupToStartRefusal(name, s.count, s.need);
+    if (why) return { error: why, code: 'TOO_FEW_PLAYERS', lineup: c.tie ? 'order' : 'lineup' };
+  }
+  return null;
+}
+
+/** L3 FA-S2 / FA-N4: a side's squad when it has no line-up — the tournament squad it registered, else its members (live accounts; read in chunks). */
+async function squadCount(tournamentId: string, teamId: string): Promise<number> {
+  const saved = [...new Set((await savedRows(tournamentId, teamId)).map((r) => r.user_id).filter((u): u is string => !!u))];
+  const ids = saved.length ? saved
+    : [...new Set((await allRows<{ user_id: string | null }>(() => supabase.from('team_members').select('id, user_id').eq('team_id', teamId))).map((m) => m.user_id).filter((u): u is string => !!u))];
+  return (await names(ids)).size;
+}
+
+/**
+ * E64 final F-36 (Dipak's decision 36 change): the sides short of players for a typed result — a side's line-up (a
+ * tie: its order, or with none its line-up), or with neither its squad (the tournament squad, else its members),
+ * below the fewest players. Null when the rule doesn't apply or every side has enough.
+ */
+export async function shortSidesForResult(match: RuleFixture): Promise<{ min: number; short: Array<{ side: 'A' | 'B'; name: string; count: number; need: number }> } | null> {
+  const c = await fixtureSideCounts(match);
+  if (!c) return null;
+  const short: Array<{ side: 'A' | 'B'; name: string; count: number; need: number }> = [];
+  for (const s of c.sides) {
+    const count = s.from === 'none' ? await squadCount(match.tournament_id as string, (s.side === 'A' ? match.team_a_id : match.team_b_id) as string) : s.count;
+    if (count < s.need) short.push({ side: s.side, name: await sideNameFor(match, s.side, UNNAMED_SIDE[s.side]), count, need: s.need });
+  }
+  return short.length ? { min: c.min, short } : null;
+}
+
+/**
+ * E64 final F-36 / L3 FA-S1: the decision-36 gate for a typed result (the hub's desk result, or a newer app's
+ * typed result that asks for it with check_short_squad): a side short of players → 409 SHORT_SQUAD_CONFIRM with the
+ * team and counts, unless confirm_short_squad comes from the organiser (else 403). `short` = what to log once the
+ * result is in; null = the rule doesn't apply or nobody is short.
+ */
+export async function shortSquadGate(match: RuleFixture, userId: string, body: { confirm_short_squad?: unknown } | null | undefined):
+  Promise<{ refuse: { status: number; body: Record<string, unknown> } } | { short: NonNullable<Awaited<ReturnType<typeof shortSidesForResult>>> } | null> {
+  if (!match.tournament_id || !match.team_a_id || !match.team_b_id) return null;
+  const short = await shortSidesForResult(match);
+  if (!short) return null;
+  if (body?.confirm_short_squad !== true) {
+    return { refuse: { status: 409, body: { error: `${shortSquadLine(short.short)} To enter the result anyway, the organiser confirms it (in the latest app).`, code: 'SHORT_SQUAD_CONFIRM', min_players: short.min, short: short.short } } };
+  }
+  if (!(await isTournamentOrganiser(match.tournament_id, userId))) {
+    return { refuse: { status: 403, body: { error: 'Only the organiser can enter a result with a side short of players.', code: 'SHORT_SQUAD_ORGANISER_ONLY' } } };
+  }
+  return { short };
+}
+
 /**
  * F3 · a team sheet's problem, or null: a player not in their team's saved
  * squad, or more starters (not marked 'sub') than the players a side the rules
@@ -330,13 +475,21 @@ export async function teamSheetProblem(
   incoming: Array<{ user_id: string; team_side: 'A' | 'B'; role?: string | null }>,
   current: Array<{ user_id: string; team_side: string; role?: string | null }>,
   sport: string, playersASide: number | null | undefined,
+  /** D-24 (L3 DA S2): the whole line-up stored before this save (current is only what stays); defaults to current. */
+  stored?: Array<{ user_id: string; team_side: string; role?: string | null }>,
 ): Promise<{ error: string; code: string } | null> {
   const sideTeam = { A: match.team_a_id ?? null, B: match.team_b_id ?? null };
-  const sideName = { A: match.team_a_name ?? 'Team A', B: match.team_b_name ?? 'Team B' };
+  // E64 final h: a registered team's name, never "Team A". L3 FB-N3: read only when a refusal is returned.
+  let sideNamesP: Promise<{ A: string; B: string }> | null = null;
+  const sideNames = () => (sideNamesP ??= matchSideTexts(match));
+  const crowdNamed = async () => {
+    const c = tooManyStarters(incoming, current, sport, playersASide, UNNAMED_SIDE);
+    return c ? tooManyStarters(incoming, current, sport, playersASide, await sideNames()) : null;
+  };
   // Q66 (Dipak, 21 Nov 2026: A): a casual match refuses more starters than the players a side too
   // (same words as a tournament fixture); subs work as before. The squad and women-on-court rules
   // below stay a tournament's.
-  if (!match.tournament_id) return tooManyStarters(incoming, current, sport, playersASide, sideName);
+  if (!match.tournament_id) return crowdNamed();
   for (const side of ['A', 'B'] as const) {
     const team = sideTeam[side];
     if (!team) continue;
@@ -346,13 +499,34 @@ export async function teamSheetProblem(
     const out = incoming.find((p) => p.team_side === side && !inSquad.has(p.user_id));
     if (out) {
       const nm = await names([out.user_id]);
-      return { error: `${nm.get(out.user_id) ?? 'That player'} isn’t in ${possessive(sideName[side])} squad.`, code: 'NOT_IN_SQUAD' };
+      return { error: `${nm.get(out.user_id) ?? 'That player'} isn’t in ${possessive((await sideNames())[side])} squad.`, code: 'NOT_IN_SQUAD' };
     }
   }
-  const crowd = tooManyStarters(incoming, current, sport, playersASide, sideName);
+  const crowd = await crowdNamed();
   if (crowd) return crowd;
-  // Stage 14 · VB11: a co-ed event's women on court — each side's starters (not marked 'sub'), by their profiles.
   const t = await loadT(match.tournament_id);
+  // E64 decisions D-24 (G2-003): the tournament's fewest players is enforced — a side's line-up (its players, not
+  // subs or a team tie's rows) below it is refused. A side with nobody in the line-up yet isn't checked.
+  const minPlayers = t ? settingsOf(t as { settings?: unknown }).minPlayers : null;
+  if (minPlayers) {
+    const merged = new Map(current.map((c) => [c.user_id, c]));
+    for (const p of incoming) merged.set(p.user_id, { user_id: p.user_id, team_side: p.team_side, role: p.role ?? null });
+    const playing = (rows: Iterable<{ user_id: string; team_side: string; role?: string | null }>, side: 'A' | 'B') =>
+      new Set([...rows].filter((c) => c.team_side === side && c.role !== 'sub' && !(typeof c.role === 'string' && c.role.startsWith('tie:'))).map((c) => c.user_id));
+    for (const side of ['A', 'B'] as const) {
+      const now = playing(merged.values(), side);
+      const was = playing(stored ?? current, side);
+      // L3 DA S2: only a side this save changes is judged; and an add to a line-up already stored (every player kept,
+      // more than before) goes through even while still short — refusing it would only keep the side shorter.
+      const changed = now.size !== was.size || [...now].some((id) => !was.has(id));
+      const raisesStored = was.size > 0 && now.size > was.size && [...was].every((id) => now.has(id));
+      if (!changed || raisesStored || now.size === 0 || now.size >= minPlayers) continue;
+      // N4: the team's name is read only for a refusal
+      const why = shortLineupRefusal((await sideNames())[side], now.size, minPlayers);
+      if (why) return { error: why, code: 'TOO_FEW_PLAYERS' };
+    }
+  }
+  // Stage 14 · VB11: a co-ed event's women on court — each side's starters (not marked 'sub'), by their profiles.
   const cat = t ? settingsOf(t as { settings?: unknown }).category : null;
   if (cat?.minWomen) {
     const merged = new Map(current.map((c) => [c.user_id, c]));
@@ -364,7 +538,8 @@ export async function teamSheetProblem(
       // Stage 14 follow-up: a gender the captain or organiser marked for this event stands in for a profile that doesn't say.
       const marks = settingsOf(t as { settings?: unknown }).genderMarks ?? {};
       const rows = ((users ?? []) as Array<{ id: string; name?: string | null; username?: string | null; gender?: string | null }>).map((u) => ({ ...u, gender: u.gender === 'male' || u.gender === 'female' ? u.gender : marks[u.id] ?? null }));
-      const why = womenOnCourtProblem(cat, rows, sideName[side], sport); // N-R7-S136: the sport's own words
+      const why = womenOnCourtProblem(cat, rows, UNNAMED_SIDE[side], sport) // N-R7-S136: the sport's own words
+        && womenOnCourtProblem(cat, rows, (await sideNames())[side], sport); // L3 FB-N3: named only when refusing
       if (why) {
         const unknown = rows.filter((u) => !u.gender).map((u) => ({ user_id: u.id, name: u.name || u.username || 'A player', team_side: side }));
         return { error: why, code: 'TOO_FEW_WOMEN', ...(unknown.length ? { unknown } : {}) } as { error: string; code: string };
@@ -440,10 +615,10 @@ export async function markGender(req: Request, res: Response) {
     const user = u as { id: string; name?: string | null; username?: string | null; gender?: string | null } | null;
     if (!user) return res.status(404).json({ error: 'Player not found' });
     if (user.gender === 'male' || user.gender === 'female') return res.status(409).json({ error: `${user.name || 'Their'} profile already says — that’s what counts.`, code: 'PROFILE_SAYS' });
-    const settings = settingsOf(ev.t as { settings?: unknown });
-    const marks = { ...(settings.genderMarks ?? {}), [uid]: gender as 'male' | 'female' };
-    const { error } = await supabase.from('tournaments').update({ settings: { ...settings, v: 1, genderMarks: marks } }).eq('id', ev.t.id);
-    if (error) return res.status(500).json({ error: 'Could not save that.' });
+    // E64 final L3 FC-S2: on the settings as stored when written (another write's keys kept).
+    let saved = false;
+    try { saved = (await writeSettings(ev.t.id, (cur) => ({ ...cur, v: 1, genderMarks: { ...(cur.genderMarks ?? {}), [uid]: gender as 'male' | 'female' } }))).ok; } catch { saved = false; }
+    if (!saved) return res.status(500).json({ error: 'Could not save that.' });
     const { data: tn } = await supabase.from('tournaments').select('name').eq('id', ev.t.id).maybeSingle();
     const { data: who } = await supabase.from('users').select('name, username').eq('id', me).maybeSingle();
     const byName = (who as { name?: string | null; username?: string | null } | null)?.name || 'Your captain';

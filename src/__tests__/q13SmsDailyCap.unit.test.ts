@@ -150,7 +150,10 @@ describe('the per-connection send limit', () => {
 describe('asking for a code is not a sign-in try (found in Step 3: 21 codes in 15 minutes hit AUTH_IP_LIMIT)', () => {
   const idx = fs.readFileSync(path.join(__dirname, '..', 'index.ts'), 'utf8');
   test('the 20-per-15-minutes sign-in limiter skips POST /auth/send-otp', () => {
-    const lim = idx.slice(idx.indexOf('const authLimiter = rateLimit('), idx.indexOf("handler: limitReply('auth')"));
+    // E64 gaps G-07: the limiter is built in utils/budgetLimiters (makeAuthLimiter); index.ts mounts it
+    const b = fs.readFileSync(path.join(__dirname, '..', 'utils', 'budgetLimiters.ts'), 'utf8');
+    const lim = b.slice(b.indexOf('export function makeAuthLimiter('), b.indexOf("handler: limitReply('auth')", b.indexOf('export function makeAuthLimiter(')));
+    expect(idx).toContain('const authLimiter = makeAuthLimiter(');
     expect(lim).toMatch(/skip: \(req\) => rateLimitBypassed\(req\) \|\| !!refreshUserId\(req\) \|\| isSendOtp\(req\),/);
     expect(idx.indexOf("app.use('/auth', authLimiter, authRoutes)")).toBeGreaterThan(-1);
   });

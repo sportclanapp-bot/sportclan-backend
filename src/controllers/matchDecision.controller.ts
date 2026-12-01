@@ -16,6 +16,7 @@
  * winner advances as with any result. The decision and reason stay on the
  * match (score_summary.decision) for its page and the table's notes.
  */
+import { matchSideNames, sideTexts } from '../utils/matchNames';
 import { deviceIdOf } from '../utils/deviceHeader';
 import { hubRefusal } from '../utils/hubReadOnly';
 import { Request, Response } from 'express';
@@ -29,6 +30,7 @@ import { sportName } from '../utils/displayNames';
 import { isKnockoutBracketMatch } from '../utils/knockout';
 import { advanceTournamentWinner, tournamentSettingsOf } from './tournaments.controller';
 import { notifyUsers, matchAudienceIds, matchFollowerIds } from '../utils/notify';
+import { notifyFollowers, resultFollowerIds } from '../utils/follows';
 import { plural } from '../utils/plural';
 import { sportTerms } from '../utils/sportTerms';
 import { writeAbandonNotes } from '../utils/abandonNote';
@@ -36,7 +38,7 @@ import { isSportInactive } from '../utils/sports';
 import { formatSlotIst } from '../utils/scheduleFixtures';
 
 export const REASON_MAX = 200;
-const COLS = 'id, sport_id, tournament_id, created_by, umpire_id, scorer_id, status, round, group_label, next_match_id, next_slot, winner_team_id, bracket, team_a_id, team_b_id, team_a_name, team_b_name, format, overs, rules, score_summary, voided_at, scheduled_at';
+const COLS = 'id, sport_id, tournament_id, created_by, umpire_id, scorer_id, status, is_ranked, round, group_label, next_match_id, next_slot, winner_team_id, bracket, team_a_id, team_b_id, team_a_name, team_b_name, format, overs, rules, score_summary, voided_at, scheduled_at';
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
 
@@ -91,8 +93,15 @@ export async function decideMatch(req: Request, res: Response) {
     // decided from the score it stopped at: a replay carries on from it, a result stands on it.
     const ss = m.status === 'abandoned' ? withoutWalkover((m.score_summary ?? {}) as Record<string, any>) : { ...((m.score_summary ?? {}) as Record<string, any>) };
     const slug = normSportSlug((await getSport(String(m.sport_id)))?.slug);
-    const names = { A: m.team_a_name ?? 'Team A', B: m.team_b_name ?? 'Team B' };
+    // E64 gaps (phone case decide_stands): a match between registered teams stores no names (they're attached when
+    // read) — its decision read "Team A were ahead…". The teams' names, as completion does (audit #81 / #87).
+    const side = await matchSideNames(m as never);
+    // E64 final h: a side with no name at all is never "Team A" (the stored placeholder, else UNNAMED_SIDE).
+    const names = sideTexts({ a: side.a ?? (String(m.team_a_name ?? '').trim() || null), b: side.b ?? (String(m.team_b_name ?? '').trim() || null) });
     const bracket = await isKnockoutBracketMatch(m as never);
+    // D-26 (L3 DC-2): the winner kept by side is for a CASUAL match between typed names — a side with no team
+    // row, in a match that isn't ranked (a ranked singles decision keeps what it stored before).
+    const typedCasual = (s: 'A' | 'B') => !m.is_ranked && !(s === 'A' ? m.team_a_id : m.team_b_id);
     let update: Record<string, unknown>;
 
     if (body.decision === 'replay') {
@@ -127,6 +136,11 @@ export async function decideMatch(req: Request, res: Response) {
       if (!winner && bracket) return res.status(409).json({ error: 'A knockout match can’t end level — award it or replay it.', code: 'LEVEL_KNOCKOUT' });
       ss.decision = { kind: 'stands', reason, by: userId, at: now };
       ss.result = standsResultText(slug, names, sc, winner);
+      // E64 decisions D-26 (G4-001): a side with no team row (typed names) has no winner_team_id, so its
+      // win is kept by side, as /complete keeps one (score_summary.winner_side). New results only.
+      if (winner && typedCasual(winner)) ss.winner_side = winner;
+      // L3 DC-8: a level result has no winner — a side already in the summary (an earlier /complete) is cleared.
+      else if (!winner && ss.winner_side != null) ss.winner_side = null;
       update = { status: 'completed', winner_team_id: winner ? (winner === 'A' ? m.team_a_id : m.team_b_id) : null, result_type: winner ? 'decisive' : 'draw', score_summary: ss, completed_at: now };
     } else if (body.decision === 'awarded') {
       const side = body.winner_side === 'A' || body.winner_side === 'B' ? body.winner_side : null;
@@ -155,6 +169,7 @@ export async function decideMatch(req: Request, res: Response) {
       // Audit #72: an awarded match wasn't played — it scores like a walkover
       // (the walkover points, no averages from its score, no record change).
       summary.walkover = true;
+      if (typedCasual(side)) summary.winner_side = side; // E64 decisions D-26: typed names, casual
       summary.result = `${names[side]} awarded the match${fin ? ` ${Math.max(fin.A, fin.B)}–${Math.min(fin.A, fin.B)}` : ''}`;
       update = { status: 'completed', winner_team_id: side === 'A' ? m.team_a_id : m.team_b_id, result_type: 'awarded', score_summary: summary, completed_at: now };
     } else {
@@ -182,7 +197,12 @@ export async function decideMatch(req: Request, res: Response) {
       // E64-016: a replay at a new time says when.
       const newAt = body.decision === 'replay' && typeof body.at === 'string' && body.at.trim() ? (updated as { scheduled_at?: string | null }).scheduled_at : null;
       const said = body.decision === 'replay' ? `will be replayed from where it stopped${newAt ? ` on ${formatSlotIst(newAt, null)}` : ''}` : body.decision === 'stands' ? 'result stands' : `was awarded to ${names[(body.winner_side as 'A' | 'B')]}`; // N-R7-S133 (SIDE-A4c-2): 'The match was awarded to …'
-      await notifyUsers(audience, { type: 'match_decided', title: `${names.A} vs ${names.B}`, body: `The match ${said} — ${reason}`, data: { matchId: id, screen: 'MatchDetail' } }, { actorId: userId });
+      const notice = { type: 'match_decided', title: `${names.A} vs ${names.B}`, body: `The match ${said} — ${reason}`, data: { matchId: id, screen: 'MatchDetail' } };
+      await notifyUsers(audience, notice, { actorId: userId });
+      // E64 decisions D-29.2 (L3 G7 F-023-2): a decided result (not a replay) reaches whoever follows the
+      // tournament or either team too, as a completed one does (completeMatch) — once each, never someone
+      // told above, and minding the Matches switch and a muted team as a result does (notifyFollowers).
+      if (body.decision !== 'replay') await notifyFollowers(await resultFollowerIds(m), audience, notice, { actorId: userId });
     } catch { /* best-effort */ }
     return res.json({ match: updated });
   } catch {

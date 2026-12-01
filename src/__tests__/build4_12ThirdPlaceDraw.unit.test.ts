@@ -97,3 +97,14 @@ test('a league can’t have one', async () => {
   const r = await run(createTournament, { body: { sport_id: 'sp', name: 'P3 TP', format: 'league', max_teams: 4, entry_fee: 0, start_date: '2026-10-05', settings: { thirdPlace: true } } });
   expect([r.statusCode, r.body.error]).toEqual([400, 'A third-place match is for a knockout.']);
 });
+
+// E64 gaps G-07 (audit M16): the city by behaviour, not a source window — every fixture the draw inserts,
+// the third-place match included, carries the tournament's city.
+test('E64-002: every inserted fixture (the third-place match too) takes the tournament’s city', async () => {
+  setup(8, { v: 1, thirdPlace: true }, { city_id: 'city-pune' });
+  expect((await run(generateFixtures, {})).statusCode).toBe(200);
+  const rows = inserted();
+  expect(rows.some((r: any) => r.third_place)).toBe(true);
+  expect(rows.length).toBe(8); // 4 QF + 2 SF + final + third place
+  expect(rows.map((r: any) => r.city_id)).toEqual(Array(8).fill('city-pune'));
+});

@@ -288,9 +288,11 @@ describe('editing', () => {
   });
   test('gap 3: the parent changes (or clears) its limit of events per player', async () => {
     await edit({ ...PARENT_ROW, settings: { v: 1, eventLimits: { total: 3 } } }, { event_limits: { singles: 1 } });
-    expect(updates('tournaments')[0].set.settings).toEqual({ v: 1, eventLimits: { singles: 1 } });
+    // E64 final L3 FC-S2: every settings write carries a new revision stamp (rev) beside what it changes.
+    const noRev = ({ rev, ...rest }: Record<string, unknown>) => { expect(typeof rev).toBe('string'); return rest; };
+    expect(noRev(updates('tournaments')[0].set.settings)).toEqual({ v: 1, eventLimits: { singles: 1 } });
     await edit({ ...PARENT_ROW, settings: { v: 1, eventLimits: { total: 3 } } }, { event_limits: null });
-    expect(updates('tournaments')[0].set.settings).toEqual({ v: 1 });
+    expect(noRev(updates('tournaments')[0].set.settings)).toEqual({ v: 1 });
     expect((await edit(PARENT_ROW, { event_limits: { total: 0 } })).body.code).toBe('BAD_EVENT_LIMITS');
     // Oct 2026 (Dipak): no top on the organiser's own limit.
     expect((await edit(PARENT_ROW, { event_limits: { total: 99 } })).statusCode).toBe(200);

@@ -1,14 +1,16 @@
 import crypto from 'crypto';
+import { isLateWalkover, lateWalkoverRefusal } from '../utils/walkoverRules';
+import { shortSquadLogLine } from '../utils/editLog';
 import { voidClosedOn } from '../utils/voidClosedOn';
 import { deciderAfterResult } from './decider.controller';
 import { hubHolderElsewhere, hubRefusal } from '../utils/hubReadOnly';
 import { inBackground } from '../utils/background';
-import { matchNamesForNotice } from '../utils/matchNames';
+import { matchNamesForNotice, matchLabelOnce, matchSideLabels, matchLabel as matchLabelOf, matchSideTexts, matchSideTextsCached, sideTexts, UNNAMED_SIDE } from '../utils/matchNames';
 import { addOnce, resultFollowerIds } from '../utils/follows';
 import { countParticipantsByMatch, countsForUser, isByeMatch } from '../utils/matchCounts';
 import { requestKeyOf, isUniqueClash } from '../utils/idempotency';
 import { escapeLike, orIlikeContains } from '../utils/likeSearch';
-import { teamSheetProblem } from './squads.controller';
+import { lineupToStartProblem, shortSidesForResult, shortSquadGate, teamSheetProblem } from './squads.controller';
 import { isAdminUser } from '../middleware/admin.middleware';
 import { consentedParticipants, isOnAnyTeam } from '../utils/matchConsent';
 import { matchEventsAll } from '../utils/matchEventsAll';
@@ -82,7 +84,7 @@ import { boardWhite, tieTossOf, tieTossText, tieTrumpResultLines, tieTrumpText }
 import { timelineBoardIndex } from '../utils/chessTimelineBoard'; // N-R7-S114
 import { hasTrump, trumpsFor } from '../utils/tieTrumps';
 import { CRICKET_OVERS } from '../utils/cricketRules';
-import { allOutBySide, cricketFormatOf, isOfferedOvers, cricketStage, awardAllowed, isBallOfOver, isDismissal, penaltyRunsOf, validSuperOver, superOverWinner, superOverResultText, superOverPlayedText, tieFallbackText, boundariesOf, type SuperOverState, type TieFallback, typedScoreRefusal, typedScoreWinner, typedOversToBalls, type UnfinishedEnd } from '../utils/cricketRules';
+import { allOutBySide, cricketFormatOf, isOfferedOvers, cricketStage, chaseBalls, awardAllowed, isBallOfOver, isDismissal, penaltyRunsOf, validSuperOver, superOverWinner, superOverResultText, superOverPlayedText, tieFallbackText, boundariesOf, type SuperOverState, type TieFallback, typedScoreRefusal, typedScoreWinner, typedOversToBalls, type UnfinishedEnd } from '../utils/cricketRules';
 import { withRetirementSets, withWalkoverScore } from '../utils/walkoverScore';
 import { shootoutApplies, shootoutKicksOf, shootoutProblem, shootoutWinner, shootoutResultText } from '../utils/shootoutRules';
 
@@ -356,7 +358,7 @@ export function teamSidesFor(args: {
     return { status: 400, error: 'Both team names are required.', code: 'TEAM_NAME_REQUIRED' };
   }
   if (!args.teamAId && !args.teamBId && a && a.toLowerCase() === b.toLowerCase()) {
-    return { status: 400, error: 'Team A and Team B can’t have the same name.', code: 'SAME_TEAM_NAME' };
+    return { status: 400, error: 'The two teams can’t have the same name.', code: 'SAME_TEAM_NAME' }; // E64 final (L3 FB-N6): as the app's form
   }
   return { a: a || null, b: b || null };
 }
@@ -1115,7 +1117,7 @@ export async function setMatchTossHandler(req: Request, res: Response) {
 
   const { data: match } = await supabase
     .from('matches')
-    .select('id, created_by, umpire_id, scorer_id, status, score_summary, tournament_id, is_ranked, team_a_id, team_b_id, team_b_name')
+    .select('id, created_by, umpire_id, scorer_id, status, score_summary, tournament_id, is_ranked, team_a_id, team_b_id, team_a_name, team_b_name, sport_id, rules')
     .eq('id', id)
     .maybeSingle();
   if (!match) return res.status(404).json({ error: 'Match not found' });
@@ -1143,6 +1145,12 @@ export async function setMatchTossHandler(req: Request, res: Response) {
   {
     const refusal = await opponentNotAcceptedRefusal(match);
     if (refusal) return res.status(409).json(refusal);
+  }
+  // E64 final F-a (D-24 hole a): …and a tournament fixture starts only with each side's line-up at the
+  // tournament's fewest players (the first ball is checked the same way).
+  if (match.status === 'scheduled') {
+    const short = await lineupToStartProblem(match as never);
+    if (short) return res.status(409).json(short);
   }
 
   // Recording the toss is the moment play begins, so flip the match to `live`
@@ -1735,7 +1743,7 @@ export function staleMatchOutcome(
     const r = rulesOf('cricket', match as never);
     const allOut = allOutBySide(lineup, r.players, r.lastManStands);
     const dlsTarget = cs?.dls_applied ? Number(cs?.dls_target ?? 0) || null : null;
-    const stage = cricketStage({ first: first === 'A' ? a : b, chase: first === 'A' ? b : a, overs: r.overs ?? null, firstAllOut: allOut[first], chaseAllOut: allOut[chaser], dlsTarget });
+    const stage = cricketStage({ first: first === 'A' ? a : b, chase: first === 'A' ? b : a, overs: r.overs ?? null, firstAllOut: allOut[first], chaseAllOut: allOut[chaser], dlsTarget, chaseBalls: dlsTarget ? chaseBalls(r.overs ?? null, cs) : null }); // D-31
     if (stage !== 'over') return null;
     const d = deriveResultText({ sport: 'cricket', teamAName: 'A', teamBName: 'B', aScore: a.runs, bScore: b.runs, aWickets: a.wickets, bWickets: b.wickets, aAllOut: allOut.A, bAllOut: allOut.B, tossWinnerSide: cs?.toss_winner_side ?? null, tossChoice: match.toss_choice ?? null, firstBattingSide: cs?.first_batting_side ?? null, dlsTarget });
     return { side: d.winnerSide };
@@ -1861,8 +1869,11 @@ async function commentaryLines(match: Record<string, any>, events: Array<{ id: s
   // is never true, so a cricket timeline never got its over.ball labels.
   const slug = normSportSlug((await getSport(match.sport_id as string))?.slug);
   const isCricket = slug === 'cricket';
-  const teamA = match.team_a_name ?? 'Team A';
-  const teamB = match.team_b_name ?? 'Team B';
+  // E64 final h: a match between registered teams stores no names — the timeline named them "Team A" / "Team B".
+  // Read on every timeline poll: registered names are kept by team id (no teams read each time).
+  const sideText = await matchSideTextsCached(match as never);
+  const teamA = sideText.A;
+  const teamB = sideText.B;
   let periods = 1;
   let moves = 0;
   // N-SPP1-CHS-2 / CHS-3: a team chess match on clocks — each board's own moves, and its White.
@@ -1980,7 +1991,7 @@ export async function getCommentary(req: Request, res: Response) {
     const { id } = req.params;
     const { data: match } = await supabase
       .from('matches')
-      .select('id, sport_id, team_a_name, team_b_name, format, overs, rules, tie_toss, status')
+      .select('id, sport_id, team_a_id, team_b_id, team_a_name, team_b_name, format, overs, rules, tie_toss, status')
       .eq('id', id)
       .maybeSingle();
     if (!match) return res.status(404).json({ error: 'Match not found' });
@@ -2029,7 +2040,7 @@ export async function getTimeline(req: Request, res: Response) {
   try {
     const { id } = req.params;
     const [{ data: match, error: mErr }, read] = await Promise.all([
-      supabase.from('matches').select('id, sport_id, team_a_name, team_b_name, format, overs, rules, tie_toss, status').eq('id', id).maybeSingle(),
+      supabase.from('matches').select('id, sport_id, team_a_id, team_b_id, team_a_name, team_b_name, format, overs, rules, tie_toss, status').eq('id', id).maybeSingle(),
       selectAll<any>((f, to) => supabase.from('match_events').select('*').eq('match_id', id)
         .order('created_at', { ascending: true }).order('id', { ascending: true }).range(f, to))
         .then((rows) => ({ rows, error: null as unknown }), (error) => ({ rows: [] as any[], error: error as unknown })),
@@ -2691,10 +2702,12 @@ export async function addParticipants(req: Request, res: Response) {
         const side = new Map<string, string>(((cur ?? []) as Array<{ user_id: string; team_side: string; role?: string | null }>).filter((r) => !replace || staysOnReplace(r)).map((r) => [r.user_id, r.team_side]));
         for (const p of participants as Array<{ user_id: string; team_side: string }>) side.set(p.user_id, p.team_side);
         const sides = [...side.values()];
-        const problem = doublesLineupProblem(lineupSlug, rules,
-          { A: sides.filter((s) => s === 'A').length, B: sides.filter((s) => s === 'B').length },
-          { A: (match.team_a_name as string | null) ?? 'Team A', B: (match.team_b_name as string | null) ?? 'Team B' }, 'lineup');
-        if (problem) return res.status(409).json({ error: problem, code: 'DOUBLES_TWO_A_SIDE' });
+        const counts = { A: sides.filter((s) => s === 'A').length, B: sides.filter((s) => s === 'B').length };
+        // E64 final h: the teams' names; L3 FB-N3: read only when refusing.
+        if (doublesLineupProblem(lineupSlug, rules, counts, UNNAMED_SIDE, 'lineup')) {
+          const problem = doublesLineupProblem(lineupSlug, rules, counts, await matchSideTexts(match as never), 'lineup');
+          if (problem) return res.status(409).json({ error: problem, code: 'DOUBLES_TWO_A_SIDE' });
+        }
       }
     }
     // Stage 8 · F3: a team with a saved squad plays from it, and starters fit the players a side.
@@ -2702,7 +2715,7 @@ export async function addParticipants(req: Request, res: Response) {
     {
       const { data: cur } = await supabase.from('match_participants').select('user_id, team_side, role').eq('match_id', id);
       const curKept = ((cur ?? []) as Array<{ user_id: string; role?: string | null }>).filter((r) => !replace || staysOnReplace(r));
-      const problem = await teamSheetProblem(match as never, participants as never, curKept as never, lineupSlug, rulesOf(lineupSlug, match).players);
+      const problem = await teamSheetProblem(match as never, participants as never, curKept as never, lineupSlug, rulesOf(lineupSlug, match).players, (cur ?? []) as never); // D-24: + the stored line-up
       if (problem) return res.status(409).json(problem);
     }
     const byUser = new Map<string, any>();
@@ -2804,11 +2817,11 @@ export async function answerUmpireOffer(req: Request, res: Response) {
     const offerBy = (match as { umpire_offer_by?: string | null }).umpire_offer_by;
     if (!offerBy) return res.status(409).json({ error: 'There is no offer to answer.', code: 'NO_OFFER' });
     const off = sportTerms(await sportSlugOf((match as { sport_id?: string | null }).sport_id)).official;
-    const label = (match.team_a_name && match.team_b_name) ? `${match.team_a_name} vs ${match.team_b_name}` : 'a match';
+    const label = matchLabelOnce(match, 'a match'); // E64 decisions D-30: a registered team's name too
     if (!accept) {
       const { data } = await supabase.from('matches').update({ umpire_offer_by: null, umpire_offer_at: null }).eq('id', id).select('*').single();
       try {
-        await notifyUser({ userId: offerBy, type: 'match_umpire_offer_declined', title: 'Offer declined', body: `Your offer to be the ${off.toLowerCase()} for ${label} was declined.`, data: { matchId: id, screen: 'MatchDetail' } });
+        await notifyUser({ userId: offerBy, type: 'match_umpire_offer_declined', title: 'Offer declined', body: `Your offer to be the ${off.toLowerCase()} for ${await label()} was declined.`, data: { matchId: id, screen: 'MatchDetail' } });
       } catch { /* best-effort */ }
       return res.json({ match: data, accepted: false });
     }
@@ -2834,7 +2847,7 @@ export async function answerUmpireOffer(req: Request, res: Response) {
     try {
       // E64-025: when and where.
       const slot = fixtureSlotWords((data as { scheduled_at?: string | null }).scheduled_at, (data as { ground_label?: string | null }).ground_label);
-      await notifyUser({ userId: offerBy, type: 'match_official_named', title: `You’re the ${off.toLowerCase()}`, body: `Your offer was accepted: you’re the ${off.toLowerCase()} for ${label}${slot ? ` on ${slot}` : ''}. You can score it in the app.`, data: { matchId: id, screen: 'MatchDetail' } });
+      await notifyUser({ userId: offerBy, type: 'match_official_named', title: `You’re the ${off.toLowerCase()}`, body: `Your offer was accepted: you’re the ${off.toLowerCase()} for ${await label()}${slot ? ` on ${slot}` : ''}. You can score it in the app.`, data: { matchId: id, screen: 'MatchDetail' } });
     } catch { /* best-effort */ }
     return res.json({ match: data, accepted: true });
   } catch (e) {
@@ -2910,9 +2923,7 @@ export async function selfAssignUmpire(req: Request, res: Response) {
         code: 'ORGANISER_NAMES_OFFICIALS',
       });
     }
-    const matchLabel = (match.team_a_name && match.team_b_name)
-      ? `${match.team_a_name} vs ${match.team_b_name}`
-      : 'your match';
+    const matchLabel = matchLabelOnce(match, 'your match'); // E64 decisions D-30: a registered team's name too
     if (mode === 'offer') {
       // Release prep 2.16.0: 2.15.0 would send the offer and then say "You are now
       // officiating" — it has no offer screens. It asks for the update instead.
@@ -2937,7 +2948,7 @@ export async function selfAssignUmpire(req: Request, res: Response) {
             userId: match.created_by,
             type: 'match_umpire_offer',
             title: `${off} offer`,
-            body: `${(me as { name?: string } | null)?.name ?? 'Someone'} offers to be the ${off.toLowerCase()} for ${matchLabel}. Accept or decline on the match page (update SportClan if you don't see the buttons).`,
+            body: `${(me as { name?: string } | null)?.name ?? 'Someone'} offers to be the ${off.toLowerCase()} for ${await matchLabel()}. Accept or decline on the match page (update SportClan if you don't see the buttons).`,
             data: { matchId: id, screen: 'MatchDetail' },
           });
         } catch {
@@ -2964,7 +2975,7 @@ export async function selfAssignUmpire(req: Request, res: Response) {
           userId: match.created_by,
           type: 'match_umpire_assigned',
           title: `${off} assigned`,
-          body: `${off === 'Umpire' ? 'An umpire' : `A ${off.toLowerCase()}`} has taken up officiating for ${matchLabel}.`,
+          body: `${off === 'Umpire' ? 'An umpire' : `A ${off.toLowerCase()}`} has taken up officiating for ${await matchLabel()}.`,
           data: { matchId: id, screen: 'MatchDetail' },
         });
       } catch {
@@ -3057,7 +3068,7 @@ export async function setMatchOfficials(req: Request, res: Response) {
     try { await dropLeaseOfFormerOfficial(data as never); } catch { /* the next claim lets it go too */ }
 
     // Tell each newly named official (not the organiser naming themselves).
-    const label = match.team_a_name && match.team_b_name ? `${match.team_a_name} vs ${match.team_b_name}` : 'a match';
+    const label = matchLabelOnce(match, 'a match'); // E64 decisions D-30: a registered team's name too
     // E64-024 / E64-025: when and where (India time, as the app shows it).
     const slot = fixtureSlotWords((match as { scheduled_at?: string | null }).scheduled_at, (match as { ground_label?: string | null }).ground_label);
     // E64-024: whoever came off a seat — their "You're the umpire" for this match is no longer current
@@ -3074,7 +3085,7 @@ export async function setMatchOfficials(req: Request, res: Response) {
           userId: v,
           type: 'match_official_assigned',
           title: k === 'umpire_id' ? `You’re the ${offLc}` : 'You’re the scorer',
-          body: `You’ve been named ${k === 'umpire_id' ? offLc : 'scorer'} for ${label}${slot ? ` on ${slot}` : ''}. You can score it in the app.`, // E64-025: when and where
+          body: `You’ve been named ${k === 'umpire_id' ? offLc : 'scorer'} for ${await label()}${slot ? ` on ${slot}` : ''}. You can score it in the app.`, // E64-025: when and where
           data: { matchId: id, screen: 'MatchDetail' },
         });
       } catch {
@@ -3092,7 +3103,7 @@ export async function setMatchOfficials(req: Request, res: Response) {
           userId: was,
           type: 'match_official_removed',
           title: k === 'umpire_id' ? `You’re no longer the ${offLc}` : 'You’re no longer the scorer',
-          body: `You’ve been taken off as ${k === 'umpire_id' ? offLc : 'scorer'} for ${label}${slot ? ` on ${slot}` : ''}. You can’t score it any more.`,
+          body: `You’ve been taken off as ${k === 'umpire_id' ? offLc : 'scorer'} for ${await label()}${slot ? ` on ${slot}` : ''}. You can’t score it any more.`,
           data: { matchId: id, screen: 'MatchDetail' },
         });
       } catch {
@@ -3162,7 +3173,7 @@ export async function getMatchChat(req: Request, res: Response) {
     const { id } = req.params;
     const { data: match } = await supabase
       .from('matches')
-      .select('id, chat_id, team_a_name, team_b_name, created_by, umpire_id, scorer_id')
+      .select('id, chat_id, team_a_id, team_b_id, team_a_name, team_b_name, created_by, umpire_id, scorer_id')
       .eq('id', id)
       .maybeSingle();
     if (!match) return res.status(404).json({ error: 'Match not found' });
@@ -3182,7 +3193,11 @@ export async function getMatchChat(req: Request, res: Response) {
       }
     }
 
-    const chatName = `${match.team_a_name ?? 'Team A'} vs ${match.team_b_name ?? 'Team B'} Chat`;
+    // E64 decisions D-30: a match between registered teams stores no names (they're attached when read) —
+    // its chat was named "Team A vs Team B Chat". A chat made before keeps the name it was given.
+    const sideNames = await matchSideLabels(match);
+    const chatSides = sideTexts(sideNames); // E64 final h: never "Team A"
+    const chatName = `${chatSides.A} vs ${chatSides.B} Chat`;
     let chatId: string | null = match.chat_id ?? null;
     if (chatId) {
       const { data: existing } = await supabase.from('chats').select('id').eq('id', chatId).is('deleted_at', null).maybeSingle();
@@ -3333,8 +3348,9 @@ export async function abandonMatch(req: Request, res: Response) {
       // P2-010: and its followers (W-5: they're told a completed result, so an abandoned one too).
       const [players, followers] = await Promise.all([matchAudienceIds(id, match.team_a_id, match.team_b_id), matchFollowerIds(id)]);
       const ids = Array.from(new Set([...players, ...followers])).filter((uid) => uid !== userId);
-      const label = (match.team_a_name && match.team_b_name) ? `${match.team_a_name} vs ${match.team_b_name}` : 'Your match';
       if (ids.length > 0) {
+        // E64 gaps G1-004: registered teams store no names on the match — name them (this said "Your match" to followers too)
+        const label = (await matchNamesForNotice(match)) ?? 'Your match';
         await notifyUsers(ids, {
           type: 'match_abandoned',
           title: 'Match abandoned',
@@ -3392,10 +3408,9 @@ export async function cancelMatch(req: Request, res: Response) {
     // scoring, so participants-only told nobody a pre-lineup cancellation happened.
     try {
       const participantIds = await matchAudienceIds(id, match.team_a_id, match.team_b_id);
-      const matchLabel = (match.team_a_name && match.team_b_name)
-        ? `${match.team_a_name} vs ${match.team_b_name}`
-        : 'Your match';
       if (participantIds.length > 0) {
+        // E64 decisions D-30: a match between registered teams stores no names (they're attached when read).
+        const matchLabel = await matchLabelOf(match, 'Your match');
         await notifyUsers(participantIds, {
           type: 'match_cancelled',
           title: 'Match cancelled',
@@ -3495,7 +3510,7 @@ export async function completeMatch(req: Request, res: Response) {
       // who was chasing, and a cricket win is described by wickets or by runs
       // depending on the answer. It was missing, so a successful chase reported
       // "won by N runs". See the note at the derivation call below.
-      .select('id, sport_id, team_a_id, team_b_id, status, created_by, umpire_id, scorer_id, team_a_name, team_b_name, is_ranked, tournament_id, round, group_label, next_match_id, score_summary, toss_choice, format, overs, rules, voided_at, winner_team_id')
+      .select('id, sport_id, team_a_id, team_b_id, status, created_by, umpire_id, scorer_id, team_a_name, team_b_name, is_ranked, tournament_id, round, group_label, next_match_id, score_summary, toss_choice, format, overs, rules, voided_at, winner_team_id, scheduled_at')
       .eq('id', id)
       .maybeSingle();
     timer.mark('load');
@@ -3517,6 +3532,13 @@ export async function completeMatch(req: Request, res: Response) {
     // referee who doesn't score the fixture no longer does (the rule no screen used is dropped).
     if (!system && walkoverIn === true && !retired && !defaulted && !!match.tournament_id && !(await canGiveWalkover(match, userId))) {
       return res.status(403).json({ error: 'Only the umpire or the organiser can give a walkover.', code: 'NOT_REFEREE_WALKOVER' });
+    }
+    // E64 decisions D-24 (G2-003): "late, past the grace time" is a walkover only once the fixture's start time +
+    // the tournament's grace has passed (the app sends walkover_reason_code 'late'; an older app, its words).
+    if (!system && walkoverIn === true && !retired && !defaulted && !!match.tournament_id && isLateWalkover(req.body?.walkover_reason_code, walkover_reason)) {
+      const st = (await tournamentSettingsOf(match.tournament_id as string)) as { graceMinutes?: number } | null;
+      const tooEarly = lateWalkoverRefusal((match as { scheduled_at?: string | null }).scheduled_at ?? null, st?.graceMinutes ?? null);
+      if (tooEarly) return res.status(409).json({ error: tooEarly, code: 'WALKOVER_TOO_EARLY' });
     }
     // Q32 (Dipak, 21 Nov 2026: A) · F119 b: while the tournament's venue hub runs on another phone, this
     // one only views — a second phone's result is refused in words (it was answered 'already completed').
@@ -3612,9 +3634,10 @@ export async function completeMatch(req: Request, res: Response) {
       // whichever side the request named — a tie B won 2–1 in rubbers completed
       // as A's win. The named winner must be the side the score says won.
       if (bo && bo.scored && bo.decided && winnerSide && bo.leader && winnerSide !== bo.leader) {
-        const leaderName = bo.leader === 'A' ? match.team_a_name : match.team_b_name;
+        // E64 final (L3 FB-S3): a registered team's name (none is stored on its match), read only when refusing.
+        const leaderName = (await matchSideTexts(match as never))[bo.leader];
         return res.status(409).json({
-          error: `The score says ${leaderName ?? `Team ${bo.leader}`} won this match.`,
+          error: `The score says ${leaderName} won this match.`,
           code: 'WINNER_NOT_LEADER',
         });
       }
@@ -3626,7 +3649,8 @@ export async function completeMatch(req: Request, res: Response) {
       // N-R7-S28: a scored basketball game can't end level, and its winner is the side ahead.
       if (normSportSlug(sportRow?.slug) === 'basketball' && !tieSpecOf('basketball', rulesOf('basketball', match))?.series) {
         const bb = basketballEndRefusal(canonical as never, winnerSide, { A: match.team_a_name, B: match.team_b_name });
-        if (bb) return res.status(409).json(bb);
+        // E64 final (L3 FB-S3): the refusal names a registered team (the names are read only when refusing).
+        if (bb) return res.status(409).json(basketballEndRefusal(canonical as never, winnerSide, await matchSideTexts(match as never)) ?? bb);
       }
       // Stage 15 follow-up: a best-of-N series (any sport) ends once a side has won it, and that side is the winner.
       const seriesTie = tieSpecOf(normSportSlug(sportRow?.slug), rulesOf(normSportSlug(sportRow?.slug), match))?.series ? (canonical as { tie?: { decided?: unknown; settled?: unknown; rubbersA?: number; rubbersB?: number } } | null)?.tie : null;
@@ -3639,8 +3663,8 @@ export async function completeMatch(req: Request, res: Response) {
           return res.status(409).json({ error: 'The series isn’t decided yet — play the next game.', code: 'SERIES_NOT_DECIDED' });
         }
         if ((settled === 'A' || settled === 'B') && winnerSide && winnerSide !== settled) {
-          const n = settled === 'A' ? match.team_a_name : match.team_b_name;
-          return res.status(409).json({ error: `The series says ${n ?? `Team ${settled}`} won it.`, code: 'WINNER_NOT_LEADER' });
+          const n = (await matchSideTexts(match as never))[settled]; // E64 final (L3 FB-S3): a registered team's name
+          return res.status(409).json({ error: `The series says ${n} won it.`, code: 'WINNER_NOT_LEADER' });
         }
         if (settled === 'draw' && winnerSide) {
           // A level series has no winner — only a knockout must send a side through, and that is
@@ -3927,7 +3951,7 @@ export async function completeMatch(req: Request, res: Response) {
       if (bad) return res.status(400).json({ error: bad.error, code: 'BAD_SCORE', field: bad.field });
       const byRuns = typedScoreWinner(ta, tb);
       if (byRuns && winnerSide !== byRuns) {
-        const who = byRuns === 'A' ? match.team_a_name ?? 'Team A' : match.team_b_name ?? 'Team B';
+        const who = (await matchSideTexts(match as never))[byRuns]; // E64 final h: a registered team's name, never "Team A"
         return res.status(400).json({ error: `The score says ${who} won.`, code: 'SCORE_WINNER_MISMATCH' });
       }
       if (!byRuns && winnerSide && !isBracketMatch) {
@@ -4001,7 +4025,7 @@ export async function completeMatch(req: Request, res: Response) {
       // F139: a DLS tie is settled by a super over or the tournament's tie-break (checked above).
       const tieSettled = !!d && d.winnerSide === null && (!!superOver || (!!lastSO?.done && !!lastSO.winner) || tieFallback != null);
       if (d && !tieSettled && d.winnerSide !== (winnerSide ?? null)) {
-        const who = d.winnerSide ? (d.winnerSide === 'A' ? match.team_a_name ?? 'Team A' : match.team_b_name ?? 'Team B') : null;
+        const who = d.winnerSide ? (await matchSideTexts(match as never))[d.winnerSide] : null; // E64 final h
         return res.status(400).json({
           error: who ? `By the DLS target, ${who} won this match.` : 'By the DLS target, this match is tied.',
           code: 'DLS_WINNER_MISMATCH',
@@ -4034,6 +4058,7 @@ export async function completeMatch(req: Request, res: Response) {
           firstAllOut: allOut[firstSide],
           chaseAllOut: allOut[firstSide === 'A' ? 'B' : 'A'],
           dlsTarget,
+          chaseBalls: dlsTarget ? chaseBalls(rulesOf('cricket', match).overs ?? null, cs) : null, // D-31: a DLS target cuts the chase
         });
         if (stage !== 'over') {
           if (unfinishedEnd !== 'award' && unfinishedEnd !== 'dls') {
@@ -4094,6 +4119,20 @@ export async function completeMatch(req: Request, res: Response) {
     }
 
     timer.mark('guards');
+    // E64 final F-36 (Dipak's decision 36 change, 1 Dec 2026): a result typed at the venue hub (`desk`) for a
+    // tournament fixture where a side is below the fewest players (its line-up, or with none its squad) goes in only
+    // once the organiser confirms it (`confirm_short_squad: true`), and that is logged on the match. Without it:
+    // 409 SHORT_SQUAD_CONFIRM naming the team and the counts — an older app that can't confirm is told to use the
+    // latest one. A walkover isn't a typed result.
+    // L3 FA-S1 (lead's choice, 1 Dec 2026): every typed result a newer app sends with check_short_squad (Match detail's
+    // "Enter the score", a typed score) follows the same rule; a request without it (an older app, another caller)
+    // goes in as before.
+    let shortConfirmed: Awaited<ReturnType<typeof shortSidesForResult>> = null;
+    if (!system && !walkover && (req.body?.desk === true || req.body?.check_short_squad === true)) {
+      const gate = await shortSquadGate(match as never, userId, req.body);
+      if (gate && 'refuse' in gate) return res.status(gate.refuse.status).json(gate.refuse.body);
+      if (gate) shortConfirmed = gate.short;
+    }
     // Participants grouped by team side (read above, with the lease).
     // Audit #6: only players who agreed to play have their record changed (the
     // creator, the creator's teammates, anyone who said "In"; a tournament
@@ -4316,6 +4355,21 @@ export async function completeMatch(req: Request, res: Response) {
     }
 
     timer.mark('finalize');
+    // E64 final F-36: the organiser's confirmation, on the match's log (new rows only; best-effort — the result is in).
+    if (shortConfirmed) {
+      try {
+        const { data: me } = await supabase.from('users').select('name, username').eq('id', userId).maybeSingle();
+        const who = (me as { name?: string | null; username?: string | null } | null)?.name || (me as { username?: string | null } | null)?.username || 'the organiser';
+        const { error: logErr } = await supabase.from('match_event_audit').insert({
+          event_id: null, match_id: id, changed_by: userId, action: 'edit',
+          old_payload: { __note: 'short_squad_confirmed' },
+          new_payload: { text: shortSquadLogLine(shortConfirmed.short, who), min_players: shortConfirmed.min, short: shortConfirmed.short },
+        });
+        if (logErr) console.warn('[F-36] short-squad confirmation not logged:', logErr.message); // eslint-disable-line no-console
+      } catch (logErr) {
+        console.warn('[F-36] short-squad confirmation not logged:', String(logErr)); // eslint-disable-line no-console
+      }
+    }
     // BUILD 3.71: a ranked one-a-side chess game also moves both players' rating
     // in its time control (blitz, rapid, …) — beside the overall rating above.
     if (match.is_ranked && !unplayed && normSportSlug(sportRow?.slug) === 'chess' && participants) {
@@ -4373,8 +4427,9 @@ export async function completeMatch(req: Request, res: Response) {
       const regNames = (!match.team_a_name || !match.team_b_name) && (match.team_a_id || match.team_b_id)
         ? new Map((((await supabase.from('teams').select('id, name').in('id', [match.team_a_id, match.team_b_id].filter(Boolean) as string[])).data ?? []) as Array<{ id: string; name: string }>).map((t) => [t.id, t.name]))
         : new Map<string, string>();
-      const aName = match.team_a_name ?? (match.team_a_id ? regNames.get(match.team_a_id) : null) ?? 'Team A';
-      const bName = match.team_b_name ?? (match.team_b_id ? regNames.get(match.team_b_id) : null) ?? 'Team B';
+      // E64 final h: a side with no name at all is not "Team A" (UNNAMED_SIDE).
+      const aName = match.team_a_name ?? (match.team_a_id ? regNames.get(match.team_a_id) : null) ?? UNNAMED_SIDE.A;
+      const bName = match.team_b_name ?? (match.team_b_id ? regNames.get(match.team_b_id) : null) ?? UNNAMED_SIDE.B;
       // SC-376: read the FLAT keys too, in the same order as the canonical
       // comparator in utils/standings. The live scorer writes the nested shape,
       // but a result submitted with the score uses the flat one — reading only
@@ -4807,10 +4862,12 @@ async function canVoidMatch(match: { created_by?: string | null; umpire_id?: str
  */
 export const VOID_WINDOW_DAYS = 7;
 
-/** "A vs B", or a neutral fallback for a match with no team names. */
-function matchLabel(m: { team_a_name?: string | null; team_b_name?: string | null } | null): string {
-  if (m?.team_a_name && m?.team_b_name) return `${m.team_a_name} vs ${m.team_b_name}`;
-  return 'A match you played in';
+/**
+ * "A vs B", or a neutral fallback for a match with no team names. E64 decisions D-30: a registered team's
+ * name too (a team match stores none — they're attached when read).
+ */
+async function matchLabel(m: { team_a_id?: string | null; team_b_id?: string | null; team_a_name?: string | null; team_b_name?: string | null } | null): Promise<string> {
+  return m ? matchLabelOf(m, 'A match you played in') : 'A match you played in';
 }
 
 type VoidWindowMatch = {
@@ -5002,7 +5059,7 @@ export async function voidMatch(req: Request, res: Response) {
         void notifyUsers(others, {
           type: 'match_voided',
           title: 'Match voided',
-          body: voidNoticeBody(matchLabel(updated), (voider as { name?: string } | null)?.name ?? null, reason),
+          body: voidNoticeBody(await matchLabel(updated), (voider as { name?: string } | null)?.name ?? null, reason),
           data: { matchId: id, screen: 'MatchDetail' },
         });
       }
@@ -5088,7 +5145,7 @@ export async function unvoidMatch(req: Request, res: Response) {
         void notifyUsers(others, {
           type: 'match_restored',
           title: 'Match restored',
-          body: `${matchLabel(updated)} counts again.`,
+          body: `${await matchLabel(updated)} counts again.`,
           data: { matchId: id, screen: 'MatchDetail' },
         });
       }

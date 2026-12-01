@@ -18,5 +18,7 @@ test('setAwards refuses PROFANITY_DETECTED before saving', () => {
   const src = fs.readFileSync(path.join(__dirname, '../controllers/awards.controller.ts'), 'utf8');
   const body = src.slice(src.indexOf('export async function setAwards'));
   expect(body.indexOf('awardsProfanity(awards)')).toBeGreaterThan(-1);
-  expect(body.indexOf('awardsProfanity(awards)')).toBeLessThan(body.indexOf(".update({ settings: next })"));
+  // E64 final 45 (+ L3 FC-S1): the save is the revision-stamped settings write (writeSettings), after the word check.
+  expect(body.indexOf('writeSettings(')).toBeGreaterThan(-1);
+  expect(body.indexOf('awardsProfanity(awards)')).toBeLessThan(body.indexOf('writeSettings('));
 });

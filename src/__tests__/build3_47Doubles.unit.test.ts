@@ -17,7 +17,7 @@ test('the rule', () => {
 test('checked on a line-up, before the first point, and on an open doubles game', () => {
   const read = (f: string) => fs.readFileSync(path.join(__dirname, '../controllers', f), 'utf8');
   const matches = read('matches.controller.ts');
-  expect(matches).toContain("{ A: (match.team_a_name as string | null) ?? 'Team A', B: (match.team_b_name as string | null) ?? 'Team B' }, 'lineup');");
+  expect(matches).toContain("doublesLineupProblem(lineupSlug, rules, counts, await matchSideTexts(match as never), 'lineup');"); // E64 final h; L3 FB-N3 (read only when refusing)
   expect(matches).toContain('players_needed > DOUBLES_PLAYERS * 2 - 1');
-  expect(read('scoring.controller.ts')).toContain("{ A: match.team_a_name ?? 'Team A', B: match.team_b_name ?? 'Team B' }, 'start');");
+  expect(read('scoring.controller.ts')).toContain("doublesLineupProblem(slug, rules, counts, await matchSideTexts(match as never), 'start');"); // E64 final h; L3 FB-N3
 });

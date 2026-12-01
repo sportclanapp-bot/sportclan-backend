@@ -21,9 +21,11 @@ import { notifyUser } from '../utils/notify';
 import { leaseRefusal } from '../utils/leaseCore';
 import { isUuid } from '../utils/uuid';
 import { rulesOf, legacyFromRules } from '../utils/matchRules';
-import { allOutBySide, inningsFinished, reduceOversRefusal } from '../utils/cricketRules';
+import { allOutBySide, inningsFinished, reduceOversRefusal, wicketShapeProblem } from '../utils/cricketRules';
+import { isKnownWicketType } from '../utils/cricketEventTypes';
 import { chasingSide } from '../utils/matchResult';
 import { isOlderApp, updateRequired } from '../utils/clientVersion';
+import { matchSideTexts } from '../utils/matchNames'; // E64 final h
 
 /**
  * Shared gate for match-mutating feature endpoints (DLS, event edit/delete,
@@ -446,7 +448,8 @@ export async function applyDLS(req: Request, res: Response) {
     const cr = rulesOf('cricket', (match ?? {}) as never);
     const chaser = chasingSide(ss.toss_winner_side ?? null, (match as { toss_choice?: string | null } | null)?.toss_choice ?? null, ss.first_batting_side ?? null);
     const facedFromMatch = chaser ? Number(ss[chaser]?.balls ?? 0) / 6 : 0;
-    const faced = team2_overs_faced != null && Number.isFinite(Number(team2_overs_faced)) ? Number(team2_overs_faced) : facedFromMatch;
+    // L3 DB N3: never less than the balls this server has already seen (the stored cut then can't fall below them).
+    const faced = team2_overs_faced != null && Number.isFinite(Number(team2_overs_faced)) ? Math.max(Number(team2_overs_faced), facedFromMatch) : facedFromMatch;
     const allOut = allOutBySide((lineup ?? []) as Array<{ team_side: string }>, cr.players, cr.lastManStands)[chaser ?? 'B'];
 
     // F-44: before the gate this endpoint answered anything it was asked,
@@ -483,7 +486,10 @@ export async function applyDLS(req: Request, res: Response) {
     // who chases — NRR charges both sides these overs (ICC).
     if (chaser) {
       ss.dls_chaser = chaser;
-      ss.dls_overs = Math.min(Number(total_overs), Math.round((facedFromMatch + Number(team2_overs_remaining)) * 6) / 6);
+      // E64 decisions D-31 (G1-002): these are the chase's overs from now on (the pad and the end-of-match rule read
+      // them through cricketRules.chaseOvers) — the overs the calculator was given: what the chase had faced (as sent;
+      // an older app: the match's own count) + what is left.
+      ss.dls_overs = Math.min(Number(total_overs), Math.round((faced + Number(team2_overs_remaining)) * 6) / 6);
     }
     ss.dls_resources = { team1: result.resourcesTeam1, team2: result.resourcesTeam2 };
 
@@ -551,7 +557,8 @@ export async function reduceOvers(req: Request, res: Response) {
 // ────────────────────────────────────────────────────────────────────────────
 
 /** Fields an edit may not touch: who did it and for which side (undo and re-score instead). */
-const IDENTITY_FIELDS = new Set(['team_side', 'player_id', 'player_name', 'batsman_id', 'batsman_name', 'bowler_id', 'bowler_name', 'non_striker_id', 'fielder_id', 'assist_id', 'out_player_id', 'kind', 'super_over', 'game', 'board', 'rubber']);
+// E64 final (L3 FB-N1): + the batter a wicket puts out (out_batsman_id / _name) — who is out is not an edit.
+const IDENTITY_FIELDS = new Set(['team_side', 'player_id', 'player_name', 'batsman_id', 'batsman_name', 'bowler_id', 'bowler_name', 'non_striker_id', 'fielder_id', 'assist_id', 'out_player_id', 'out_batsman_id', 'out_batsman_name', 'kind', 'super_over', 'game', 'board', 'rubber']);
 /** Count fields: whole numbers, 0 or more (no top — the no-caps rule). penalty_runs may be negative. */
 const COUNT_FIELDS = new Set(['runs', 'value', 'points', 'extras', 'byes', 'leg_byes', 'minutes', 'seconds']);
 
@@ -607,6 +614,13 @@ export async function editMatchEvent(req: Request, res: Response) {
     if (refused && (refused.code === 'UNKNOWN_FIELD' || refused.code === 'FIELD_NOT_EDITABLE') && isOlderApp(req)) { const u = updateRequired('edit this event'); return res.status(u.status).json(u.body); }
     if (refused) return res.status(400).json(refused);
     const newPayload = { ...oldPayload, ...changes };
+    // E64 final (L3 FB-N1): an edited wicket is still one that can happen — the same checks as scoring it
+    // ("Nat b Bo" from an obstructing wicket edited to bowled; a kind nobody can name).
+    if ((event as { event_type?: string }).event_type === 'wicket') {
+      if (newPayload.wicket_type != null && !isKnownWicketType(newPayload.wicket_type)) return res.status(400).json({ error: 'That isn’t a way a batter can be out.', code: 'BAD_WICKET_TYPE' });
+      const shape = wicketShapeProblem(newPayload);
+      if (shape) return res.status(400).json({ error: shape, code: 'BAD_WICKET' });
+    }
 
     // Audit log — first, with the score before (scoring edit log). No log
     // row, no change: the same rule as undo and delete (#7).
@@ -794,7 +808,7 @@ export async function getScoringEditLog(req: Request, res: Response) {
     const { id } = req.params;
     const { data: match } = await supabase
       .from('matches')
-      .select('id, sport_id, team_a_name, team_b_name, created_by, umpire_id, scorer_id, tournament_id')
+      .select('id, sport_id, team_a_id, team_b_id, team_a_name, team_b_name, created_by, umpire_id, scorer_id, tournament_id') // E64 final h: + the team ids (their names)
       .eq('id', id)
       .maybeSingle();
     if (!match) return res.status(404).json({ error: 'Match not found' });
@@ -822,7 +836,9 @@ export async function getScoringEditLog(req: Request, res: Response) {
     const nameOf = new Map((users ?? []).map((u: { id: string; name: string | null }) => [u.id, u.name || 'Someone']));
 
     const sport = normSportSlug((await getSport(match.sport_id as string))?.slug);
-    const ctx: LogContext = { sport, teamA: match.team_a_name ?? 'Team A', teamB: match.team_b_name ?? 'Team B' };
+    // E64 final h (audit #2: "Team A 1/0 → Team A 4/0" on a match between registered teams): the teams' names.
+    const sideText = await matchSideTexts(match as never);
+    const ctx: LogContext = { sport, teamA: sideText.A, teamB: sideText.B };
     // Cricket: an edited ball still on the match reads "ball 4.3".
     let labels = new Map<string, string>();
     if (sport === 'cricket' && list.some((r) => r.action === 'edit' && r.event_id)) {

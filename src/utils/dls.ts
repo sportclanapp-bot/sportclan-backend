@@ -130,8 +130,10 @@ export function dlsInputProblem(input: {
   if (team2Wickets === allOut) return 'Team 2 is all out — the innings is over, so there is no target to revise.';
   if (team2OversLeft < 0) return 'Overs remaining cannot be negative.';
   if (team2OversLeft > totalOvers) return 'Team 2 cannot have more overs left than the match allows.';
-  if (team2OversLeft === 0) return 'No overs remain — there is nothing left to chase in.';
   if (!Number.isFinite(faced) || faced < 0) return 'Overs batted cannot be negative.';
+  // E64 decisions D-32 (G1-003, Dipak 30 Nov 2026): 0 overs left is a chase stopped for good — its par score (the
+  // target − 1) decides it. Only a chase that never started has nothing to decide. Same words as the app.
+  if (team2OversLeft === 0 && !(faced > 0)) return 'No overs remain and Team 2 hasn’t faced a ball — there is no chase to decide. End it as no result, or award it.';
   if (faced > 0 && team2OversLeft > totalOvers - faced + 1e-9) {
     const left = Math.round((totalOvers - faced) * 6) / 6;
     const batted = oversWords(faced);

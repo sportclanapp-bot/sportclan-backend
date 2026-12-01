@@ -374,7 +374,7 @@ function cricketLine(eventType: string, p: Record<string, any>, ctx: CommentaryC
         : `🩹 Retired hurt — ${batter}`);
     }
     const how = wicketWords(p.wicket_type ?? p.type, p.fielder_name, p.bowler_name);
-    const off = p.off === 'wide' ? ' · off a wide' : p.off === 'no_ball' ? ' · off a no-ball' : ''; // F141
+    const off = p.off === 'wide' ? ' · off a wide' : p.off === 'no_ball' ? ' · off a no-ball' : p.off === 'bye' ? ' · while running byes' : p.off === 'leg_bye' ? ' · while running leg-byes' : ''; // F141 + E64 gaps G-05
     return out(`OUT! ${batter}${how ? ` — ${how}` : ''}${off}${p.runs != null && Number(p.runs) > 0 ? ` — ${plural(Number(p.runs), 'run', 'runs')}` : ''}`, true);
   }
   if (eventType === 'ball') {

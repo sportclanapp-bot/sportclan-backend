@@ -19,5 +19,6 @@ test('off a wide: obstructing the field (and handled the ball) too; not hit the 
   for (const k of ['hit_the_ball_twice', 'bowled', 'caught', 'lbw']) expect(w(k, 'wide')).toMatch(/Off a wide a batter can only be stumped, run out, out hit wicket or obstructing the field\./);
 });
 test('the lists the app mirrors', () => {
-  expect(WICKET_OFF).toEqual({ wide: ['stumped', 'runout', 'hitwicket', 'obstructingthefield', 'handledtheball'], no_ball: ['runout', 'obstructingthefield', 'handledtheball', 'hittheballtwice'] });
+  // + E64 gaps G-05 (approved 30 Nov): a run-out while running byes / leg-byes.
+  expect(WICKET_OFF).toEqual({ wide: ['stumped', 'runout', 'hitwicket', 'obstructingthefield', 'handledtheball'], no_ball: ['runout', 'obstructingthefield', 'handledtheball', 'hittheballtwice'], bye: ['runout', 'obstructingthefield'], leg_bye: ['runout', 'obstructingthefield'] }); // D-28: obstructing while running byes too
 });

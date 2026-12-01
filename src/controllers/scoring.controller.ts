@@ -7,6 +7,7 @@ import { matchEventsAll } from '../utils/matchEventsAll';
 import { checkLease } from '../utils/scoringLease';
 import { deviceIdOf } from '../utils/deviceHeader';
 import { isRangeError } from '../utils/pagination';
+import { matchSideLabelsCached, matchSideTexts, matchSideTextsCached, sideTexts, UNNAMED_SIDE } from '../utils/matchNames';
 import { supabase } from '../utils/supabase';
 import { DB_UNAVAILABLE, DB_UNAVAILABLE_STATUS } from '../utils/dbUnavailable';
 import { pendingRankedOpponent } from '../utils/singles';
@@ -36,6 +37,7 @@ import { sideOutReplay } from '../utils/pickleballCore';
 import { takesSideOutRally, tieHasTimedMatch } from '../utils/sideOutRally';
 import { CRICKET_EXTRA_TYPES, isKnownWicketType, ruleOffWicketRefusal } from '../utils/cricketEventTypes';
 import { chessPenaltySeconds, isValidChessReason } from '../utils/chessRules';
+import { lineupToStartProblem, shortSquadGate } from './squads.controller';
 
 // Fire-and-forget: push the big moments of a live match (wickets, goals) to
 // every participant in the match. Failures are swallowed — the fan-out must
@@ -79,14 +81,16 @@ export async function fanoutMatchStart(matchId: string, actorId?: string): Promi
   try {
     const [{ data: sent }, { data: m }] = await Promise.all([
       supabase.from('notifications').select('id').eq('type', 'match_start').eq('data->>matchId', matchId).limit(1),
-      supabase.from('matches').select('sport_id, team_a_name, team_b_name').eq('id', matchId).maybeSingle(),
+      supabase.from('matches').select('sport_id, team_a_id, team_b_id, team_a_name, team_b_name').eq('id', matchId).maybeSingle(),
     ]);
     if ((sent as unknown[] | null)?.length || !m) return;
     const slug = normSportSlug((await getSport((m as { sport_id: string }).sport_id))?.slug);
+    // E64 decisions D-30: a match between registered teams stores no names (they're attached when read).
+    const side = await matchSideTextsCached(m as never); // E64 final h: never "Team A"
     const { title, body } = matchStartPush({
       slug,
-      teamAName: (m as { team_a_name?: string | null }).team_a_name || 'Team A',
-      teamBName: (m as { team_b_name?: string | null }).team_b_name || 'Team B',
+      teamAName: side.A,
+      teamBName: side.B,
     });
     await fanoutScoreUpdate(matchId, title, body, actorId, 'match_start');
   } catch (err) {
@@ -315,10 +319,19 @@ export async function validateScoringEvent(
     }
     const sos = ss.super_overs ?? [];
     const last = sos[sos.length - 1];
-    if (last?.done && last.winner) {
+    // E64 gaps (L3 review): a wicket off its own extra (a run-out while running a bye that was the super over's 6th
+    // ball, or off a wide / no-ball that ended it) belongs to that super over even though its balls are done — it
+    // is no further ball. Only when the event just before it is that extra, in the same super over.
+    let offItsExtra = false;
+    if (event_type === 'wicket' && payload?.is_extra === true && payload?.off != null && soNo === sos.length && last?.done) {
+      const { data: prev } = await supabase.from('match_events').select('event_type, payload').eq('match_id', matchId).order('created_at', { ascending: false }).limit(1).maybeSingle();
+      const pv = (Array.isArray(prev) ? prev[prev.length - 1] : prev) as { event_type?: string; payload?: Record<string, unknown> } | null;
+      offItsExtra = pv?.event_type === 'extra' && superOverNumber(pv.payload) === soNo && pv.payload?.team_side === payload.team_side;
+    }
+    if (!offItsExtra && last?.done && last.winner) {
       return refuse(409, { error: 'The super over has decided the match — end it.', code: 'SUPER_OVER_DECIDED' });
     }
-    if (soNo > sos.length + 1 || (soNo === sos.length + 1 && sos.length > 0 && !last?.done) || soNo < sos.length || (soNo === sos.length && last?.done)) {
+    if (!offItsExtra && (soNo > sos.length + 1 || (soNo === sos.length + 1 && sos.length > 0 && !last?.done) || soNo < sos.length || (soNo === sos.length && last?.done))) {
       return refuse(409, { error: sos.length && !last?.done ? `Finish super over ${sos.length} first.` : 'That super over isn’t the one being played.', code: 'SUPER_OVER_OUT_OF_ORDER' });
     }
   }
@@ -336,7 +349,7 @@ export async function validateScoringEvent(
     if (shape) return refuse(400, { error: shape, code: 'BAD_WICKET' });
   }
   // Audit #48: a run-out's completed runs count (utils/cricketRules wicketRuns);
-  // they're a whole number, 0 or more. Runs on any other wicket count for
+  // they're a whole number, 0 or more. (L3 FF-S1: obstructing the field's too.) Runs on any other wicket count for
   // nothing, and aren't refused (an older client's event goes in as before).
   if (event_type === 'wicket' && payload && payload.runs != null) {
     const r = Number(payload.runs);
@@ -762,10 +775,12 @@ export async function validateScoringEvent(
     if (slug === 'badminton' && rules.players === DOUBLES_PLAYERS) {
       const { data: parts } = await supabase.from('match_participants').select('team_side').eq('match_id', matchId);
       const rows = (parts ?? []) as Array<{ team_side?: string | null }>;
-      const problem = doublesLineupProblem(slug, rules,
-        { A: rows.filter((r) => r.team_side === 'A').length, B: rows.filter((r) => r.team_side === 'B').length },
-        { A: match.team_a_name ?? 'Team A', B: match.team_b_name ?? 'Team B' }, 'start');
-      if (problem) return refuse(409, { error: problem, code: 'DOUBLES_TWO_A_SIDE' });
+      const counts = { A: rows.filter((r) => r.team_side === 'A').length, B: rows.filter((r) => r.team_side === 'B').length };
+      // E64 final h: the teams' names; L3 FB-N3: read only when refusing.
+      if (doublesLineupProblem(slug, rules, counts, UNNAMED_SIDE, 'start')) {
+        const problem = doublesLineupProblem(slug, rules, counts, await matchSideTexts(match as never), 'start');
+        if (problem) return refuse(409, { error: problem, code: 'DOUBLES_TWO_A_SIDE' });
+      }
     }
   }
 
@@ -1035,6 +1050,12 @@ export async function createEvent(req: Request, res: Response) {
       return res.status(refused.status).json(refused.body);
     }
     const startsPlay = startsPlayEvent(event_type, payload); // V-3 · N-R7-S15: pre-play events don't start the match
+    // E64 final F-a (D-24 hole a): the first play on a tournament fixture needs each side's line-up at the
+    // tournament's fewest players (a tie: its order) — read only while the match is still scheduled.
+    if (startsPlay && match.status === 'scheduled') {
+      const short = await lineupToStartProblem(match as never);
+      if (short) return res.status(409).json(short);
+    }
 
     // Catch-all: any scored event means the match is in progress, so promote it
     // to `live`. The toss handler already does this for the normal flow; this
@@ -1092,24 +1113,32 @@ export async function createEvent(req: Request, res: Response) {
       if (isScoreEvent && wasNew) {
         const { data: fresh } = await supabase
           .from('matches')
-          .select('score_summary, team_a_name, team_b_name')
+          .select('score_summary, team_a_id, team_b_id, team_a_name, team_b_name')
           .eq('id', matchId)
           .maybeSingle();
         const summary: any = fresh?.score_summary || {};
         const side = (payload?.team_side as string) || 'A';
-        const teamName = (s: string) =>
-          s === 'A' ? (fresh?.team_a_name || 'Team A') : (fresh?.team_b_name || 'Team B');
+        // E64 decisions D-30: a registered team's name (none is stored on its match) — read once per match, kept.
+        const names = sideTexts(await matchSideLabelsCached((fresh ?? {}) as never)); // E64 final h: never "Team A"
+        const teamName = (s: string) => (s === 'A' ? names.A : names.B);
 
         if (event_type === 'wicket') {
           // F-15: the app sends batsman_id / batsman_name. This read batter_name,
           // which nothing sends, so every wicket push said "Batter out". The
           // batter's runs come from the rollup the summary already carries.
-          const batId = (payload?.batsman_id as string) || (payload?.player_id as string) || '';
+          // F141 / E64 final 39 (L3 FB-S1): the batter OUT — the non-striker can be (run out, obstructing the field);
+          // the push named the striker, who is still batting.
+          const otherOut = typeof payload?.out_batsman_id === 'string' && !!payload.out_batsman_id;
+          const outBat = outBatterOf(payload as never);
+          const batId = (otherOut ? outBat.id : null) || (payload?.batsman_id as string) || (payload?.player_id as string) || '';
           const line = batId ? summary?.players?.[batId] : null;
-          const playerName =
-            (payload?.batsman_name as string) || (payload?.batter_name as string) ||
-            (payload?.player_name as string) || (line?.name as string) || 'Batter';
-          const runs = payload?.batter_runs ?? payload?.runs_scored ?? (typeof line?.runs === 'number' ? line.runs : '');
+          const playerName = otherOut
+            ? (outBat.name || (line?.name as string) || 'Batter')
+            : (payload?.batsman_name as string) || (payload?.batter_name as string) ||
+              (payload?.player_name as string) || (line?.name as string) || 'Batter';
+          const runs = otherOut
+            ? (typeof line?.runs === 'number' ? line.runs : '')
+            : payload?.batter_runs ?? payload?.runs_scored ?? (typeof line?.runs === 'number' ? line.runs : '');
           const inning: any = summary[side] || {};
           const scoreStr = `${inning.runs ?? 0}/${inning.wickets ?? 0}`;
           // Retired hurt is not a wicket — say what happened.
@@ -1154,14 +1183,15 @@ export async function createEvent(req: Request, res: Response) {
           const [{ count }, { data: fresh }] = await Promise.all([
             supabase.from('match_events').select('id', { count: 'exact', head: true })
               .eq('match_id', matchId).eq('event_type', 'period_change'),
-            supabase.from('matches').select('score_summary, team_a_name, team_b_name').eq('id', matchId).maybeSingle(),
+            supabase.from('matches').select('score_summary, team_a_id, team_b_id, team_a_name, team_b_name').eq('id', matchId).maybeSingle(),
           ]);
+          const names = sideTexts(await matchSideLabelsCached((fresh ?? {}) as never)); // E64 decisions D-30; final h
           const { title, body } = quarterPush({
             quarter: count ?? 1,
             regulation: rulesOf('basketball', match).periods ?? null, // BUILD 3.30
             summary: (fresh?.score_summary ?? {}) as never,
-            teamAName: fresh?.team_a_name || 'Team A',
-            teamBName: fresh?.team_b_name || 'Team B',
+            teamAName: names.A,
+            teamBName: names.B,
           });
           inBackground(fanoutScoreUpdate(matchId, title, body, userId), 'fanoutScoreUpdate'); // audit #99
         }
@@ -2484,6 +2514,13 @@ export async function typedScore(req: Request, res: Response) {
     }
     if ((m as { voided_at?: string | null }).voided_at || m.status === 'completed' || m.status === 'abandoned' || m.status === 'cancelled') {
       return res.status(409).json({ error: 'This match is already finished.', code: 'MATCH_FINISHED' });
+    }
+    // L3 FA-S1 (lead's choice, 1 Dec 2026): a newer app's typed result asks for the decision-36 rule (check_short_squad):
+    // a side short of players → 409 SHORT_SQUAD_CONFIRM until the organiser confirms (the result's completion logs it).
+    // Without the flag (an older app, another caller) it goes in as before.
+    if ((req.body ?? {}).check_short_squad === true) {
+      const gate = await shortSquadGate(m as never, userId, req.body);
+      if (gate && 'refuse' in gate) return res.status(gate.refuse.status).json(gate.refuse.body);
     }
     const slug = normSportSlug((await getSport(m.sport_id as string))?.slug);
     // Stage 12 · CH5: a team chess match typed from its match sheet — each board's result.

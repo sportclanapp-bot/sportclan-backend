@@ -166,12 +166,19 @@ describe('every limiter uses the Redis store', () => {
   const idx = fs.readFileSync(path.join(__dirname, '..', 'index.ts'), 'utf8');
   const acct = fs.readFileSync(path.join(__dirname, '..', 'routes', 'account.routes.ts'), 'utf8');
   test.each([
-    ['authLimiter', 'auth', 'blocking'],
     ['resetCheckIpLimiter', 'rip', 'blocking'],
     ['resetCheckNumberLimiter', 'rnum', 'blocking'],
     ['sendOtpLimiter', 'sendotp', 'blocking'],
   ])('%s → %s (%s)', (limiter, name, mode) => {
     expect(idx).toMatch(new RegExp(`const ${limiter} = rateLimit\\(\\{[\\s\\S]*?store: new RedisRateLimitStore\\('${name}', '${mode}'\\),\\n\\}\\);`));
+  });
+  // E64 gaps G-07: the sign-in limiter is built by utils/budgetLimiters (makeAuthLimiter, so its test drives the real
+  // one) — on the Redis store, passed in by the server.
+  test('authLimiter → auth (blocking, via makeAuthLimiter)', () => {
+    expect(idx).toContain("const authLimiter = makeAuthLimiter(new RedisRateLimitStore('auth', 'blocking'));");
+    const b = fs.readFileSync(path.join(__dirname, '..', 'utils', 'budgetLimiters.ts'), 'utf8');
+    const fn = b.slice(b.indexOf('export function makeAuthLimiter('), b.indexOf('\n}\n', b.indexOf('export function makeAuthLimiter(')));
+    expect(fn).toContain('...(store ? { store } : {}),');
   });
   // F001: the per-address ceiling is built by utils/budgetLimiters too (so it answers with the wait).
   test('ipCeilingLimiter → ipc (async, via makeIpCeilingLimiter)', () => {

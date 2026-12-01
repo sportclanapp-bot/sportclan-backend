@@ -40,6 +40,9 @@ import { expandPositions, letterSideOf, positionsOf, positionsProblem, tieTossOf
 import { setTrump, trumpsFor } from '../utils/tieTrumps';
 import { ageOn } from '../utils/tournamentSettings';
 import { notifyUsers } from '../utils/notify';
+import { matchSideLabels, matchSideTexts, sideTexts, UNNAMED_SIDE } from '../utils/matchNames';
+import { shortLineupRefusal } from '../utils/walkoverRules';
+import { fewestPlayersFor, tieOrderNeeds } from './squads.controller';
 
 type Side = 'A' | 'B';
 type Lineup = Record<string, string[]>;
@@ -148,8 +151,14 @@ export async function getTieLineup(req: Request, res: Response) {
     // Stage 11 follow-up: the trump picks, seen as the orders are.
     const trumps = spec.trump ? await trumpsFor(id) : null;
     const shownTrumps = { ...(seeA && trumps?.A ? { A: trumps.A } : {}), ...(seeB && trumps?.B ? { B: trumps.B } : {}) };
+    // E64 final F-44: the different players each side's order needs (the tournament's fewest players), or null.
+    const minP = m.tournament_id && !spec.series ? await fewestPlayersFor(m.tournament_id) : null; // L3 FA-N6: not a series
+    // E64 final h: the toss / trump lines name registered teams too (a team match stores no names), never "Team A".
+    const sideLabel = await matchSideLabels(m as never);
+    const sideText = sideTexts(sideLabel);
     return res.json({
       order,
+      min_players: minP ? { A: tieOrderNeeds(spec, letterSideOf('A', toss), minP), B: tieOrderNeeds(spec, letterSideOf('B', toss), minP) } : null,
       // Stage 9 · T3: each match's name, singles/doubles and any combined age.
       rubbers: spec.rubbers,
       repeat_players: spec.repeatPlayers === true,
@@ -159,7 +168,7 @@ export async function getTieLineup(req: Request, res: Response) {
       letters: { A: letterSideOf('A', toss), B: letterSideOf('B', toss) },
       toss: hasPositions(spec) ? {
         recorded: toss,
-        text: tieTossText(spec, toss, { A: m.team_a_name ?? 'Team A', B: m.team_b_name ?? 'Team B' }),
+        text: tieTossText(spec, toss, sideText),
         // Before either order, and before the tie starts.
         can_record: tossBy && m.status === 'scheduled' && !ups.A && !ups.B,
       } : null,
@@ -167,10 +176,11 @@ export async function getTieLineup(req: Request, res: Response) {
       // Stage 11 follow-up: a trump tie — each side's pick (as its order is seen) and the line for both.
       trump: spec.trump === true,
       trump_loss: spec.trump === true && spec.trumpLoss === true, // 2.14: a lost trump costs a point
-      trump_text: spec.trump ? tieTrumpText(spec, shownTrumps, { A: m.team_a_name ?? 'Team A', B: m.team_b_name ?? 'Team B' }) : null,
+      trump_text: spec.trump ? tieTrumpText(spec, shownTrumps, sideText) : null,
+      // E64 final h: a registered team's name (it was null → the app's "Team A").
       sides: {
-        A: { name: m.team_a_name, submitted: inA, can_set: can.A && m.status === 'scheduled', lineup: seeA ? named(ups.A) : null, members: members.A, trump: shownTrumps.A ?? null },
-        B: { name: m.team_b_name, submitted: inB, can_set: can.B && m.status === 'scheduled', lineup: seeB ? named(ups.B) : null, members: members.B, trump: shownTrumps.B ?? null },
+        A: { name: sideLabel.a, submitted: inA, can_set: can.A && m.status === 'scheduled', lineup: seeA ? named(ups.A) : null, members: members.A, trump: shownTrumps.A ?? null },
+        B: { name: sideLabel.b, submitted: inB, can_set: can.B && m.status === 'scheduled', lineup: seeB ? named(ups.B) : null, members: members.B, trump: shownTrumps.B ?? null },
       },
     });
   } catch {
@@ -243,6 +253,19 @@ export async function setTieLineup(req: Request, res: Response) {
         if (sum < (r.pairAgeMin as number)) return res.status(400).json({ error: `${r.label} is for pairs ${r.pairAgeMin}+ combined, and ${nm(0)} and ${nm(1)} add up to ${sum}.`, code: 'PAIR_AGE' });
       }
     }
+    // E64 final F-44 (Dipak's decision 44 change, 1 Dec 2026): a tournament's fewest players holds for a team tie's
+    // order too — the different players a side names across its matches (never more than its order can name).
+    // L3 FA-N6: a best-of-N series counts its match line-up (as the start check does), not an order.
+    if (m.tournament_id && !spec.series) {
+      const min = await fewestPlayersFor(m.tournament_id);
+      const need = min ? tieOrderNeeds(spec, letters, min) : 0;
+      const named = new Set(Object.values(lineup as Lineup).flat()).size;
+      if (need && named < need) {
+        const nm = await matchSideLabels(m as never);
+        const why = shortLineupRefusal((side === 'A' ? nm.a : nm.b) ?? (side === 'A' ? m.team_a_name : m.team_b_name) ?? UNNAMED_SIDE[side], named, need);
+        if (why) return res.status(409).json({ error: why, code: 'TOO_FEW_PLAYERS', min_players: need });
+      }
+    }
     const before = await lineupsOf(id);
     const otherWasIn = complete(spec, before[side === 'A' ? 'B' : 'A']);
     const wasIn = complete(spec, before[side]);
@@ -258,7 +281,11 @@ export async function setTieLineup(req: Request, res: Response) {
       try {
         const { data: tm } = await supabase.from('team_members').select('user_id').in('team_id', [m.team_a_id, m.team_b_id].filter(Boolean) as string[]);
         const ids = [...new Set(((tm ?? []) as Array<{ user_id: string }>).map((r) => r.user_id))].filter((u) => u !== userId);
-        if (ids.length) await notifyUsers(ids, { type: 'tie_lineup', title: 'Both orders are in', body: `${m.team_a_name ?? 'Team A'} vs ${m.team_b_name ?? 'Team B'} — see who plays each rubber.`, data: { matchId: id } }, { actorId: userId });
+        if (ids.length) {
+          // E64 decisions D-30: a registered team's name (a team match stores none — they're attached when read).
+          const nm = await matchSideTexts(m as never); // E64 final h: never "Team A"
+          await notifyUsers(ids, { type: 'tie_lineup', title: 'Both orders are in', body: `${nm.A} vs ${nm.B} — see who plays each rubber.`, data: { matchId: id } }, { actorId: userId });
+        }
       } catch { /* best-effort */ }
     }
     return res.json({ ok: true, both_in: otherWasIn });
@@ -297,7 +324,7 @@ export async function setTieToss(req: Request, res: Response) {
     const toss: TieToss & { by: string } = { abc: b.abc, how: b.how, ...(b.how === 'toss' ? { winner: b.winner } : {}), at: new Date().toISOString(), by: userId };
     const { error } = await supabase.from('matches').update({ tie_toss: toss }).eq('id', id).eq('status', 'scheduled');
     if (error) return res.status(500).json({ error: 'The toss wasn’t saved. Try again.' });
-    return res.json({ ok: true, toss, text: tieTossText(spec, toss, { A: m.team_a_name ?? 'Team A', B: m.team_b_name ?? 'Team B' }) });
+    return res.json({ ok: true, toss, text: tieTossText(spec, toss, await matchSideTexts(m as never)) }); // E64 final h
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }

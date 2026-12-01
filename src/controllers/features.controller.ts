@@ -164,6 +164,8 @@ export async function getTournamentStandings(req: Request, res: Response) {
       .filter((m) => tournament.format !== 'groups_knockout' || !!m.group_label || !(Number(m.round) >= 1))
       .map((m) => m.group_label ?? 'default'));
     const byLot: Array<{ group: string | null; team_ids: string[] }> = [];
+    // FF-L3-N4: neighbours that show the same net run rate but were ordered by the exact rate.
+    const nrrExactOrder: Array<{ group: string | null; team_ids: string[] }> = [];
     let bestNext: { place: number; count: number; skipped: string[]; cut: { in: string; out: string; by: string } | null } | null = null;
     for (const g of Array.from(byGroup.keys()).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))) { // T16: Box 10 after Box 9
       const groupRows = byGroup.get(g)!;
@@ -187,6 +189,12 @@ export async function getTournamentStandings(req: Request, res: Response) {
       const playedOut = !pendingGroups.has(g) && !(tournament.format !== 'groups_knockout' && pendingGroups.size > 0);
       for (const cl of detail.level) if (playedOut && cl.every((tid) => (stats.get(tid)?.played ?? 0) > 0) && cl.some((id) => !withdrawnIds.has(id))) level.push({ group: g === 'default' ? null : g, team_ids: cl.filter((id) => !withdrawnIds.has(id)) });
       for (const cl of detail.byLot) byLot.push({ group: g === 'default' ? null : g, team_ids: cl });
+      if (isCricket) {
+        for (const run of detail.byExactNrr) {
+          const live = run.filter((tid) => !withdrawnIds.has(tid)); // a withdrawn team sits at the bottom, not next to them
+          if (live.length > 1) nrrExactOrder.push({ group: g === 'default' ? null : g, team_ids: live });
+        }
+      }
       // N-R7-147: a chess table's tie-break values, in the order's steps.
       for (const r of groupRows) { const tb = detail.tiebreaks.get(r.teamId); if (tb) (r as any).tiebreaks = tb; }
       for (const id of ranked.filter((i) => !withdrawnIds.has(i))) orderIndex.set(id, running++);
@@ -231,7 +239,23 @@ export async function getTournamentStandings(req: Request, res: Response) {
           (byGroupLive.get(g) ?? byGroupLive.set(g, []).get(g)!).push(row.teamId);
         }
         const groups = Array.from(byGroupLive.keys()).sort().map((g) => byGroupLive.get(g)!);
-        const count = bestNextCount(st8, groups.map((gr) => gr.length), qpg);
+        // D-22 (G2-001 + L3 DA S1 / N3): the seeds straight into the knockout make room for more best next-placed
+        // teams. After the draw the knockout's own first round says how big it is (a seed who withdrew since leaves a
+        // place to fill), less the group qualifiers and the seeds still in (counted only when seeds were set, as the
+        // seeding does); before it, the number the draw will take.
+        const directSet = (st8.directSeeds ?? 0) > 0;
+        const approvedN = ((entries ?? []) as Array<{ status?: string }>).filter((e) => e.status === 'approved').length;
+        let count: number;
+        if ((tournament as { fixtures_generated?: boolean }).fixtures_generated && st8.bestNext == null) {
+          const { count: ko1n } = await supabase.from('matches').select('id', { count: 'exact', head: true })
+            .eq('tournament_id', id).eq('round', 1).is('group_label', null).is('bracket', null);
+          const directIn = directSet ? ((entries ?? []) as Array<{ status?: string; group_label?: string | null }>).filter((e) => e.status === 'approved' && !e.group_label).length : 0;
+          const qualifiers = groups.reduce((n, gr) => n + Math.min(gr.length, qpg), 0);
+          // no more than the groups that have a team in the next place (as bestNextCount caps the organiser's number)
+          count = Math.min(Math.max(0, (ko1n ?? 0) * 2 - qualifiers - directIn), groups.filter((gr) => gr.length > qpg).length);
+        } else {
+          count = bestNextCount(st8, groups.map((gr) => gr.length), qpg, directSet ? Math.min(st8.directSeeds ?? 0, Math.max(0, approvedN - 2)) : 0);
+        }
         const why: BestPlacedWhy = {};
         const best = new Set(bestPlacedAcrossGroups(groups, qpg, count, stats, tiebreakerRules, { ...extraFor(''), matches: tin.matches as any, pts }, why)); // Stage 11 · PB7: groups of different sizes compared fairly
         for (const row of standings) if (best.has(row.teamId)) (row as any).qualified = true;
@@ -252,7 +276,8 @@ export async function getTournamentStandings(req: Request, res: Response) {
 
     // SC-268: sport slug → the FE picks the secondary standings column
     // (NRR cricket · GD football/hockey · PD basketball · none for rally/carrom).
-    return res.json({ standings: aliased, isCricket, sportSlug: sport?.slug ?? null, level, by_lot: byLot, deciders: tournament.format === 'ladder' ? [] : decided?.view ?? [], ...(bestNext ? { best_next: bestNext } : {}) });
+    if (tournament.format === 'ladder') nrrExactOrder.length = 0; // a ladder is in its positions, not ordered by run rate
+    return res.json({ standings: aliased, isCricket, sportSlug: sport?.slug ?? null, level, by_lot: byLot, ...(nrrExactOrder.length ? { nrr_exact_order: nrrExactOrder } : {}), deciders: tournament.format === 'ladder' ? [] : decided?.view ?? [], ...(bestNext ? { best_next: bestNext } : {}) });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }
@@ -915,7 +940,10 @@ export async function getNearbyMatches(req: Request, res: Response) {
     if (!cityId) return res.json({ today: [], thisWeek: [], thisMonth: [] });
 
     const now = new Date();
-    const endOfToday = new Date(now); endOfToday.setHours(23, 59, 59, 999);
+    // E64 final f: "today" is the IST calendar day (as SC-392's smart match). setHours(23, 59, 59, 999) was the
+    // host's day: on Render (UTC) today ran to 05:29 IST tomorrow, and from 00:00 to 05:30 IST today's matches
+    // fell into "this week".
+    const endOfToday = new Date(Date.parse(istDayStartIso(now)) + 86400000 - 1);
     const endOfWeek = new Date(now.getTime() + 7 * 86400000);
     const endOfMonth = new Date(now.getTime() + 30 * 86400000);
 
@@ -1126,7 +1154,7 @@ export async function runSmartMatchNotifications(): Promise<{ sent: number }> {
   //       O(all inactive users). Dedupe (notification_sends) is unchanged.
   const { data: openMatches } = await supabase
     .from('matches')
-    .select('id, team_a_name, venue, city_id')
+    .select('id, team_a_id, team_a_name, venue, city_id')
     .eq('is_open', true)
     // F-08: a full pickup stays is_open (migration 095) — only nudge towards one
     // with a slot, that hasn't started.
@@ -1138,11 +1166,11 @@ export async function runSmartMatchNotifications(): Promise<{ sent: number }> {
   if (!openMatches || openMatches.length === 0) return { sent: 0 };
 
   // One representative open match per city.
-  const matchByCity = new Map<string, { id: string; team_a_name: string; venue: string | null }>();
+  const matchByCity = new Map<string, { id: string; team_a_id: string | null; team_a_name: string | null; venue: string | null }>();
   for (const m of openMatches) {
     const cid = m.city_id as string | null;
     if (cid && !matchByCity.has(cid)) {
-      matchByCity.set(cid, { id: m.id as string, team_a_name: m.team_a_name as string, venue: (m.venue as string | null) ?? null });
+      matchByCity.set(cid, { id: m.id as string, team_a_id: (m.team_a_id as string | null) ?? null, team_a_name: (m.team_a_name as string | null) ?? null, venue: (m.venue as string | null) ?? null });
     }
   }
   const cityIds = [...matchByCity.keys()];
@@ -1188,6 +1216,21 @@ export async function runSmartMatchNotifications(): Promise<{ sent: number }> {
     .insert(toSend.map((u) => ({ user_id: u.id as string, job_type: 'smart_match', sent_on: sentOn })));
   if (claimErr) return { sent: 0 };
 
+  // E64 decisions D-30: a registered team's match stores no name ("null is looking for players"):
+  // the team's own name, read once for the matches being sent about.
+  const hostName = new Map<string, string>();
+  {
+    const used = new Set(toSend.map((u) => u.city_id as string));
+    const reps = [...matchByCity].filter(([c]) => used.has(c)).map(([, m]) => m);
+    const want = [...new Set(reps.filter((m) => !(m.team_a_name ?? '').trim() && m.team_a_id).map((m) => m.team_a_id as string))];
+    const teams = want.length ? await selectAllIn<{ id: string; name: string | null }>(want, (c, f, to) => supabase.from('teams').select('id, name').in('id', c).order('id').range(f, to)).catch(() => []) : [];
+    const byId = new Map(teams.map((t) => [t.id, t.name]));
+    for (const m of reps) {
+      const n = (m.team_a_name ?? '').trim() || (m.team_a_id ? (byId.get(m.team_a_id) ?? '').trim() : '');
+      if (n) hostName.set(m.id, n);
+    }
+  }
+
   const { error: insErr } = await supabase.from('notifications').insert(
     toSend.map((u) => {
       const m = matchByCity.get(u.city_id as string)!;
@@ -1195,7 +1238,7 @@ export async function runSmartMatchNotifications(): Promise<{ sent: number }> {
         user_id: u.id as string,
         type: 'smart_match',
         title: 'Match near you today!',
-        body: `🎮 ${m.team_a_name} is looking for players at ${m.venue ?? 'a venue nearby'}`,
+        body: `🎮 ${hostName.get(m.id) ?? 'A team'} is looking for players at ${m.venue ?? 'a venue nearby'}`,
         data: { matchId: m.id, screen: 'MatchDetail' },
       };
     }),

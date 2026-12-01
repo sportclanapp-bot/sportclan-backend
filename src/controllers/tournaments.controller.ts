@@ -1,6 +1,6 @@
 import { inBackground } from '../utils/background';
 import { matchSideNames } from '../utils/matchNames';
-import { sportKeyOf, storedPoints, pointsPresetFor, type TournamentSettings } from '../utils/tournamentSettings';
+import { sportKeyOf, storedPoints, pointsPresetFor, type TournamentSettings, type Replacement } from '../utils/tournamentSettings';
 import { requestKeyOf, isUniqueClash } from '../utils/idempotency';
 import { swissMaxRounds, swissDefaultTiebreaks } from '../utils/tournamentSettings';
 import { deleteMatching, deleteWithReason } from '../utils/softDelete';
@@ -1104,7 +1104,7 @@ async function categoryRefusalFor(
 async function entryRefusal(
   t: EntryTournament,
   teamId: string,
-  opts: { capCounts: Array<'pending' | 'approved'>; deadline: boolean; overlap: boolean; allowFull?: boolean },
+  opts: { capCounts: Array<'pending' | 'approved'>; deadline: boolean; overlap: boolean; allowFull?: boolean; replacement?: boolean },
 ): Promise<EntryRefusal | null> {
   // Badminton gap 1: a tournament made of events is entered through an event.
   if (t.is_parent) return { status: 409, body: ENTER_AN_EVENT };
@@ -1124,7 +1124,7 @@ async function entryRefusal(
   }
   // SC-99: no new entries once the bracket is generated (they would never play).
   // Stage 9 · T16: a ladder or box league takes newcomers (the bottom rung / box).
-  if (t.fixtures_generated && (t as { format?: string | null }).format !== 'ladder' && (t as { format?: string | null }).format !== 'box' && !swissTakesLateEntries(t as never)) { // Stage 12 · CH2: a Swiss takes late entries
+  if (!opts.replacement && t.fixtures_generated && (t as { format?: string | null }).format !== 'ladder' && (t as { format?: string | null }).format !== 'box' && !swissTakesLateEntries(t as never)) { // Stage 12 · CH2: a Swiss takes late entries
     return { status: 409, body: { error: 'Registration is closed — the bracket has already been generated.', code: 'REGISTRATION_CLOSED' } };
   }
   const { data: team } = await supabase.from('teams').select('id, sport_id, kind').eq('id', teamId).maybeSingle();
@@ -1522,6 +1522,115 @@ export async function directAddTeam(req: Request, res: Response) {
     if (error) return res.status(500).json({ error: sanitizeError(error) });
     void awardTournamentBadges(team_id); // SC-316: Tournament Veteran
     return res.json({ entry: data });
+  } catch {
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+}
+
+/**
+ * P2C-21 (Dipak, 1 Dec 2026) · a replacement team takes over a withdrawn team's place in a league or a group:
+ * it plays ONLY the remaining fixtures — the withdrawn team's unplayed ones (its withdrawal's walkovers, made
+ * scheduled again with the replacement in its slot). The withdrawn team's played results follow the withdrawal
+ * choice (keep / delete / half-way — the half-way count keeps the fixtures taken over, `settings.replacements`).
+ * Player stats stay with the players who played. Organisers only; not once a groups → knockout's knockout is drawn.
+ * POST /tournaments/:id/entries/:entryId/replace { team_id }
+ */
+export const REPLACE_FORMATS = ['league', 'round_robin', 'groups_knockout'];
+
+/** The withdrawn team's fixtures a replacement takes over: table fixtures it never played on the field. */
+export function takeoverFixtures<M extends { team_a_id?: string | null; team_b_id?: string | null; status?: string | null; score_summary?: unknown; round?: number | null; group_label?: string | null; voided_at?: string | null }>(
+  matches: M[], outId: string, format: string,
+): M[] {
+  return matches.filter((m) => {
+    if (m.voided_at) return false;
+    if (m.team_a_id !== outId && m.team_b_id !== outId) return false;
+    if (format === 'groups_knockout' && !(m.group_label && Number(m.round ?? 0) === 0)) return false;
+    const ss = (m.score_summary ?? {}) as { walkover?: unknown; withdrawal?: unknown; withdrawnBoth?: unknown };
+    if (m.status === 'scheduled') return true;
+    return m.status === 'abandoned' && ((!!ss.walkover && !!ss.withdrawal) || !!ss.withdrawnBoth);
+  });
+}
+
+export async function replaceWithdrawnTeam(req: Request, res: Response) {
+  const userId = req.userId;
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+  try {
+    const { id, entryId } = req.params;
+    const { team_id } = req.body || {};
+    if (!team_id || !isUuid(team_id)) return res.status(400).json({ error: 'Pick the team that takes the place.', code: 'TEAM_REQUIRED' });
+    const { data: tournament } = await supabase.from('tournaments').select(ENTRY_TOURNAMENT_COLS).eq('id', id).maybeSingle();
+    if (!tournament) return res.status(404).json({ error: 'Tournament not found' });
+    if (!(await isTournamentOrganiser(String(id), userId))) return res.status(403).json({ error: 'Only an organiser can replace a team.' });
+    const format = String((tournament as { format?: string | null }).format ?? '');
+    if (!REPLACE_FORMATS.includes(format)) {
+      return res.status(409).json({ error: 'A replacement team takes a place in a league or a group.', code: 'REPLACE_FORMAT' });
+    }
+    const { data: out } = await supabase.from('tournament_entries').select('id, team_id, status, group_label, seed, team:teams!team_id(name)')
+      .eq('id', entryId).eq('tournament_id', id).maybeSingle();
+    if (!out) return res.status(404).json({ error: 'Entry not found' });
+    if (out.status !== 'withdrawn') return res.status(409).json({ error: 'Only a withdrawn team can be replaced.', code: 'NOT_WITHDRAWN' });
+    if (out.team_id === team_id) return res.status(400).json({ error: 'Pick another team.', code: 'SAME_TEAM' });
+    if (await isTeamDisbanded(team_id)) return res.status(410).json(TEAM_DISBANDED);
+    if (format === 'groups_knockout') {
+      const { data: ko1 } = await supabase.from('matches').select('id, team_a_id, team_b_id').eq('tournament_id', id).is('group_label', null).is('bracket', null).eq('round', 1);
+      if ((ko1 ?? []).some((k) => k.team_a_id || k.team_b_id)) {
+        return res.status(409).json({ error: 'The knockout is drawn, so the groups are over.', code: 'KO_DRAWN' });
+      }
+    }
+    const ms = await allRows(() => supabase.from('matches')
+      .select('id, team_a_id, team_b_id, team_a_name, team_b_name, status, score_summary, round, group_label, voided_at')
+      .eq('tournament_id', id).or(`team_a_id.eq.${out.team_id},team_b_id.eq.${out.team_id}`));
+    const take = takeoverFixtures((ms ?? []) as any[], out.team_id as string, format);
+    if (take.length === 0) return res.status(409).json({ error: 'That team has no matches left to take over.', code: 'NOTHING_LEFT' });
+
+    const refusal = await entryRefusal(tournament as EntryTournament, team_id, { capCounts: ['approved'], deadline: false, overlap: false, replacement: true });
+    if (refusal) return res.status(refusal.status).json(refusal.body);
+    const { data: existing } = await supabase.from('tournament_entries').select('id, status').eq('tournament_id', id).eq('team_id', team_id).maybeSingle();
+    if (existing && existing.status === 'approved') return res.status(400).json({ error: 'That team is already in the tournament.', code: 'ALREADY_ENTERED' });
+    const overlap = await rosterOverlapConflict(String(id), team_id);
+    if (overlap) return res.status(409).json({ error: rosterOverlapWords(overlap.playerName, overlap.teamName), code: 'ROSTER_OVERLAP', ...(overlap.playerId ? { user_id: overlap.playerId } : {}) });
+
+    const { data: inTeam } = await supabase.from('teams').select('id, name').eq('id', team_id).maybeSingle();
+    const inName = (inTeam as { name?: string } | null)?.name ?? 'Team';
+    const entryRow = { status: 'approved', group_label: out.group_label ?? null, seed: out.seed ?? null, entered_at: new Date().toISOString() };
+    const { error: entryErr } = existing
+      ? await supabase.from('tournament_entries').update(entryRow).eq('id', existing.id)
+      : await supabase.from('tournament_entries').insert({ tournament_id: id, team_id, ...entryRow });
+    if (isEntryCapError(entryErr)) return res.status(400).json(ENTRY_CAP_BODY);
+    if (entryErr) return res.status(500).json({ error: sanitizeError(entryErr) });
+
+    const now = new Date().toISOString();
+    const stillOut = new Set<string>();
+    for (const m of take) {
+      const side = m.team_a_id === out.team_id ? 'a' : 'b';
+      const other = side === 'a' ? m.team_b_id : m.team_a_id;
+      if (other) {
+        const { data: oe } = await supabase.from('tournament_entries').select('status').eq('tournament_id', id).eq('team_id', other).maybeSingle();
+        if (oe?.status === 'withdrawn') stillOut.add(other as string);
+      }
+      await supabase.from('matches').update({
+        [`team_${side}_id`]: team_id, [`team_${side}_name`]: inName,
+        status: 'scheduled', winner_team_id: null, score_summary: {}, result_type: null, updated_at: now,
+      }).eq('id', m.id).eq(`team_${side}_id`, out.team_id as string);
+    }
+    // A fixture against a team that has also withdrawn goes to the replacement by walkover, as a withdrawal gives it.
+    for (const other of stillOut) await walkoverOnWithdraw(String(id), other);
+
+    await writeSettings(String(id), (cur) => ({
+      ...cur, replacements: [...((cur as { replacements?: Replacement[] }).replacements ?? []), { out: out.team_id as string, in: team_id, at: now, fixtures: take.length, by: userId }],
+    } as TournamentSettings), { columns: { updated_at: now } });
+
+    syncAfterSuccess(res, () => syncTournamentChatMembers(String(id)));
+    try {
+      const outName = (Array.isArray(out.team) ? out.team[0]?.name : (out.team as { name?: string } | null)?.name) ?? 'the withdrawn team';
+      const { data: members } = await supabase.from('team_members').select('user_id').eq('team_id', team_id);
+      await notifyUsers(((members ?? []) as Array<{ user_id: string }>).map((x) => x.user_id), {
+        type: 'tournament_updated', title: 'Your team is in',
+        body: `${inName} takes ${outName}’s place in ${(tournament as { name?: string }).name ?? 'the tournament'}: ${take.length} match${take.length === 1 ? '' : 'es'} to play.`,
+        data: { tournamentId: id, teamId: team_id },
+      }, { actorId: userId });
+    } catch { /* best effort */ }
+    return res.json({ ok: true, fixtures: take.length, team_id, replaced: out.team_id });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }
@@ -4662,7 +4771,8 @@ export async function walkoverOnWithdraw(tournamentId: string, teamId: string): 
     // football walkover goes down as 3–0 / 5–0.
     const slug = normSportSlug((await getSport(mt.sport_id as string))?.slug);
     // BUILD 4.8: the tournament's walkover score, when it has one.
-    const ss = withWalkoverScore(slug, rulesOf(slug, mt), { ...(mt.score_summary as object ?? {}), walkover: true }, opponentId === mt.team_a_id ? 'A' : 'B', await tournamentSettingsOf(tournamentId));
+    // P2C-21: marked as the withdrawal's own walkover, so a replacement team can take the fixture over.
+    const ss = withWalkoverScore(slug, rulesOf(slug, mt), { ...(mt.score_summary as object ?? {}), walkover: true, withdrawal: true }, opponentId === mt.team_a_id ? 'A' : 'B', await tournamentSettingsOf(tournamentId));
     await supabase
       .from('matches')
       .update({ status: 'abandoned', winner_team_id: opponentId, score_summary: ss, updated_at: now })

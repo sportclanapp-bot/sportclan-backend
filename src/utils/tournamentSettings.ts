@@ -498,6 +498,8 @@ export type TournamentSettings = {
    * deleted; half or more, they stand (see `deletedWithdrawn`).
    */
   withdrawnResults?: 'delete' | 'keep' | 'halfway';
+  /** P2C-21 · replacement teams (written by their own endpoint, kept as stored): `out` withdrew, `in` took its `fixtures` remaining fixtures. */
+  replacements?: Replacement[];
   /** Stage 8 · F7: awards the organiser gives (any number): best player, best keeper… */
   awards?: PickedAward[];
   /** Stage 8 · F8: teams still level after every tie-break, in the order a draw of lots put them (by group label, '' for one table). */
@@ -920,7 +922,7 @@ export function settingsOf(t: { settings?: unknown } | null | undefined): Tourna
   return (s && typeof s === 'object' && !Array.isArray(s) ? s : { v: 1 }) as TournamentSettings;
 }
 
-const KNOWN_KEYS = new Set(['v', 'points', 'bestThirds', 'seeding', 'walkoverScore', 'restMinutes', 'entry', 'thirdPlace', 'separateClubs', 'category', 'swiss', 'graceMinutes', 'minPlayers', 'tieFallback', 'withdrawnResults', 'awards', 'lots', 'deciders', 'bestNext', 'discipline', 'squad', 'waitlist', 'qualifying', 'consolation', 'ladder', 'box', 'directSeeds', 'doubleElim', 'genderMarks']); // Stage 14 follow-up: genderMarks (kept as stored; written by its own endpoint)
+const KNOWN_KEYS = new Set(['v', 'points', 'bestThirds', 'seeding', 'walkoverScore', 'restMinutes', 'entry', 'thirdPlace', 'separateClubs', 'category', 'swiss', 'graceMinutes', 'minPlayers', 'tieFallback', 'withdrawnResults', 'awards', 'lots', 'deciders', 'bestNext', 'discipline', 'squad', 'waitlist', 'qualifying', 'consolation', 'ladder', 'box', 'directSeeds', 'doubleElim', 'genderMarks', 'replacements']); // Stage 14 follow-up: genderMarks (kept as stored; written by its own endpoint)
 
 /** Why a settings object (whole, or a partial edit of one) can't be stored. */
 export function settingsRefusal(sport: string | null | undefined, format: string | null | undefined, s: unknown): Refusal | null {
@@ -1187,6 +1189,9 @@ function stage8Refusal(format: string | null | undefined, o: Record<string, any>
   return null;
 }
 
+/** P2C-21 (Dipak, 1 Dec 2026) · a replacement: the team that took a withdrawn team's remaining fixtures. */
+export type Replacement = { out: string; in: string; at: string; fixtures: number; by?: string };
+
 type TableMatch = { team_a_id?: string | null; team_b_id?: string | null; status?: string | null; score_summary?: unknown };
 
 /** P2C-22 · the withdrawal rule in force ('keep' when none is stored). */
@@ -1218,11 +1223,14 @@ export function deletedWithdrawn(settings: unknown, matches: TableMatch[], withd
   const gone = new Set(withdrawn);
   if (rule === 'keep' || gone.size === 0) return new Set();
   if (rule === 'delete') return gone;
+  // P2C-21: fixtures a replacement team took over were still the withdrawn team's to play — they count in its total.
+  const reps = ((settings as { replacements?: Replacement[] } | null)?.replacements ?? []);
   const out = new Set<string>();
   for (const id of gone) {
     const mine = matches.filter((m) => m.team_a_id === id || m.team_b_id === id);
     const played = mine.filter(playedOnField).length;
-    if (played * 2 < mine.length || mine.length === 0) out.add(id);
+    const total = mine.length + reps.filter((r) => r.out === id).reduce((n, r) => n + (Number(r.fixtures) || 0), 0);
+    if (played * 2 < total || total === 0) out.add(id);
   }
   return out;
 }

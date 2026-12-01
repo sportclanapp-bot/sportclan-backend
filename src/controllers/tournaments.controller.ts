@@ -4970,7 +4970,13 @@ export function drawnByeMove(ko1: Array<{ team_a_name?: string | null; team_b_na
   return shows(old) && !shows(now) ? 'trade' : 'keepSlots';
 }
 
-export async function maybeSeedKnockout(tournamentId: string): Promise<void> {
+export type KoPlan = Array<{ id: string; a: TeamSlot | null; b: TeamSlot | null }>;
+export async function maybeSeedKnockout(
+  tournamentId: string,
+  /** P2C-24: `plan` works out the first round without writing (even when it's already seeded); `override` changes
+   *  group matches for the plan — null leaves one out (a void), an object changes or brings one back (a restore / an edit). */
+  opts: { plan?: boolean; override?: Map<string, Record<string, unknown> | null> } = {},
+): Promise<KoPlan | null> {
   const groupMatches = await allRows(() => supabase
     .from('matches')
     .select('id, status, winner_team_id, team_a_id, team_b_id, score_summary, overs')
@@ -4978,10 +4984,22 @@ export async function maybeSeedKnockout(tournamentId: string): Promise<void> {
     .eq('round', 0)
     // SC-424: a voided group fixture neither blocks seeding nor seeds a team. Oct 2026: every row.
     .is('voided_at', null));
-  if (!groupMatches || groupMatches.length === 0) return;
+  // P2C-24: the plan for a group result about to change.
+  if (opts.override && opts.override.size) {
+    for (const [mid, ov] of opts.override) {
+      const i = groupMatches.findIndex((g) => g.id === mid);
+      if (ov === null) { if (i >= 0) groupMatches.splice(i, 1); continue; }
+      if (i >= 0) groupMatches[i] = { ...groupMatches[i], ...ov } as typeof groupMatches[number];
+      else {
+        const { data: back } = await supabase.from('matches').select('id, status, winner_team_id, team_a_id, team_b_id, score_summary, overs').eq('id', mid).eq('round', 0).maybeSingle();
+        if (back) groupMatches.push({ ...back, ...ov } as typeof groupMatches[number]);
+      }
+    }
+  }
+  if (!groupMatches || groupMatches.length === 0) return null;
   // BUILD 1.4: an abandoned group match is finished too (a no-result or a
   // walkover). Waiting for it to complete held the knockout back forever.
-  if (groupMatches.some((g) => g.status !== 'completed' && g.status !== 'abandoned')) return;
+  if (groupMatches.some((g) => g.status !== 'completed' && g.status !== 'abandoned')) return null;
 
   const ko1 = await allRows(() => supabase
     .from('matches')
@@ -4990,8 +5008,8 @@ export async function maybeSeedKnockout(tournamentId: string): Promise<void> {
     .is('group_label', null)
     .is('bracket', null) // Stage 11 · PB4: not the back draw's first round
     .eq('round', 1), 'match_no');
-  if (!ko1 || ko1.length === 0) return;
-  if (ko1.some((k) => k.team_a_id || k.team_b_id)) return; // already seeded
+  if (!ko1 || ko1.length === 0) return null;
+  if (!opts.plan && ko1.some((k) => k.team_a_id || k.team_b_id)) return null; // already seeded (P2C-24: a plan reads past it)
 
   const entries = await allRows(() => supabase
     .from('tournament_entries')
@@ -5050,7 +5068,7 @@ export async function maybeSeedKnockout(tournamentId: string): Promise<void> {
     const detail = rankTeamsDetailed(groupTeams[label], tableMatches, tiebreakerRules, pts, extraFor(label));
     const live = detail.order.filter((id) => !outIds.has(id));
     const places = new Set(live.slice(0, qualsPerGroup + (bestNextOn ? 1 : 0)));
-    if (detail.level.some((cl) => { const c = cl.filter((id) => !outIds.has(id)); return c.length > 1 && c.every((id) => (globalStats.get(id)?.played ?? 0) > 0) && c.some((id) => places.has(id)); })) return; // as the table's "level" note
+    if (detail.level.some((cl) => { const c = cl.filter((id) => !outIds.has(id)); return c.length > 1 && c.every((id) => (globalStats.get(id)?.played ?? 0) > 0) && c.some((id) => places.has(id)); })) return null; // as the table's "level" note
   }
   const rankedGroups: string[][] = []; // N-R7-S12: each group's order, to rank a tier across the groups
   for (const label of labels) {
@@ -5099,7 +5117,7 @@ export async function maybeSeedKnockout(tournamentId: string): Promise<void> {
     const ranked = labels.map((label) => rankTeams(groupTeams[label], tableMatches, tiebreakerRules, pts, extraFor(label)).filter((id) => !outIds.has(id))); // audit #54
     for (const id of bestPlacedAcrossGroups(ranked, qualsPerGroup, count, globalStats, tiebreakerRules, { ...extraFor(''), matches: tableMatches, pts })) seeds.push({ id, name: nameOf[id] ?? 'Team' });
   }
-  if (seeds.length < 2) return;
+  if (seeds.length < 2) return null;
   // FORMATS (28 Sep): cross-pair, so group mates don't meet straight away.
   const groupOfTeam = new Map<string, string>();
   for (const label of labels) for (const id of groupTeams[label]) groupOfTeam.set(id, label);
@@ -5115,6 +5133,7 @@ export async function maybeSeedKnockout(tournamentId: string): Promise<void> {
     ? separateClubsInRound1(crossed, (tid) => clubOfTeam.get(tid) ?? null, (x, y) => groupOfTeam.get(x) === groupOfTeam.get(y))
     : crossed;
 
+  if (opts.plan) return ko1.map((k, i) => ({ id: k.id as string, a: round1[i]?.a ?? null, b: round1[i]?.b ?? null }));
   for (let m = 0; m < ko1.length; m++) {
     const mu = round1[m] ?? { a: null, b: null };
     await supabase
@@ -5130,7 +5149,75 @@ export async function maybeSeedKnockout(tournamentId: string): Promise<void> {
       await resolveMatchWinner(ko1[m].id, (mu.a?.id ?? mu.b?.id) as string);
     }
   }
+  return null;
 }
+
+/**
+ * P2C-24 (Dipak, 1 Dec 2026) · a group result corrected after the knockout is drawn: what it changes in the first
+ * round. `override` is the change (see maybeSeedKnockout). Each first-round match whose teams would differ is
+ * listed; the change is refused when one of them has started (a bye that already moved its team on counts as
+ * started once the match it fed has started). Not seeded yet → nothing to change (the draw seeds as before).
+ */
+export async function knockoutChangeFor(tournamentId: string, override?: Map<string, Record<string, unknown> | null>):
+  Promise<{ seeded: boolean; plan: KoPlan | null; changed: string[]; refusal: string | null }> {
+  const ko1 = (await allRows(() => supabase.from('matches')
+    .select('id, team_a_id, team_b_id, team_a_name, team_b_name, status, winner_team_id, next_match_id, next_slot, voided_at')
+    .eq('tournament_id', tournamentId).is('group_label', null).is('bracket', null).eq('round', 1), 'match_no')) as Array<Record<string, any>>;
+  const seeded = ko1.some((k) => k.team_a_id || k.team_b_id);
+  if (!seeded) return { seeded, plan: null, changed: [], refusal: null };
+  // The change's own effect: the first round planned without it and with it (a withdrawal since the draw, or
+  // anything else that already moved the knockout, is in both and so changes nothing here).
+  const before = await maybeSeedKnockout(tournamentId, { plan: true });
+  const plan = await maybeSeedKnockout(tournamentId, { plan: true, override });
+  const started = async (k: Record<string, any>) => {
+    const bye = !!k.team_a_id !== !!k.team_b_id;
+    if (!bye) return k.status !== 'scheduled' && k.status !== 'cancelled' && !k.voided_at;
+    if (!k.next_match_id) return false;
+    const { data: nx } = await supabase.from('matches').select('status, voided_at').eq('id', k.next_match_id).maybeSingle();
+    return !!nx && nx.status !== 'scheduled' && nx.status !== 'cancelled' && !nx.voided_at;
+  };
+  const changed: string[] = [];
+  for (const k of ko1) {
+    const p = plan?.find((x) => x.id === k.id); const q = before?.find((x) => x.id === k.id);
+    if ((p?.a?.id ?? null) === (q?.a?.id ?? null) && (p?.b?.id ?? null) === (q?.b?.id ?? null)) continue;
+    if (await started(k)) return { seeded, plan, changed, refusal: 'This changes who plays a knockout match that has started, so it can’t change now.' };
+    changed.push(k.id as string);
+  }
+  return { seeded, plan, changed, refusal: null };
+}
+
+/** P2C-24 · re-fill the changed first-round matches (a bye's moved team taken back first); both sides are told. */
+export async function applyKnockoutChange(tournamentId: string, change: { plan: KoPlan | null; changed: string[] }): Promise<void> {
+  for (const id of change.changed) {
+    const { data: k } = await supabase.from('matches').select('id, team_a_id, team_b_id, status, winner_team_id, next_match_id, next_slot').eq('id', id).maybeSingle();
+    if (!k) continue;
+    const was = [k.team_a_id, k.team_b_id].filter(Boolean) as string[];
+    // a bye that moved its team on: take it back out of the next round (that match hasn't started — checked)
+    if (!!k.team_a_id !== !!k.team_b_id && k.next_match_id && k.winner_team_id) {
+      const col = k.next_slot === 'A' ? 'team_a' : 'team_b';
+      await supabase.from('matches').update({ [`${col}_id`]: null, [`${col}_name`]: 'TBD' }).eq('id', k.next_match_id).eq(`${col}_id`, k.winner_team_id).eq('status', 'scheduled');
+    }
+    const p = change.plan?.find((x) => x.id === id);
+    const a = p?.a ?? null; const b = p?.b ?? null;
+    await supabase.from('matches').update({
+      team_a_id: a?.id ?? null, team_b_id: b?.id ?? null,
+      team_a_name: a?.name ?? (b ? 'BYE' : 'TBD'), team_b_name: b?.name ?? (a ? 'BYE' : 'TBD'),
+      status: 'scheduled', winner_team_id: null, score_summary: {}, result_type: null,
+    }).eq('id', id);
+    if (!!a?.id !== !!b?.id) await resolveMatchWinner(id, (a?.id ?? b?.id) as string);
+    const now = [a?.id, b?.id].filter(Boolean) as string[];
+    const told = [...new Set([...was, ...now])];
+    try {
+      const { data: members } = told.length ? await supabase.from('team_members').select('user_id').in('team_id', told) : { data: [] };
+      await notifyUsers(((members ?? []) as Array<{ user_id: string }>).map((x) => x.user_id), {
+        type: 'tournament_updated', title: 'The knockout changed',
+        body: `A corrected group result changed this knockout match: ${a?.name ?? 'TBD'} v ${b?.name ?? (a ? 'a bye' : 'TBD')}.`,
+        data: { tournamentId, matchId: id },
+      });
+    } catch { /* best effort */ }
+  }
+}
+
 
 // Auto-generates match fixtures from approved entries. Supports:
 //   knockout → single elimination bracket, all rounds linked (any team count)

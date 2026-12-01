@@ -64,7 +64,7 @@ import { sanitizeError } from '../utils/response';
 import { validateSportForCreate, activeSportIds, isSportInactive } from '../utils/sports';
 import { isTerminalMatchStatus, LIMITS, isCount, normaliseVenue, VENUE_TOO_LONG } from '../utils/validation';
 import { calculateAndSetMVP } from './matchFeatures.controller';
-import { advanceTournamentWinner, recrownAfterVoidChange, tournamentSettingsOf } from './tournaments.controller';
+import { advanceTournamentWinner, recrownAfterVoidChange, tournamentSettingsOf, knockoutChangeFor, applyKnockoutChange } from './tournaments.controller';
 import { basketballEndRefusal } from '../utils/pointsGameEnd';
 import { recomputeSummary, writeCricketInningsStats, bestOfState, rollupTieSpec, recordEventIdempotent } from './scoring.controller';
 import { isKnockoutBracketMatch } from '../utils/knockout';
@@ -4956,7 +4956,7 @@ export async function voidMatch(req: Request, res: Response) {
 
     const { data: match } = await supabase
       .from('matches')
-      .select('id, created_by, umpire_id, scorer_id, tournament_id, sport_id, status, voided_at, completed_at, updated_at, scheduled_at, team_a_id, team_b_id')
+      .select('id, created_by, umpire_id, scorer_id, tournament_id, sport_id, status, voided_at, completed_at, updated_at, scheduled_at, team_a_id, team_b_id, group_label')
       .eq('id', id)
       .maybeSingle();
     if (!match) return res.status(404).json({ error: 'Match not found' });
@@ -4993,6 +4993,10 @@ export async function voidMatch(req: Request, res: Response) {
       });
     }
 
+    // P2C-24 (Dipak, 1 Dec 2026): a group result voided after the knockout is drawn re-fills the knockout matches it
+    // changes — refused when one of them has started.
+    const koChange = match.tournament_id && match.group_label ? await knockoutChangeFor(match.tournament_id, new Map([[id, null]])) : null;
+    if (koChange?.refusal) return res.status(409).json({ error: koChange.refusal, code: 'KO_STARTED' });
     // N-R7-S26: a voided knockout result no longer puts anyone in a later round.
     const bracketSlots = match.tournament_id ? await bracketSlotsFilledBy(id) : { played: false, slots: [] };
     if (bracketSlots.played) {
@@ -5040,6 +5044,7 @@ export async function voidMatch(req: Request, res: Response) {
       await supabase.from('matches').update(sl.col === 'a' ? { team_a_id: null, team_a_name: 'TBD' } : { team_b_id: null, team_b_name: 'TBD' }).eq('id', sl.id);
     }
 
+    if (koChange?.changed.length && match.tournament_id) await applyKnockoutChange(match.tournament_id, koChange); // P2C-24
     // Decision 27 Sep 2026: a voided final un-crowns its tournament.
     if (match.tournament_id) await recrownAfterVoidChange(id);
 
@@ -5079,7 +5084,7 @@ export async function unvoidMatch(req: Request, res: Response) {
     const { id } = req.params;
     const { data: match } = await supabase
       .from('matches')
-      .select('id, created_by, umpire_id, scorer_id, tournament_id, sport_id, status, voided_at, team_a_id, team_b_id')
+      .select('id, created_by, umpire_id, scorer_id, tournament_id, sport_id, status, voided_at, team_a_id, team_b_id, group_label')
       .eq('id', id)
       .maybeSingle();
     if (!match) return res.status(404).json({ error: 'Match not found' });
@@ -5097,6 +5102,9 @@ export async function unvoidMatch(req: Request, res: Response) {
       if (undone) return res.status(undone.status).json(undone.body);
     }
 
+    // P2C-24: a group result brought back after the knockout is drawn — the same rule as its void.
+    const koBack = match.tournament_id && match.group_label ? await knockoutChangeFor(match.tournament_id, new Map([[id, {}]])) : null;
+    if (koBack?.refusal) return res.status(409).json({ error: koBack.refusal, code: 'KO_STARTED' });
     // Clear the flag FIRST so the same calculation that voided it sees a live
     // match again, then re-apply with the opposite sign.
     // N-R7-S57: claimed like the void — only the restore that clears voided_at re-applies the records.
@@ -5133,6 +5141,7 @@ export async function unvoidMatch(req: Request, res: Response) {
     }
 
     // …and a restored final crowns its winner again.
+    if (koBack?.changed.length && match.tournament_id) await applyKnockoutChange(match.tournament_id, koBack); // P2C-24
     if (match.tournament_id) await recrownAfterVoidChange(id);
 
     // SC-442 (M5/D3) · the same audience that heard about the void hears about

@@ -398,7 +398,11 @@ export async function loadLeaders(id: string): Promise<null | {
       .in('match_id', c).order('id').range(f, to));
     statsRows = ((rows ?? []) as any[]).map((r) => ({ ...r, name: (Array.isArray(r.user) ? r.user[0]?.name : r.user?.name) ?? null }));
   }
-  const leaderMatches = played.filter((m) => !unplayed(m)).map((m) => ({ id: m.id, team_a_id: m.team_a_id, team_b_id: m.team_b_id, players: m.players ?? null }));
+  // R1 run F-R1-11 (AD-16, ICC): a no-result match where play happened (a ball bowled) keeps its players' runs and
+  // wickets — the result is still a no-result in the table; a walkover or a no-result before a ball adds nothing.
+  const nrWithPlay = ((matches ?? []) as unknown as Array<{ id: string; team_a_id: string | null; team_b_id: string | null; winner_team_id: string | null; status?: string; players?: LeaderMatch['players'] }>)
+    .filter((m) => m.status === 'abandoned' && !m.winner_team_id && !!m.players && Object.keys(m.players).length > 0);
+  const leaderMatches = [...played.filter((m) => !unplayed(m)), ...nrWithPlay].map((m) => ({ id: m.id, team_a_id: m.team_a_id, team_b_id: m.team_b_id, players: m.players ?? null }));
   const leaders = tournamentLeaders(leaderMatches, statsRows, Object.fromEntries(teamMap) as Record<string, string>, await leaderAccounts(leaderUserIds(leaderMatches, statsRows)));
   const performers = LEADER_STATS.flatMap((st) => leaders[st]);
   return { slug, topWins, performers, leaders, boards: cricketBoards(leaders), played, teamMap };

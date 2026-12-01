@@ -1,3 +1,4 @@
+import { listQuestions } from '../controllers/questions.controller'; // P2C-7
 import { redraw } from '../controllers/redraw.controller';
 import { listAnnouncements, postAnnouncement, deleteAnnouncement } from '../controllers/announcements.controller';
 import { followTournament, unfollowTournament } from '../controllers/follows.controller';
@@ -96,6 +97,7 @@ router.post('/:id/entries/direct', authenticateToken, directAddTeam);
 router.post('/:id/entries/:entryId/replace', authenticateToken, replaceWithdrawnTeam); // P2C-21
 router.post('/:id/points-adjustments', authenticateToken, addPointsAdjustment); // P2C-12
 router.delete('/:id/points-adjustments/:adjId', authenticateToken, removePointsAdjustment); // P2C-12
+router.get('/:id/questions', authenticateToken, listQuestions); // P2C-7
 router.post('/:id/entries/approve', authenticateToken, approveEntries); // E64-007: approve many at once
 router.post('/:id/entries', authenticateToken, createEntry);
 router.patch('/:id/entries/:entryId', authenticateToken, updateEntry);

@@ -44,6 +44,7 @@ import {
   myLiveMatches,
 } from '../controllers/matches.controller';
 import { replaceVoidedMatch } from '../controllers/matchReplace.controller';
+import { askQuestion, getQuestion, decideQuestion } from '../controllers/questions.controller'; // P2C-7
 import { getNearbyMatches } from '../controllers/features.controller';
 import { uploadHandoff } from '../controllers/qrHandoff.controller';
 import {
@@ -97,6 +98,9 @@ router.post('/:id/void', authenticateToken, voidMatch);
 router.get('/:id/correction', authenticateToken, getCorrection); // P2C-6
 router.post('/:id/correction', authenticateToken, startCorrection); // P2C-6
 router.delete('/:id/correction', authenticateToken, cancelCorrection); // P2C-6
+router.get('/:id/question', authenticateToken, getQuestion); // P2C-7
+router.post('/:id/question', authenticateToken, askQuestion); // P2C-7
+router.post('/:id/question/decide', authenticateToken, decideQuestion); // P2C-7
 router.post('/:id/unvoid', authenticateToken, unvoidMatch);
 // N-R7-S124: a voided tournament fixture's corrected copy (enter the correct result).
 router.post('/:id/replace', authenticateToken, replaceVoidedMatch);

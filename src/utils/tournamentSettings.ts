@@ -509,6 +509,8 @@ export type TournamentSettings = {
   postponed?: { days: number; reason?: string | null; at?: string };
   /** P2C-17 (Dipak, 1 Dec 2026: A) · where captains pay the entry fee: the organiser's UPI ID (and the name it shows). */
   upi?: { vpa: string; payee?: string | null };
+  /** P2C-19 (Dipak, 1 Dec 2026: A) · "Watch live": the tournament's stream link, and a match's own (written by its endpoint). */
+  watch?: { url?: string | null; matches?: Record<string, string> };
   /** Stage 8 · F7: awards the organiser gives (any number): best player, best keeper… */
   awards?: PickedAward[];
   /** Stage 8 · F8: teams still level after every tie-break, in the order a draw of lots put them (by group label, '' for one table). */
@@ -932,7 +934,7 @@ export function settingsOf(t: { settings?: unknown } | null | undefined): Tourna
   return (s && typeof s === 'object' && !Array.isArray(s) ? s : { v: 1 }) as TournamentSettings;
 }
 
-const KNOWN_KEYS = new Set(['v', 'points', 'bestThirds', 'seeding', 'walkoverScore', 'restMinutes', 'entry', 'thirdPlace', 'separateClubs', 'category', 'swiss', 'graceMinutes', 'minPlayers', 'tieFallback', 'withdrawnResults', 'awards', 'lots', 'deciders', 'bestNext', 'discipline', 'squad', 'waitlist', 'qualifying', 'consolation', 'ladder', 'box', 'directSeeds', 'doubleElim', 'genderMarks', 'replacements', 'pointAdjustments', 'playoffs', 'postponed', 'upi']); // Stage 14 follow-up: genderMarks (kept as stored; written by its own endpoint)
+const KNOWN_KEYS = new Set(['v', 'points', 'bestThirds', 'seeding', 'walkoverScore', 'restMinutes', 'entry', 'thirdPlace', 'separateClubs', 'category', 'swiss', 'graceMinutes', 'minPlayers', 'tieFallback', 'withdrawnResults', 'awards', 'lots', 'deciders', 'bestNext', 'discipline', 'squad', 'waitlist', 'qualifying', 'consolation', 'ladder', 'box', 'directSeeds', 'doubleElim', 'genderMarks', 'replacements', 'pointAdjustments', 'playoffs', 'postponed', 'upi', 'watch']); // Stage 14 follow-up: genderMarks (kept as stored; written by its own endpoint)
 
 /** Why a settings object (whole, or a partial edit of one) can't be stored. */
 export function settingsRefusal(sport: string | null | undefined, format: string | null | undefined, s: unknown): Refusal | null {
@@ -1252,6 +1254,17 @@ export function upiIdOk(v: unknown): v is string {
 export function upiPayLink(u: { vpa: string; payee?: string | null }, rupees: number, note: string): string {
   const q = (s: string) => encodeURIComponent(s);
   return `upi://pay?pa=${q(u.vpa.trim())}${u.payee ? `&pn=${q(u.payee)}` : ''}&am=${rupees.toFixed(2)}&cu=INR&tn=${q(note.slice(0, 50))}`;
+}
+
+/** P2C-19 · a stream link: https, a real host, up to 300 characters. */
+export function watchUrlOk(v: unknown): v is string {
+  if (typeof v !== 'string' || v.length > 300) return false;
+  try { const u = new URL(v.trim()); return u.protocol === 'https:' && /\.[a-z]{2,}$/i.test(u.hostname); } catch { return false; }
+}
+/** P2C-19 · the link to watch a match: its own, else its tournament's. */
+export function watchUrlFor(settings: unknown, matchId?: string | null): string | null {
+  const w = (settings as { watch?: { url?: string | null; matches?: Record<string, string> } } | null)?.watch;
+  return (matchId && w?.matches?.[matchId]) || w?.url || null;
 }
 
 /** P2C-13 · a league / round robin with IPL play-offs. */

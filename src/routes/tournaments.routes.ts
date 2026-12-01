@@ -4,6 +4,7 @@ import { moveMatches, postponeTournament } from '../controllers/reschedule.contr
 import { getHandover, startHandover, answerHandover, cancelHandover } from '../controllers/handover.controller'; // P2C-9
 import { bulkTeams } from '../controllers/bulkAdd.controller'; // P2C-1
 import { myFee, feeClaims, claimPaid, confirmPaid, rejectPaid } from '../controllers/fees.controller'; // P2C-17
+import { setWatchLink } from '../controllers/watch.controller'; // P2C-19
 import { redraw } from '../controllers/redraw.controller';
 import { listAnnouncements, postAnnouncement, deleteAnnouncement } from '../controllers/announcements.controller';
 import { followTournament, unfollowTournament } from '../controllers/follows.controller';
@@ -116,6 +117,7 @@ router.get('/:id/fee-claims', authenticateToken, feeClaims); // P2C-17
 router.post('/:id/entries/:entryId/paid', authenticateToken, claimPaid); // P2C-17
 router.post('/:id/entries/:entryId/paid/confirm', authenticateToken, confirmPaid); // P2C-17
 router.post('/:id/entries/:entryId/paid/reject', authenticateToken, rejectPaid); // P2C-17
+router.put('/:id/watch', authenticateToken, setWatchLink); // P2C-19
 router.post('/:id/entries/approve', authenticateToken, approveEntries); // E64-007: approve many at once
 router.post('/:id/entries', authenticateToken, createEntry);
 router.patch('/:id/entries/:entryId', authenticateToken, updateEntry);

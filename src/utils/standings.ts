@@ -965,12 +965,15 @@ export function bestPlacedAcrossGroups(
   // teams placed below the smallest group's size don't count.
   const sizes = rankedGroups.map((g) => g.length).filter((n) => n > place); // the groups that have a team in this place
   const smallest = sizes.length ? Math.min(...sizes) : 0;
-  if (extra.matches && sizes.some((n) => n !== smallest)) {
-    const placeOf = new Map<string, number>();
-    for (const g of rankedGroups) g.forEach((id, i) => placeOf.set(id, i));
+  const placeOf = new Map<string, number>();
+  for (const g of rankedGroups) g.forEach((id, i) => placeOf.set(id, i));
+  // P2C-23 (Dipak, 1 Dec 2026): results against a team that isn't in the groups' order — a withdrawn team whose
+  // results were kept — are left out for every group's candidates (a walkover win would flatter that group's team).
+  const outside = (id: string | null | undefined) => !!id && !placeOf.has(id);
+  if (extra.matches && (sizes.some((n) => n !== smallest) || extra.matches.some((m) => outside(m.team_a_id) || outside(m.team_b_id)))) {
     const counted = extra.matches.filter((m) => {
       const a = m.team_a_id; const b = m.team_b_id;
-      return !!a && !!b && (placeOf.get(a) ?? 0) < smallest && (placeOf.get(b) ?? 0) < smallest;
+      return !!a && !!b && (placeOf.get(a) ?? 0) < smallest && (placeOf.get(b) ?? 0) < smallest; // a team outside the order has no row in computeStats below, so its matches don't count
     });
     stats = computeStats(rankedGroups.flat(), counted, undefined, extra.pts ?? DEFAULT_POINTS);
   }

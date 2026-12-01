@@ -71,7 +71,11 @@ export function changeText(r: Row, n: Names): string {
     case 'settings_changed': return `Settings changed: ${(Array.isArray(r.after?.keys) ? r.after.keys : []).join(', ') || 'rules'}`;
     case 'fixtures_moved': return `${r.after?.count ?? 'Some'} match${r.after?.count === 1 ? '' : 'es'} moved${r.after?.from ? ` from ${r.after.from}` : ''}${r.after?.to ? ` to ${r.after.to}` : ''}${why}`;
     case 'tournament_postponed': return `Tournament postponed by ${r.after?.days ?? '?'} day${r.after?.days === 1 ? '' : 's'}${why}`;
-    case 'handover': return `Tournament handed over to ${r.after?.to_name ?? 'a new organiser'}`;
+    case 'handover':
+      if (!r.closed_at) return 'Handover offered — waiting for an answer';
+      if (r.outcome === 'accepted') return `Tournament handed over to ${r.after?.to_name ?? 'a new organiser'}`;
+      if (r.outcome === 'declined') return `${r.after?.to_name ?? 'The person asked'} declined to take the tournament over`;
+      return 'A handover was taken back';
     default: return 'Changed';
   }
 }

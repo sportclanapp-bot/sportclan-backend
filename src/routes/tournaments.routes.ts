@@ -1,6 +1,7 @@
 import { listQuestions } from '../controllers/questions.controller'; // P2C-7
 import { getTournamentHistory } from '../controllers/history.controller'; // P2C-8
 import { moveMatches, postponeTournament } from '../controllers/reschedule.controller'; // P2C-5
+import { getHandover, startHandover, answerHandover, cancelHandover } from '../controllers/handover.controller'; // P2C-9
 import { redraw } from '../controllers/redraw.controller';
 import { listAnnouncements, postAnnouncement, deleteAnnouncement } from '../controllers/announcements.controller';
 import { followTournament, unfollowTournament } from '../controllers/follows.controller';
@@ -103,6 +104,10 @@ router.get('/:id/questions', authenticateToken, listQuestions); // P2C-7
 router.get('/:id/history', authenticateToken, getTournamentHistory); // P2C-8
 router.post('/:id/move-matches', authenticateToken, moveMatches); // P2C-5
 router.post('/:id/postpone', authenticateToken, postponeTournament); // P2C-5
+router.get('/:id/handover', authenticateToken, getHandover); // P2C-9
+router.post('/:id/handover', authenticateToken, startHandover); // P2C-9
+router.post('/:id/handover/answer', authenticateToken, answerHandover); // P2C-9
+router.delete('/:id/handover', authenticateToken, cancelHandover); // P2C-9
 router.post('/:id/entries/approve', authenticateToken, approveEntries); // E64-007: approve many at once
 router.post('/:id/entries', authenticateToken, createEntry);
 router.patch('/:id/entries/:entryId', authenticateToken, updateEntry);

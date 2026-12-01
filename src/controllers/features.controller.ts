@@ -164,6 +164,8 @@ export async function getTournamentStandings(req: Request, res: Response) {
       .filter((m) => tournament.format !== 'groups_knockout' || !!m.group_label || !(Number(m.round) >= 1))
       .map((m) => m.group_label ?? 'default'));
     const byLot: Array<{ group: string | null; team_ids: string[] }> = [];
+    // FF-L3-N4: neighbours that show the same net run rate but were ordered by the exact rate.
+    const nrrExactOrder: Array<{ group: string | null; team_ids: string[] }> = [];
     let bestNext: { place: number; count: number; skipped: string[]; cut: { in: string; out: string; by: string } | null } | null = null;
     for (const g of Array.from(byGroup.keys()).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))) { // T16: Box 10 after Box 9
       const groupRows = byGroup.get(g)!;
@@ -187,6 +189,12 @@ export async function getTournamentStandings(req: Request, res: Response) {
       const playedOut = !pendingGroups.has(g) && !(tournament.format !== 'groups_knockout' && pendingGroups.size > 0);
       for (const cl of detail.level) if (playedOut && cl.every((tid) => (stats.get(tid)?.played ?? 0) > 0) && cl.some((id) => !withdrawnIds.has(id))) level.push({ group: g === 'default' ? null : g, team_ids: cl.filter((id) => !withdrawnIds.has(id)) });
       for (const cl of detail.byLot) byLot.push({ group: g === 'default' ? null : g, team_ids: cl });
+      if (isCricket) {
+        for (const run of detail.byExactNrr) {
+          const live = run.filter((tid) => !withdrawnIds.has(tid)); // a withdrawn team sits at the bottom, not next to them
+          if (live.length > 1) nrrExactOrder.push({ group: g === 'default' ? null : g, team_ids: live });
+        }
+      }
       // N-R7-147: a chess table's tie-break values, in the order's steps.
       for (const r of groupRows) { const tb = detail.tiebreaks.get(r.teamId); if (tb) (r as any).tiebreaks = tb; }
       for (const id of ranked.filter((i) => !withdrawnIds.has(i))) orderIndex.set(id, running++);
@@ -268,7 +276,8 @@ export async function getTournamentStandings(req: Request, res: Response) {
 
     // SC-268: sport slug → the FE picks the secondary standings column
     // (NRR cricket · GD football/hockey · PD basketball · none for rally/carrom).
-    return res.json({ standings: aliased, isCricket, sportSlug: sport?.slug ?? null, level, by_lot: byLot, deciders: tournament.format === 'ladder' ? [] : decided?.view ?? [], ...(bestNext ? { best_next: bestNext } : {}) });
+    if (tournament.format === 'ladder') nrrExactOrder.length = 0; // a ladder is in its positions, not ordered by run rate
+    return res.json({ standings: aliased, isCricket, sportSlug: sport?.slug ?? null, level, by_lot: byLot, ...(nrrExactOrder.length ? { nrr_exact_order: nrrExactOrder } : {}), deciders: tournament.format === 'ladder' ? [] : decided?.view ?? [], ...(bestNext ? { best_next: bestNext } : {}) });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }

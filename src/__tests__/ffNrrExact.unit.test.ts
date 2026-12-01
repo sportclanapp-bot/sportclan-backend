@@ -101,7 +101,8 @@ describe('FF-NRR · best next-placed across groups: the exact value', () => {
   it.each([[undefined], [['nrr', 'score_diff']]])('%j: X goes through, on net run rate', (rules) => {
     const why: BestPlacedWhy = {};
     expect(bestPlacedAcrossGroups(groups, 1, 1, stats, rules as never, {}, why)).toEqual(['X']);
-    expect(why.cut).toEqual({ in: 'X', out: 'Y', by: 'score_rate' });
+    // FF-L3-N4 (pin moved): and it says both show the same 3 decimals — the exact rate decided.
+    expect(why.cut).toEqual({ in: 'X', out: 'Y', by: 'score_rate', exact_nrr: true });
   });
   it('the order of both, best first', () => {
     expect(bestPlacedAcrossGroups(groups, 1, 2, stats, undefined)).toEqual(['X', 'Y']);

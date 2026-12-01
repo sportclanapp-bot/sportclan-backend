@@ -67,6 +67,7 @@ import { calculateAndSetMVP } from './matchFeatures.controller';
 import { advanceTournamentWinner, recrownAfterVoidChange, tournamentSettingsOf, knockoutChangeFor, applyKnockoutChange, championOf, storeAwardsAtCompletion } from './tournaments.controller';
 import { logThenDeleteEvent } from '../utils/scoringAudit';
 import { allRows } from '../utils/selectAll';
+import { logChange } from '../utils/tournamentChanges'; // P2C-8
 import { playoffsDrawn } from '../utils/tournamentSettings';
 import { basketballEndRefusal } from '../utils/pointsGameEnd';
 import { recomputeSummary, writeCricketInningsStats, bestOfState, rollupTieSpec, recordEventIdempotent } from './scoring.controller';
@@ -5061,6 +5062,7 @@ export async function voidMatch(req: Request, res: Response) {
     }
 
     if (koChange?.changed.length && match.tournament_id) await applyKnockoutChange(match.tournament_id, koChange); // P2C-24
+    if (match.tournament_id) await logChange({ tournament_id: match.tournament_id, kind: 'match_voided', actor_id: userId, match_id: id, reason }); // P2C-8
     // Decision 27 Sep 2026: a voided final un-crowns its tournament.
     if (match.tournament_id) await recrownAfterVoidChange(id);
 
@@ -5296,6 +5298,7 @@ export async function unvoidMatch(req: Request, res: Response) {
 
     // …and a restored final crowns its winner again.
     if (koBack?.changed.length && match.tournament_id) await applyKnockoutChange(match.tournament_id, koBack); // P2C-24
+    if (match.tournament_id) await logChange({ tournament_id: match.tournament_id, kind: 'match_restored', actor_id: userId, match_id: id }); // P2C-8
     if (match.tournament_id) await recrownAfterVoidChange(id);
 
     // SC-442 (M5/D3) · the same audience that heard about the void hears about

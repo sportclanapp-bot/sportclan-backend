@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { logChange } from '../utils/tournamentChanges'; // P2C-8
 import { inBackground } from '../utils/background';
 import { matchSideNames } from '../utils/matchNames';
 import { sportKeyOf, storedPoints, pointsPresetFor, type TournamentSettings, type Replacement, type PointAdjustment } from '../utils/tournamentSettings';
@@ -1622,6 +1623,7 @@ export async function replaceWithdrawnTeam(req: Request, res: Response) {
     } as TournamentSettings), { columns: { updated_at: now } });
 
     syncAfterSuccess(res, () => syncTournamentChatMembers(String(id)));
+    await logChange({ tournament_id: String(id), kind: 'team_replaced', actor_id: userId, before: { out: out.team_id }, after: { in: team_id, fixtures: take.length } }); // P2C-8
     try {
       const outName = (Array.isArray(out.team) ? out.team[0]?.name : (out.team as { name?: string } | null)?.name) ?? 'the withdrawn team';
       const { data: members } = await supabase.from('team_members').select('user_id').eq('team_id', team_id);
@@ -1673,6 +1675,7 @@ export async function addPointsAdjustment(req: Request, res: Response) {
     const adj: PointAdjustment = { id: randomUUID(), team_id, points: Number(points), reason: String(reason).trim(), at: new Date().toISOString(), by: userId };
     const w = await writeSettings(id, (cur) => ({ ...cur, pointAdjustments: [...((cur as { pointAdjustments?: PointAdjustment[] }).pointAdjustments ?? []), adj] } as TournamentSettings), { columns: { updated_at: adj.at } });
     if (!w.ok) return res.status(409).json({ error: 'The tournament changed meanwhile — try again.', code: 'CONFLICT' });
+    await logChange({ tournament_id: id, kind: 'points_adjust', actor_id: userId, reason: adj.reason, after: { team_id, points: adj.points } }); // P2C-8
     // the team is told (best effort); the table moves at once
     try {
       const teamName = (Array.isArray(entry.team) ? entry.team[0]?.name : (entry.team as { name?: string } | null)?.name) ?? 'Your team';
@@ -1698,10 +1701,11 @@ export async function removePointsAdjustment(req: Request, res: Response) {
     const id = String(req.params.id); const adjId = String(req.params.adjId);
     const g = await pointsAdjustGuard(id, userId);
     if (!('t' in g)) return res.status(g.status).json(g.body);
-    let found = false;
+    let found = false; let gone: PointAdjustment | undefined;
     const w = await writeSettings(id, (cur) => {
       const list = (cur as { pointAdjustments?: PointAdjustment[] }).pointAdjustments ?? [];
-      found = list.some((a) => a.id === adjId);
+      gone = list.find((a) => a.id === adjId);
+      found = !!gone;
       if (!found) return null;
       const rest = list.filter((a) => a.id !== adjId);
       const out = { ...cur } as TournamentSettings & { pointAdjustments?: PointAdjustment[] };
@@ -1710,6 +1714,7 @@ export async function removePointsAdjustment(req: Request, res: Response) {
     }, { columns: { updated_at: new Date().toISOString() } });
     if (!found) return res.status(404).json({ error: 'That adjustment isn’t there any more.', code: 'NOT_FOUND' });
     if (!w.ok) return res.status(409).json({ error: 'The tournament changed meanwhile — try again.', code: 'CONFLICT' });
+    if (gone) await logChange({ tournament_id: id, kind: 'points_adjust_removed', actor_id: userId, before: { team_id: gone.team_id, points: gone.points, reason: gone.reason } }); // P2C-8
     await refreshAfterTableChange(id); // before the answer: the table and any champion are current
     return res.json({ ok: true });
   } catch {
@@ -2048,6 +2053,7 @@ async function changeEntry(id: string, entryId: string, userId: string, body: Re
       }
     } catch { /* best-effort */ }
   }
+  if (withdrawnNow) await logChange({ tournament_id: id, kind: 'team_withdrawn', actor_id: userId, after: { team_id: entry.team_id } }); // P2C-8
   // Gap 10: the payment record stays with the organisers (a captain withdrawing gets the rest).
   if (!isCreator && data) { delete (data as Record<string, unknown>).fee_paid_at; delete (data as Record<string, unknown>).fee_marked_by; delete (data as Record<string, unknown>).fee_note; }
   return { status: 200, body: { entry: data } };
@@ -2344,6 +2350,7 @@ export async function updateTournament(req: Request, res: Response) {
     // E64 final L3 FC-S2: how this edit's settings are made from the stored ones (applied again to the settings as
     // they are when written, if another write landed since they were read).
     let buildSettings: ((cur: ReturnType<typeof settingsOf>) => ReturnType<typeof settingsOf>) | null = null;
+    let settingsChangeKeys: string[] | null = null; // P2C-8
     if (fam.is_parent) {
       // The events carry format, size, fee, category and rules — each its own.
       for (const k of EVENT_KEYS) delete update[k];
@@ -2507,6 +2514,11 @@ export async function updateTournament(req: Request, res: Response) {
       }
       update.settings = storedSettings(incoming, current);
       buildSettings = (c) => storedSettings(incoming, c);
+      // P2C-8: a settings change after the draw, for the organisers' history (which settings, not their values).
+      if ((tournament as { fixtures_generated?: boolean }).fixtures_generated) {
+        const keys = Object.keys(incoming).filter((k) => k !== 'v' && JSON.stringify((incoming as Record<string, unknown>)[k] ?? null) !== JSON.stringify((current as Record<string, unknown>)[k] ?? null));
+        if (keys.length) settingsChangeKeys = keys;
+      }
     }
     // BUILD 1.11: home_away follows the format (a new one when it changes).
     {
@@ -2653,6 +2665,7 @@ export async function updateTournament(req: Request, res: Response) {
     if ('max_teams' in update && (update.max_teams == null || Number(update.max_teams) > Number(tournament.max_teams ?? 0))) {
       try { await promoteWaitlist(id, userId); } catch { /* best-effort */ }
     }
+    if (settingsChangeKeys) await logChange({ tournament_id: String(id), kind: 'settings_changed', actor_id: userId, public: false, after: { keys: settingsChangeKeys } }); // P2C-8
     return res.json({ tournament: data });
   } catch (e) {
     return res.status(500).json({ error: 'Internal server error' });
@@ -3351,6 +3364,8 @@ export async function updateFixtures(req: Request, res: Response) {
       // Allow updates even when status isn't 'scheduled' if explicitly setting
       // a new status or a result (e.g. organizer marking 'completed' for an
       // offline match, or clearing one).
+      // P2C-8: the fixture as it was, for the history ("12 Dec 9:00 → 13 Dec 9:00").
+      const { data: wasRow } = await supabase.from('matches').select('scheduled_at, ground_label, team_a_name, team_b_name, winner_team_id, status').eq('id', fixtureId).maybeSingle();
       let query = supabase
         .from('matches')
         .update(patch)
@@ -3372,6 +3387,12 @@ export async function updateFixtures(req: Request, res: Response) {
         continue;
       }
       results.push(data);
+      { // P2C-8: what changed, before → after
+        const keys = ['scheduled_at', 'ground_label', 'team_a_name', 'team_b_name', 'winner_team_id'].filter((k) => k in patch || (k.startsWith('team_') && (('team_a_id' in patch) || ('team_b_id' in patch))));
+        const before: Record<string, unknown> = {}; const after: Record<string, unknown> = {};
+        for (const k of keys) { before[k] = (wasRow as Record<string, unknown> | null)?.[k] ?? null; after[k] = (data as Record<string, unknown>)[k] ?? null; }
+        if (keys.some((k) => JSON.stringify(before[k]) !== JSON.stringify(after[k]))) await logChange({ tournament_id: String(id), kind: 'fixture_changed', actor_id: userId, match_id: fixtureId, before, after });
+      }
       // CHANGE NOTIF: collect who needs to know this fixture moved.
       if (touchesResched && oldResched) {
         const changed = RESCHED_KEYS.some((k) => String(oldResched[k] ?? '') !== String((data as any)[k] ?? ''));

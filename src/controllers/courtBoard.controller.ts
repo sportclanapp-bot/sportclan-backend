@@ -10,6 +10,7 @@
  * Sport-neutral: courts are the tournament's grounds (ground_names). For a
  * tournament made of events, the board covers every event on the shared courts.
  */
+import { logChange } from '../utils/tournamentChanges'; // P2C-8
 import { sportSlugOf } from '../utils/sportSlug';
 import { areaLabel } from '../utils/sportTerms';
 import { selectAllIn } from '../utils/selectAll';
@@ -274,6 +275,7 @@ export async function runningLate(req: Request, res: Response) {
         data: { tournamentId: f.root },
       }, { actorId: userId });
     }
+    if (moving.length) await logChange({ tournament_id: f.root, kind: 'running_late', actor_id: userId, after: { minutes, count: moving.length } }); // P2C-8
     return res.json({ moved: moving.length, minutes });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });

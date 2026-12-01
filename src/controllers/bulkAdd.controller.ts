@@ -79,15 +79,24 @@ export async function bulkTeams(req: Request, res: Response) {
       seen.add(key);
       if (enteredNames.has(key)) { out.push({ n: l.n, raw: l.raw, status: 'already_entered', team_name: name.value }); continue; }
       const sk = short.value ? short.value.toLowerCase() : null;
-      if (sk && shortsTaken.has(sk)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: `The short name ${short.value} is already ${possessive(shortsTaken.get(sk)!)} here — pick another.`, team_name: name.value }); continue; }
-      if (sk) shortsTaken.set(sk, name.value!);
       const cap = found.get(phone) ?? null;
-      if (!cap) { out.push({ n: l.n, raw: l.raw, status: 'not_on_sportclan', team_name: name.value, phone }); continue; }
+      // a new team's short name (it is chosen now) mustn't be one already used here; not found by phone: as before
+      const shortTaken = () => (sk && shortsTaken.has(sk) ? { n: l.n, raw: l.raw, status: 'error', error: `The short name ${short.value} is already ${possessive(shortsTaken.get(sk)!)} here — pick another.`, team_name: name.value } : null);
+      if (!cap) { const st = shortTaken(); if (st) { out.push(st); continue; } if (sk) shortsTaken.set(sk, name.value!); out.push({ n: l.n, raw: l.raw, status: 'not_on_sportclan', team_name: name.value, phone }); continue; }
       if (playsFor.has(cap.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: `The captain already plays for ${playsFor.get(cap.id)} in this tournament.`, team_name: name.value }); continue; }
       // the captain's own team of that name in this sport, else a new one
-      const { data: own } = await supabase.from('team_members').select('team_id, role, team:teams!team_id(id, name, sport_id, deleted_at)').eq('user_id', cap.id).in('role', ['captain', 'vice_captain']);
-      const mine = ((own ?? []) as Array<{ team_id: string; team: { name?: string; sport_id?: string; deleted_at?: string | null } | null }>)
+      const { data: own } = await supabase.from('team_members').select('team_id, role, team:teams!team_id(id, name, sport_id, deleted_at, short_name)').eq('user_id', cap.id).in('role', ['captain', 'vice_captain']);
+      const mine = ((own ?? []) as Array<{ team_id: string; team: { name?: string; sport_id?: string; deleted_at?: string | null; short_name?: string | null } | null }>)
         .find((r) => r.team && !r.team.deleted_at && r.team.sport_id === t.sport_id && String(r.team.name ?? '').toLowerCase() === key);
+      if (mine) {
+        // R1 phone run F-R1-15: an existing team keeps its own short name (the line's isn't applied), so a short name it
+        // shares with another team is no error — as when adding one at a time (E64-017 shows full names then)
+        const own = String(mine.team?.short_name ?? '').toLowerCase();
+        if (own && !shortsTaken.has(own)) shortsTaken.set(own, name.value!);
+      } else {
+        const st = shortTaken(); if (st) { out.push(st); continue; }
+        if (sk) shortsTaken.set(sk, name.value!);
+      }
       out.push({ n: l.n, raw: l.raw, status: mine ? 'existing_team' : 'new_team', team_name: name.value, short_name: short.value ?? null, captain: cap, team_id: mine?.team_id ?? null });
     }
     if (!req.body?.apply) return res.json({ lines: out, code: t.entry_code ?? null });

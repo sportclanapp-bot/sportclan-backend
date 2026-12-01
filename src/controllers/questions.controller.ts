@@ -17,6 +17,7 @@ import { startCorrection, voidMatch } from './matches.controller';
 import { replaceVoidedMatch } from './matchReplace.controller';
 import { allRows } from '../utils/selectAll';
 import { sideTexts } from '../utils/matchNames';
+import { plural } from '../utils/plural';
 
 export const QUESTION_HOURS = 24;
 export const DECISIONS = ['stands', 'correct', 'replay'] as const;
@@ -62,7 +63,7 @@ export async function askQuestion(req: Request, res: Response) {
     if (!m.tournament_id) return res.status(409).json({ error: 'Only a tournament result can be questioned here.', code: 'NOT_TOURNAMENT' });
     const team = await captainOf([m.team_a_id, m.team_b_id], userId);
     if (!team) return res.status(403).json({ error: 'Only a captain of either team can question the result.', code: 'NOT_CAPTAIN' });
-    if (!questionWindowOpen(m)) return res.status(409).json({ error: `A result can be questioned until ${QUESTION_HOURS} hours after the match.`, code: 'QUESTION_WINDOW_CLOSED' });
+    if (!questionWindowOpen(m)) return res.status(409).json({ error: `A result can be questioned until ${plural(QUESTION_HOURS, 'hour')} after the match.`, code: 'QUESTION_WINDOW_CLOSED' });
     if (await openQuestion(id)) return res.status(409).json({ error: 'This result is already being looked at by the organisers.', code: 'QUESTION_OPEN' });
     const { data: row, error } = await supabase.from('tournament_changes').insert({
       tournament_id: m.tournament_id, match_id: id, kind: 'result_question', actor_id: userId, reason, public: false, before: { team_id: team },

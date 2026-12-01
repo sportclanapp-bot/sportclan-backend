@@ -24,3 +24,16 @@ test('the words', () => {
   expect(changeText(r('settings_changed', { after: { keys: ['graceMinutes'] } }) as never, n)).toBe('Settings changed: graceMinutes');
   expect(changeText(r('result_question', { before: { team_id: 't2' }, reason: 'No. 7 batted twice', outcome: 'stands' }) as never, n)).toBe('Aundh v Baner: result questioned by Wakad (“No. 7 batted twice”) — decided: the result stands');
 });
+
+test('R1 phone run F-R1-18: entries, officials, awards and settings with before → after, organisers only', () => {
+  for (const k of ['entry_added', 'entry_answered', 'entry_fee', 'official_changed', 'awards_changed']) expect(PUBLIC_KINDS.has(k as never)).toBe(false);
+  expect(changeText(r('entry_added', { match_id: null, after: { team_id: 't1' } }) as never, n)).toBe('Kothrud added');
+  expect(changeText(r('entry_added', { match_id: null, after: { team_id: 't1', how: 'applied' } }) as never, n)).toBe('Kothrud applied');
+  expect(changeText(r('entry_added', { match_id: null, after: { team_id: 't1', how: 'waitlist' } }) as never, n)).toBe('Kothrud joined the waitlist');
+  expect(changeText(r('entry_answered', { match_id: null, before: { status: 'pending' }, after: { team_id: 't2', status: 'approved' } }) as never, n)).toBe('Wakad: entry pending → approved');
+  expect(changeText(r('entry_fee', { match_id: null, after: { team_id: 't2', paid: true, note: 'UPI' } }) as never, n)).toBe('Wakad: fee marked paid (UPI)');
+  expect(changeText(r('official_changed', { before: { role: 'umpire', name: 'Sunil Bhave' }, after: { role: 'umpire', name: 'Imran Khan' } }) as never, n)).toBe('Aundh v Baner: umpire Sunil Bhave → Imran Khan');
+  expect(changeText(r('official_changed', { match_id: null, after: { role: 'umpire', name: 'Imran Khan' } }) as never, { ...n, match: () => null })).toBe('umpire none → Imran Khan');
+  expect(changeText(r('awards_changed', { match_id: null, before: { awards: [] }, after: { awards: ['Man of the Series · Sanket Mehta'] } }) as never, n)).toBe('Awards changed: none → Man of the Series · Sanket Mehta');
+  expect(changeText(r('settings_changed', { match_id: null, after: { keys: ['max_teams', 'graceMinutes'], changes: [{ key: 'max_teams', before: 16, after: 17 }, { key: 'graceMinutes', before: null, after: 15 }] } }) as never, n)).toBe('Settings changed: max teams 16 → 17 · graceMinutes none → 15');
+});

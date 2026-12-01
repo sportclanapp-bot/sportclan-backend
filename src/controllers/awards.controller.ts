@@ -8,6 +8,7 @@
 import { allRows } from '../utils/selectAll';
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
+import { logChange } from '../utils/tournamentChanges'; // F-R1-18 (P2C-8)
 import { isUuid } from '../utils/uuid';
 import { rankTeams, pointsFor } from '../utils/standings';
 import { tableInputs, playoffsDrawn } from '../utils/tournamentSettings';
@@ -285,6 +286,12 @@ export async function setAwards(req: Request, res: Response) {
     let next;
     try { const w = await writeSettings(id, (cur) => storedSettings({ awards: awards ?? [] }, cur)); next = w.ok ? w.settings : null; } catch { next = null; }
     if (!next) return res.status(500).json({ error: 'Couldn’t save the awards.' });
+    // R1 phone run F-R1-18 (P2C-8): the organiser's awards, before → after (title · who), in the organisers' history
+    {
+      const view = async (list: unknown) => (await pickedView((Array.isArray(list) ? list : []) as never)).map((p: { title?: string; name?: string | null; team_name?: string | null }) => `${p.title ?? 'Award'} · ${p.name ?? p.team_name ?? '—'}`);
+      const was = await view(((t as { settings?: { awards?: unknown } }).settings ?? {}).awards); const now = await view(next.awards);
+      if (JSON.stringify(was) !== JSON.stringify(now)) await logChange({ tournament_id: id, kind: 'awards_changed', actor_id: userId, before: { awards: was }, after: { awards: now } });
+    }
     return res.json({ picked: await pickedView(next.awards ?? []) });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });

@@ -9,7 +9,9 @@ import { sideTexts } from './matchNames';
 export type ChangeKind =
   | 'result_correction' | 'result_question' | 'match_voided' | 'match_restored' | 'fixture_changed' | 'running_late'
   | 'points_adjust' | 'points_adjust_removed' | 'team_replaced' | 'team_withdrawn' | 'settings_changed'
-  | 'fixtures_moved' | 'tournament_postponed' | 'handover';
+  | 'fixtures_moved' | 'tournament_postponed' | 'handover'
+  // R1 phone run F-R1-18 (P2C-8: every change to entries, settings, officials and awards — organisers only)
+  | 'entry_added' | 'entry_answered' | 'entry_fee' | 'official_changed' | 'awards_changed';
 
 /** Result and fixture changes — everyone sees them (P2C-8 B). */
 export const PUBLIC_KINDS: ReadonlySet<ChangeKind> = new Set<ChangeKind>([
@@ -40,6 +42,17 @@ const IST = (iso: unknown) => {
 };
 const pts = (n: number) => `${n > 0 ? '+' : '−'}${Math.abs(n)} point${Math.abs(n) === 1 ? '' : 's'}`;
 
+const SETTING_LABELS: Record<string, string> = { name: 'name', venue: 'venue', start_date: 'start', end_date: 'end', max_teams: 'max teams', entry_fee: 'entry fee', ground_count: 'grounds', ground_names: 'ground names', daily_start_time: 'day start', daily_end_time: 'day end', match_duration_minutes: 'match length', buffer_minutes: 'buffer', registration_deadline: 'entries close', tiebreaker_rules: 'tie-breaks', match_rules: 'match rules', points: 'points', playDays: 'plays on', withdrawnResults: 'withdrawals', upi: 'UPI', sponsor_name: 'sponsor' };
+const settingLabel = (k: string) => SETTING_LABELS[k] ?? k;
+/** A setting's value in a few characters for the history line. */
+export function shortValue(v: unknown): string {
+  if (v == null || v === '') return 'none';
+  if (typeof v === 'string') return v.length > 40 ? `${v.slice(0, 39)}…` : v;
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+  const j = JSON.stringify(v);
+  return j.length > 60 ? `${j.slice(0, 59)}…` : j;
+}
+
 /** One line per change, in words (the server's, so every app version says the same). */
 export function changeText(r: Row, n: Names): string {
   const m = n.match(r.match_id);
@@ -68,7 +81,24 @@ export function changeText(r: Row, n: Names): string {
     case 'points_adjust_removed': return `${n.team(r.before?.team_id)}: the ${pts(Number(r.before?.points ?? 0))} adjustment was taken off${r.before?.reason ? ` (“${r.before.reason}”)` : ''}`;
     case 'team_replaced': return `${n.team(r.after?.in)} took ${n.team(r.before?.out)}’s place (${r.after?.fixtures ?? '?'} match${r.after?.fixtures === 1 ? '' : 'es'} to play)`;
     case 'team_withdrawn': return `${n.team(r.after?.team_id)} withdrew${why}`;
-    case 'settings_changed': return `Settings changed: ${(Array.isArray(r.after?.keys) ? r.after.keys : []).join(', ') || 'rules'}`;
+    case 'settings_changed': {
+      // F-R1-18: before → after for each (older rows carry the keys only)
+      const ch = Array.isArray(r.after?.changes) ? (r.after.changes as Array<{ key: string; before: unknown; after: unknown }>) : null;
+      if (ch?.length) return `Settings changed: ${ch.map((c) => `${settingLabel(c.key)} ${shortValue(c.before)} → ${shortValue(c.after)}`).join(' · ')}`;
+      return `Settings changed: ${(Array.isArray(r.after?.keys) ? r.after.keys : []).join(', ') || 'rules'}`;
+    }
+    case 'entry_added': return `${n.team(r.after?.team_id)} ${r.after?.how === 'applied' ? 'applied' : r.after?.how === 'waitlist' ? 'joined the waitlist' : r.after?.how === 'open' ? 'entered' : 'added'}`;
+    case 'entry_answered': return `${n.team(r.after?.team_id)}: entry ${r.before?.status ?? '—'} → ${r.after?.status ?? '—'}`;
+    case 'entry_fee': return `${n.team(r.after?.team_id)}: fee ${r.after?.paid ? 'marked paid' : 'marked not paid'}${r.after?.note ? ` (${r.after.note})` : ''}`;
+    case 'official_changed': {
+      const role = r.after?.role ?? r.before?.role ?? 'official';
+      const was = r.before?.name ?? null; const now = r.after?.name ?? null;
+      return `${m ? `${vs}: ` : ''}${role} ${was ?? 'none'} → ${now ?? 'none'}`;
+    }
+    case 'awards_changed': {
+      const b = Array.isArray(r.before?.awards) ? r.before.awards as string[] : []; const a = Array.isArray(r.after?.awards) ? r.after.awards as string[] : [];
+      return `Awards changed: ${b.length ? b.join(', ') : 'none'} → ${a.length ? a.join(', ') : 'none'}`;
+    }
     case 'fixtures_moved': return `${r.after?.count ?? 'Some'} match${r.after?.count === 1 ? '' : 'es'} moved${r.after?.from ? ` from ${r.after.from}` : ''}${r.after?.to ? ` to ${r.after.to}` : ''}${why}`;
     case 'tournament_postponed': return `Tournament postponed by ${r.after?.days ?? '?'} day${r.after?.days === 1 ? '' : 's'}${why}`;
     case 'handover':

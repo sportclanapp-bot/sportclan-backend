@@ -3070,6 +3070,15 @@ export async function setMatchOfficials(req: Request, res: Response) {
     if (error) return res.status(500).json({ error: sanitizeError(error) });
     // E-110 (Round 6): an official taken off the match gives up the pad with it.
     try { await dropLeaseOfFormerOfficial(data as never); } catch { /* the next claim lets it go too */ }
+    // R1 phone run F-R1-18 (P2C-8): a tournament match's umpire / scorer changed — the organisers' history, before → after
+    if ((match as { tournament_id?: string | null }).tournament_id) {
+      const nameOfUser = async (u: unknown) => (typeof u === 'string' ? ((await supabase.from('users').select('name').eq('id', u).maybeSingle()).data as { name?: string | null } | null)?.name ?? null : null);
+      for (const k of fields) {
+        const was = (match as Record<string, unknown>)[k] ?? null; const now = body[k] ?? null;
+        if (was === now) continue;
+        await logChange({ tournament_id: String((match as { tournament_id: string }).tournament_id), match_id: id, kind: 'official_changed', actor_id: userId, before: { role: k === 'umpire_id' ? 'umpire' : 'scorer', user_id: was, name: await nameOfUser(was) }, after: { role: k === 'umpire_id' ? 'umpire' : 'scorer', user_id: now, name: await nameOfUser(now) } });
+      }
+    }
 
     // Tell each newly named official (not the organiser naming themselves).
     const label = matchLabelOnce(match, 'a match'); // E64 decisions D-30: a registered team's name too

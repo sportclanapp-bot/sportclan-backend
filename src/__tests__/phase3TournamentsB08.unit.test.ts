@@ -162,7 +162,8 @@ describe('F2 · the join code runs every entry rule', () => {
     mockNext = (q) => (q[0] === 'from:tournament_entries' && has(q, 'update:') ? { data: { id: 'e-old', status: 'pending' } } : base(q));
     const r = await join();
     expect(r.body.entry.id).toBe('e-old');
-    expect(mockLog.some((q) => has(q, 'insert:'))).toBe(false);
+    // no second entry row (F-R1-18: the history's own row in tournament_changes isn't an entry)
+    expect(mockLog.some((q) => q[0] === 'from:tournament_entries' && has(q, 'insert:'))).toBe(false);
   });
   test('unknown code → 404 in words; a non-text code → 400', async () => {
     mockNext = world({ t: null });

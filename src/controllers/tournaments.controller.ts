@@ -1524,6 +1524,7 @@ export async function directAddTeam(req: Request, res: Response) {
     if (isEntryCapError(error)) return res.status(400).json(ENTRY_CAP_BODY); // F120: filled meanwhile
     if (error) return res.status(500).json({ error: sanitizeError(error) });
     void awardTournamentBadges(team_id); // SC-316: Tournament Veteran
+    await logChange({ tournament_id: String(id), kind: 'entry_added', actor_id: userId, after: { team_id } }); // F-R1-18 (P2C-8)
     return res.json({ entry: data });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
@@ -1787,6 +1788,8 @@ async function enterTeam(tournamentId: string, teamId: unknown, userId: string, 
   // best-effort). Fired for a fresh request AND a re-request (reopen).
   // E64-009: every organiser — the co-organisers share the work (they heard nothing).
   const notifyEntryRequested = async (entryRowId: string) => {
+    // R1 phone run F-R1-18 (P2C-8): an entry made is in the organisers' history
+    await logChange({ tournament_id: tournamentId, kind: 'entry_added', actor_id: userId, after: { team_id: teamId, how: full ? 'waitlist' : open ? 'open' : 'applied' } });
     try {
       const { data: team } = await supabase.from('teams').select('name').eq('id', teamId).maybeSingle();
       await tellOrganisers(tournamentId, userId, {
@@ -1983,6 +1986,8 @@ async function changeEntry(id: string, entryId: string, userId: string, body: Re
   // Stored in capitals, as the draw reads it ("a" is group A).
   if (group_label !== undefined) update.group_label = typeof group_label === 'string' ? group_label.trim().toUpperCase() : group_label;
   // Gap 10 (organisers only: a request without a status needs an organiser, above).
+  // F-R1-18: the fee as it was, for the history (read only when a fee is being marked)
+  const feeWasPaid = fee_paid !== undefined ? !!((await supabase.from('tournament_entries').select('fee_paid_at').eq('id', entryId).maybeSingle()).data as { fee_paid_at?: string | null } | null)?.fee_paid_at : false;
   if (fee_paid !== undefined) {
     update.fee_paid_at = fee_paid ? new Date().toISOString() : null;
     update.fee_marked_by = fee_paid ? userId : null;
@@ -2056,6 +2061,9 @@ async function changeEntry(id: string, entryId: string, userId: string, body: Re
     } catch { /* best-effort */ }
   }
   if (withdrawnNow) await logChange({ tournament_id: id, kind: 'team_withdrawn', actor_id: userId, after: { team_id: entry.team_id } }); // P2C-8
+  // F-R1-18 (P2C-8): an entry approved / rejected / moved, and a fee marked — the organisers' history
+  if (status !== undefined && status !== 'withdrawn' && status !== entry.status) await logChange({ tournament_id: id, kind: 'entry_answered', actor_id: userId, before: { status: entry.status }, after: { team_id: entry.team_id, status } });
+  if (fee_paid !== undefined && !!fee_paid !== feeWasPaid) await logChange({ tournament_id: id, kind: 'entry_fee', actor_id: userId, after: { team_id: entry.team_id, paid: !!fee_paid, note: typeof fee_note === 'string' ? fee_note.trim() || null : null } });
   // Gap 10: the payment record stays with the organisers (a captain withdrawing gets the rest).
   if (!isCreator && data) { delete (data as Record<string, unknown>).fee_paid_at; delete (data as Record<string, unknown>).fee_marked_by; delete (data as Record<string, unknown>).fee_note; }
   return { status: 200, body: { entry: data } };
@@ -2352,7 +2360,7 @@ export async function updateTournament(req: Request, res: Response) {
     // E64 final L3 FC-S2: how this edit's settings are made from the stored ones (applied again to the settings as
     // they are when written, if another write landed since they were read).
     let buildSettings: ((cur: ReturnType<typeof settingsOf>) => ReturnType<typeof settingsOf>) | null = null;
-    let settingsChangeKeys: string[] | null = null; // P2C-8
+    const settingsChanges: Array<{ key: string; before: unknown; after: unknown }> = []; // F-R1-18: before → after
     if (fam.is_parent) {
       // The events carry format, size, fee, category and rules — each its own.
       for (const k of EVENT_KEYS) delete update[k];
@@ -2516,10 +2524,10 @@ export async function updateTournament(req: Request, res: Response) {
       }
       update.settings = storedSettings(incoming, current);
       buildSettings = (c) => storedSettings(incoming, c);
-      // P2C-8: a settings change after the draw, for the organisers' history (which settings, not their values).
-      if ((tournament as { fixtures_generated?: boolean }).fixtures_generated) {
+      // P2C-8 · F-R1-18: every settings change (before the draw too), with its values, for the organisers' history
+      {
         const keys = Object.keys(incoming).filter((k) => k !== 'v' && JSON.stringify((incoming as Record<string, unknown>)[k] ?? null) !== JSON.stringify((current as Record<string, unknown>)[k] ?? null));
-        if (keys.length) settingsChangeKeys = keys;
+        if (keys.length) { settingsChanges.push(...keys.map((k) => ({ key: k, before: (current as Record<string, unknown>)[k] ?? null, after: (incoming as Record<string, unknown>)[k] ?? null }))); }
       }
     }
     // BUILD 1.11: home_away follows the format (a new one when it changes).
@@ -2667,7 +2675,14 @@ export async function updateTournament(req: Request, res: Response) {
     if ('max_teams' in update && (update.max_teams == null || Number(update.max_teams) > Number(tournament.max_teams ?? 0))) {
       try { await promoteWaitlist(id, userId); } catch { /* best-effort */ }
     }
-    if (settingsChangeKeys) await logChange({ tournament_id: String(id), kind: 'settings_changed', actor_id: userId, public: false, after: { keys: settingsChangeKeys } }); // P2C-8
+    // F-R1-18: the tournament's own fields too (name, dates, venue, max teams, fee, hours, grounds, tie-breaks…)
+    for (const k of ['name', 'venue', 'start_date', 'end_date', 'registration_deadline', 'max_teams', 'entry_fee', 'daily_start_time', 'daily_end_time', 'match_duration_minutes', 'buffer_minutes', 'ground_count', 'ground_names', 'tiebreaker_rules', 'match_rules', 'sponsor_name', 'prize_pool']) {
+      if (!(k in update)) continue;
+      const was = (tournament as Record<string, unknown>)[k] ?? null; const now = update[k] ?? null;
+      const day = (v: unknown) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v) && (k === 'start_date' || k === 'end_date') ? v.slice(0, 10) : v);
+      if (JSON.stringify(day(was)) !== JSON.stringify(day(now))) settingsChanges.push({ key: k, before: day(was), after: day(now) });
+    }
+    if (settingsChanges.length) await logChange({ tournament_id: String(id), kind: 'settings_changed', actor_id: userId, public: false, after: { keys: settingsChanges.map((c) => c.key), changes: settingsChanges } }); // P2C-8 · F-R1-18
     return res.json({ tournament: data });
   } catch (e) {
     return res.status(500).json({ error: 'Internal server error' });

@@ -7,6 +7,7 @@ import { applyDeciders } from './decider.controller';
 import { sportBoards, type SportLeaderMatch, type Board } from '../utils/sportLeaders';
 import { hideTestFor, excludeTest, testUserIdSet } from '../utils/testContent';
 import { Request, Response } from 'express';
+import { logChange } from '../utils/tournamentChanges'; // F-R1-18 (P2C-8)
 import { supabase } from '../utils/supabase';
 import { tableInputs, pointsAdjustMap, type PointAdjustment } from '../utils/tournamentSettings';
 import { qeMarks, finalMarks, tableQualifyingPlaces } from '../utils/qeMarks';
@@ -497,6 +498,7 @@ export async function addTournamentOfficial(req: Request, res: Response) {
       .single();
     if (error?.code === '23505') return res.json({ success: true, alreadyAdded: true });
     if (error) return res.status(500).json({ error: sanitizeError(error) });
+    { const { data: who } = await supabase.from('users').select('name').eq('id', user_id).maybeSingle(); await logChange({ tournament_id: String(id), kind: 'official_changed', actor_id: userId, after: { role, user_id, name: (who as { name?: string | null } | null)?.name ?? null } }); } // F-R1-18
 
     // Notify the assigned official (consent-by-notification; they can step down
     // via self-remove). Block-respecting, best-effort — never fail the assign.
@@ -586,6 +588,7 @@ export async function removeTournamentOfficial(req: Request, res: Response) {
     }
 
     await deleteMatching('tournament_officials', (q) => q.eq('id', officialId).eq('tournament_id', id), userId, 'removed by an organiser'); // audit #25
+    { const { data: who } = await supabase.from('users').select('name').eq('id', official.user_id).maybeSingle(); await logChange({ tournament_id: String(id), kind: 'official_changed', actor_id: userId, before: { role: official.role, user_id: official.user_id, name: (who as { name?: string | null } | null)?.name ?? null } }); } // F-R1-18
     const seats = await clearRemovedOfficialSeatList(id, official.user_id as string);
     // E64-024: the person taken off is told (and which fixture they won't officiate), the
     // notices that said they would are marked no longer current, and the organisers learn

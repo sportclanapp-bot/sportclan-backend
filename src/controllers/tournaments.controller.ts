@@ -2032,9 +2032,10 @@ async function changeEntry(id: string, entryId: string, userId: string, body: Re
   const withdrawnNow = status === 'withdrawn' && entry.status !== 'withdrawn';
   if (status === 'approved' || status === 'rejected' || withdrawnNow) {
     try {
-      const { data: managers } = await supabase
-        .from('team_members').select('user_id')
-        .eq('team_id', entry.team_id).in('role', ['captain', 'vice_captain']);
+      // R1 run (F-R1-5, COVERAGE_MATRIX RL-047): a withdrawal reaches every player of the team, not only its
+      // captains — the players lose their fixtures too. Approval and rejection stay with the captains.
+      const membersQ = supabase.from('team_members').select('user_id').eq('team_id', entry.team_id);
+      const { data: managers } = withdrawnNow ? await membersQ : await membersQ.in('role', ['captain', 'vice_captain']);
       const to = [...new Set(((managers ?? []) as Array<{ user_id: string | null }>).map((m) => m.user_id).filter((u): u is string => !!u && u !== userId))];
       if (to.length > 0) {
         const { data: team } = await supabase.from('teams').select('name').eq('id', entry.team_id).maybeSingle();

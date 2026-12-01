@@ -9,6 +9,7 @@ import { hideTestFor, excludeTest, testUserIdSet } from '../utils/testContent';
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
 import { tableInputs, pointsAdjustMap, type PointAdjustment } from '../utils/tournamentSettings';
+import { qeMarks, finalMarks, tableQualifyingPlaces } from '../utils/qeMarks';
 import { rootTournamentId } from '../utils/tournamentEvents';
 import { sanitizeError } from '../utils/response';
 import { activeSportIds } from '../utils/sports';
@@ -264,6 +265,35 @@ export async function getTournamentStandings(req: Request, res: Response) {
         for (const row of standings) if (best.has(row.teamId)) (row as any).qualified = true;
         // N-R7-S112: the screen says which rule decided between the groups (SPP1-CHS-082).
         if (count > 0) bestNext = { place: qpg + 1, count, skipped: why.skipped ?? [], cut: why.cut ?? null };
+      }
+    }
+
+    // P2C-25 (Dipak, 1 Dec 2026): Q / E once certain, by points only (qeMarks); a finished group by its order.
+    const st8q = settingsOf(tournament as { settings?: unknown });
+    const qePlaces = tableQualifyingPlaces(tournament as { format?: string | null; qualifiers_per_group?: number | null; settings?: unknown });
+    if (qePlaces > 0) {
+      const left = await allRows(() => supabase.from('matches').select('team_a_id, team_b_id, group_label, round, bracket')
+        .eq('tournament_id', id).in('status', ['scheduled', 'live']).is('voided_at', null));
+      const tableLeft = ((left ?? []) as Array<{ team_a_id: string | null; team_b_id: string | null; group_label: string | null; round: number | null; bracket?: string | null }>)
+        .filter((m) => tournament.format === 'groups_knockout' ? !!m.group_label : m.bracket !== 'ko' && m.bracket !== 'playoff');
+      const remaining = new Map<string, number>();
+      for (const m of tableLeft) for (const t of [m.team_a_id, m.team_b_id]) if (t) remaining.set(t, (remaining.get(t) ?? 0) + 1);
+      const perMatch = Math.max(Number(pts.win ?? 0), Number((pts as { walkoverWin?: number | null }).walkoverWin ?? 0));
+      const nextOn = tournament.format === 'groups_knockout' && !!(st8q.bestThirds || st8q.bestNext != null);
+      const groupsOf = new Map<string, typeof standings>();
+      for (const r of standings) (groupsOf.get(r.groupLabel ?? 'default') ?? groupsOf.set(r.groupLabel ?? 'default', []).get(r.groupLabel ?? 'default')!).push(r);
+      const allDone = [...groupsOf.values()].every((g) => g.every((r) => !(remaining.get(r.teamId) ?? 0)));
+      for (const [g, grows] of groupsOf) {
+        const done = grows.every((r) => !(remaining.get(r.teamId) ?? 0));
+        const live = grows.filter((r) => !r.withdrawn);
+        const marks = done
+          ? finalMarks(live.map((r) => r.teamId), qePlaces, {
+            nextPlace: nextOn,
+            nextDecided: nextOn && allDone ? new Set(live.filter((r, i) => i === qePlaces && (r as { qualified?: boolean }).qualified).map((r) => r.teamId)) : null,
+            unsettled: new Set(level.filter((lv) => (lv.group ?? 'default') === g).flatMap((lv) => lv.team_ids)),
+          })
+          : qeMarks(grows.map((r) => ({ id: r.teamId, points: r.points, remaining: remaining.get(r.teamId) ?? 0, out: r.withdrawn })), qePlaces, perMatch, { nextPlace: nextOn });
+        for (const r of grows) { const mk = marks.get(r.teamId); if (mk) (r as { mark?: string }).mark = mk; }
       }
     }
 

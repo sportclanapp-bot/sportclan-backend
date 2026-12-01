@@ -1,3 +1,4 @@
+import { isUuid } from '../utils/uuid'; // P2C-10
 import { deleteMatching } from '../utils/softDelete';
 import { secretEquals } from '../utils/secretEqual';
 import { disbandedTeamIds } from '../utils/teamVisibility';
@@ -593,7 +594,7 @@ export const FEEDBACK_CATEGORIES = ['bug', 'feature', 'praise', 'complaint', 'ge
 // POST /account/feedback  { category, message, rating?, email? }
 export async function submitFeedback(req: Request, res: Response) {
   const userId = req.userId!;
-  const { category, message, rating, email } = req.body || {};
+  const { category, message, rating, email, tournament_id } = req.body || {};
 
   // Phase 3 B11-F2: a non-string message or a rating the table's CHECK refuses
   // used to reach .trim() / the insert and come back as a 500.
@@ -611,11 +612,20 @@ export async function submitFeedback(req: Request, res: Response) {
     cleanEmail = email.trim();
   }
 
+  // P2C-10 (Dipak, 1 Dec 2026: A): support about a tournament carries it — its name and id, read here (never typed),
+  // on a line of its own before the person's words, so the admin knows which one without asking.
+  let about = '';
+  if (tournament_id != null && tournament_id !== '') {
+    if (!isUuid(tournament_id)) return res.status(400).json({ error: 'That tournament isn’t one we know.' });
+    const { data: t } = await supabase.from('tournaments').select('id, name').eq('id', tournament_id).maybeSingle();
+    if (!t) return res.status(400).json({ error: 'That tournament isn’t one we know.' });
+    about = `[Tournament: ${(t as { name?: string }).name ?? 'Untitled'} · ${(t as { id: string }).id}]\n`;
+  }
   const { error } = await supabase.from('feedback').insert({
     user_id: userId,
     category: FEEDBACK_CATEGORIES.includes(category) ? category : 'general',
     // N-R7-417 (SCR-B-257): 1000 characters, as the app counts them (an emoji is one; `slice` cut by UTF-16 units and could split one).
-    message: Array.from(message.trim()).slice(0, 1000).join(''),
+    message: about + Array.from(message.trim()).slice(0, 1000).join(''),
     rating: rating ?? null,
     email: cleanEmail,
   });

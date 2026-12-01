@@ -507,6 +507,8 @@ export type TournamentSettings = {
   playoffs?: { kind: 'ipl'; drawn?: boolean };
   /** P2C-5 · postponed (server's): the days moved so far, why, when — the banner shows until the new start. */
   postponed?: { days: number; reason?: string | null; at?: string };
+  /** P2C-17 (Dipak, 1 Dec 2026: A) · where captains pay the entry fee: the organiser's UPI ID (and the name it shows). */
+  upi?: { vpa: string; payee?: string | null };
   /** Stage 8 · F7: awards the organiser gives (any number): best player, best keeper… */
   awards?: PickedAward[];
   /** Stage 8 · F8: teams still level after every tie-break, in the order a draw of lots put them (by group label, '' for one table). */
@@ -930,7 +932,7 @@ export function settingsOf(t: { settings?: unknown } | null | undefined): Tourna
   return (s && typeof s === 'object' && !Array.isArray(s) ? s : { v: 1 }) as TournamentSettings;
 }
 
-const KNOWN_KEYS = new Set(['v', 'points', 'bestThirds', 'seeding', 'walkoverScore', 'restMinutes', 'entry', 'thirdPlace', 'separateClubs', 'category', 'swiss', 'graceMinutes', 'minPlayers', 'tieFallback', 'withdrawnResults', 'awards', 'lots', 'deciders', 'bestNext', 'discipline', 'squad', 'waitlist', 'qualifying', 'consolation', 'ladder', 'box', 'directSeeds', 'doubleElim', 'genderMarks', 'replacements', 'pointAdjustments', 'playoffs', 'postponed']); // Stage 14 follow-up: genderMarks (kept as stored; written by its own endpoint)
+const KNOWN_KEYS = new Set(['v', 'points', 'bestThirds', 'seeding', 'walkoverScore', 'restMinutes', 'entry', 'thirdPlace', 'separateClubs', 'category', 'swiss', 'graceMinutes', 'minPlayers', 'tieFallback', 'withdrawnResults', 'awards', 'lots', 'deciders', 'bestNext', 'discipline', 'squad', 'waitlist', 'qualifying', 'consolation', 'ladder', 'box', 'directSeeds', 'doubleElim', 'genderMarks', 'replacements', 'pointAdjustments', 'playoffs', 'postponed', 'upi']); // Stage 14 follow-up: genderMarks (kept as stored; written by its own endpoint)
 
 /** Why a settings object (whole, or a partial edit of one) can't be stored. */
 export function settingsRefusal(sport: string | null | undefined, format: string | null | undefined, s: unknown): Refusal | null {
@@ -953,6 +955,11 @@ export function settingsRefusal(sport: string | null | undefined, format: string
   // 0 clears a rule (an edit), like the rest.
   if (o.graceMinutes != null && o.graceMinutes !== 0 && !whole(o.graceMinutes, GRACE_MINUTES)) return refuse('The grace time must be a whole number of minutes.');
   if (o.tieFallback != null && o.tieFallback !== 'seed' && o.tieFallback !== 'boundaries' && o.tieFallback !== 'toss') return refuse('A tied knockout goes to the higher seed, more boundaries or a toss.');
+  if (o.upi != null) { // P2C-17
+    const u = o.upi as { vpa?: unknown; payee?: unknown };
+    if (typeof u !== 'object' || Array.isArray(u) || !upiIdOk(u.vpa)) return refuse('A UPI ID looks like name@bank.');
+    if (u.payee != null && !(typeof u.payee === 'string' && u.payee.trim().length <= 60)) return refuse('The UPI name is up to 60 characters.');
+  }
   if (o.playoffs != null) { // P2C-13
     const po = o.playoffs as { kind?: unknown };
     if (typeof po !== 'object' || Array.isArray(po) || po.kind !== 'ipl') return refuse('Play-offs are the IPL kind (top 4) or none.');
@@ -1076,6 +1083,10 @@ export function storedSettings(s: Record<string, any> | null | undefined, curren
     else delete out.walkoverScore;
   }
   // Gap 9: the tie fallback ('seed' is the default, so it isn't stored).
+  if ('upi' in s) { // P2C-17
+    if (s.upi && upiIdOk(s.upi.vpa)) out.upi = { vpa: String(s.upi.vpa).trim(), ...(typeof s.upi.payee === 'string' && s.upi.payee.trim() ? { payee: s.upi.payee.trim() } : {}) };
+    else delete out.upi;
+  }
   if ('playoffs' in s) { // P2C-13: the kind is the organiser's; `drawn` stays the server's
     if (s.playoffs && s.playoffs.kind === 'ipl') out.playoffs = { kind: 'ipl', ...((current as { playoffs?: { drawn?: boolean } } | null | undefined)?.playoffs?.drawn ? { drawn: true } : {}) };
     else delete out.playoffs;
@@ -1231,6 +1242,16 @@ export function pointAdjustRefusal(points: unknown, reason: unknown): string | n
   if (typeof reason !== 'string' || reason.trim().length < 3) return 'Say why (a few words everyone will see).';
   if (reason.trim().length > 300) return 'Keep the reason under 300 characters.';
   return null;
+}
+
+/** P2C-17 · a UPI ID: name@bank (letters, digits, . - _ before the @; letters after). */
+export function upiIdOk(v: unknown): v is string {
+  return typeof v === 'string' && /^[a-z0-9._-]{2,256}@[a-z][a-z0-9]{1,63}$/i.test(v.trim());
+}
+/** P2C-17 · the UPI pay link a captain's phone opens (their own UPI app; no money passes through SportClan). */
+export function upiPayLink(u: { vpa: string; payee?: string | null }, rupees: number, note: string): string {
+  const q = (s: string) => encodeURIComponent(s);
+  return `upi://pay?pa=${q(u.vpa.trim())}${u.payee ? `&pn=${q(u.payee)}` : ''}&am=${rupees.toFixed(2)}&cu=INR&tn=${q(note.slice(0, 50))}`;
 }
 
 /** P2C-13 · a league / round robin with IPL play-offs. */

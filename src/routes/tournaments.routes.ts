@@ -3,6 +3,7 @@ import { getTournamentHistory } from '../controllers/history.controller'; // P2C
 import { moveMatches, postponeTournament } from '../controllers/reschedule.controller'; // P2C-5
 import { getHandover, startHandover, answerHandover, cancelHandover } from '../controllers/handover.controller'; // P2C-9
 import { bulkTeams } from '../controllers/bulkAdd.controller'; // P2C-1
+import { myFee, feeClaims, claimPaid, confirmPaid, rejectPaid } from '../controllers/fees.controller'; // P2C-17
 import { redraw } from '../controllers/redraw.controller';
 import { listAnnouncements, postAnnouncement, deleteAnnouncement } from '../controllers/announcements.controller';
 import { followTournament, unfollowTournament } from '../controllers/follows.controller';
@@ -110,6 +111,11 @@ router.post('/:id/handover', authenticateToken, startHandover); // P2C-9
 router.post('/:id/handover/answer', authenticateToken, answerHandover); // P2C-9
 router.delete('/:id/handover', authenticateToken, cancelHandover); // P2C-9
 router.post('/:id/bulk-teams', authenticateToken, bulkTeams); // P2C-1
+router.get('/:id/my-fee', authenticateToken, myFee); // P2C-17
+router.get('/:id/fee-claims', authenticateToken, feeClaims); // P2C-17
+router.post('/:id/entries/:entryId/paid', authenticateToken, claimPaid); // P2C-17
+router.post('/:id/entries/:entryId/paid/confirm', authenticateToken, confirmPaid); // P2C-17
+router.post('/:id/entries/:entryId/paid/reject', authenticateToken, rejectPaid); // P2C-17
 router.post('/:id/entries/approve', authenticateToken, approveEntries); // E64-007: approve many at once
 router.post('/:id/entries', authenticateToken, createEntry);
 router.patch('/:id/entries/:entryId', authenticateToken, updateEntry);

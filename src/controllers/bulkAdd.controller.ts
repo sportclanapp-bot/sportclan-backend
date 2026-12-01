@@ -8,6 +8,7 @@
  * that name in the sport when they have one, else made for them (they're its captain); each is entered through the
  * same direct-add as one at a time (every entry rule applies). No cap on lines.
  */
+import { possessive } from '../utils/possessive';
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
 import { isTournamentOrganiser } from '../utils/tournamentAuth';
@@ -56,8 +57,15 @@ export async function bulkTeams(req: Request, res: Response) {
     const phones = lines.map((l) => normalizePhone(l.fields[2] ?? '')).filter((p): p is string => !!p);
     const found = await usersByPhone([...new Set(phones)]);
     const seen = new Set<string>();
-    const { data: entered } = await supabase.from('tournament_entries').select('team_id, team:teams!team_id(name)').eq('tournament_id', id).in('status', ['pending', 'approved', 'waitlisted']);
-    const enteredNames = new Set(((entered ?? []) as Array<{ team: { name?: string } | null }>).map((e) => String(e.team?.name ?? '').toLowerCase()));
+    const { data: entered } = await supabase.from('tournament_entries').select('team_id, team:teams!team_id(name, short_name)').eq('tournament_id', id).in('status', ['pending', 'approved', 'waitlisted']);
+    const enteredRows = (entered ?? []) as Array<{ team_id: string; team: { name?: string; short_name?: string | null } | null }>;
+    const enteredNames = new Set(enteredRows.map((e) => String(e.team?.name ?? '').toLowerCase()));
+    // R1 run (RL-006, AD-15): a short name already used in this tournament (or earlier in the list), and a captain who
+    // already plays for an entered team, are line errors in the preview — not found out only when applying
+    const shortsTaken = new Map(enteredRows.filter((e) => e.team?.short_name).map((e) => [String(e.team!.short_name).toLowerCase(), String(e.team!.name ?? '')]));
+    const enteredIds = enteredRows.map((e) => e.team_id);
+    const { data: enteredMembers } = enteredIds.length ? await supabase.from('team_members').select('user_id, team_id').in('team_id', enteredIds) : { data: [] };
+    const playsFor = new Map(((enteredMembers ?? []) as Array<{ user_id: string; team_id: string }>).map((m) => [m.user_id, String(enteredRows.find((e) => e.team_id === m.team_id)?.team?.name ?? 'another team')]));
     for (const l of lines) {
       const [rawName, rawShort, rawPhone] = l.fields;
       const name = cleanTeamName(rawName);
@@ -70,8 +78,12 @@ export async function bulkTeams(req: Request, res: Response) {
       if (seen.has(key)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'This team is in the list twice.', team_name: name.value }); continue; }
       seen.add(key);
       if (enteredNames.has(key)) { out.push({ n: l.n, raw: l.raw, status: 'already_entered', team_name: name.value }); continue; }
+      const sk = short.value ? short.value.toLowerCase() : null;
+      if (sk && shortsTaken.has(sk)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: `The short name ${short.value} is already ${possessive(shortsTaken.get(sk)!)} here — pick another.`, team_name: name.value }); continue; }
+      if (sk) shortsTaken.set(sk, name.value!);
       const cap = found.get(phone) ?? null;
       if (!cap) { out.push({ n: l.n, raw: l.raw, status: 'not_on_sportclan', team_name: name.value, phone }); continue; }
+      if (playsFor.has(cap.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: `The captain already plays for ${playsFor.get(cap.id)} in this tournament.`, team_name: name.value }); continue; }
       // the captain's own team of that name in this sport, else a new one
       const { data: own } = await supabase.from('team_members').select('team_id, role, team:teams!team_id(id, name, sport_id, deleted_at)').eq('user_id', cap.id).in('role', ['captain', 'vice_captain']);
       const mine = ((own ?? []) as Array<{ team_id: string; team: { name?: string; sport_id?: string; deleted_at?: string | null } | null }>)

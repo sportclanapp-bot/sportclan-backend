@@ -15,7 +15,7 @@ import { isTournamentOrganiser } from '../utils/tournamentAuth';
 import { familyIds, rootTournamentId } from '../utils/tournamentEvents';
 import { selectAllIn } from '../utils/selectAll';
 import { notifyUsers, matchAudienceIds } from '../utils/notify';
-import { groundClashes } from '../utils/groundClash';
+import { groundClashes, teamClashes } from '../utils/groundClash';
 import { writeSettings } from '../utils/settingsKeys';
 import { logChange } from '../utils/tournamentChanges';
 import { isUuid } from '../utils/uuid';
@@ -81,6 +81,8 @@ export async function moveMatches(req: Request, res: Response) {
     const moved = new Set(plan.map((p) => p.id));
     const warnings: string[] = [];
     for (const m of after.filter((x) => moved.has(x.id))) for (const c of groundClashes(m as never, after.filter((x) => !moved.has(x.id)) as never, len)) warnings.push(c.message);
+    // F-R1-7: and a team now in two matches at once
+    for (const m of after.filter((x) => moved.has(x.id))) for (const c of teamClashes(m as never, after.filter((x) => !moved.has(x.id)) as never, len)) warnings.push(c.message);
     await logChange({ tournament_id: f.root, kind: 'fixtures_moved', actor_id: userId, reason: reason || null, after: { count: plan.length, from: from_date, to: to_date, first_start, grounds: grounds.length ? grounds : null } });
     await tellMoved(moving, userId, 'Matches moved', `${plan.length} match${plan.length === 1 ? '' : 'es'} of ${from_date} now on ${to_date}, the first at ${first_start}${reason ? ` — ${reason}` : ''}.`, f.root);
     return res.json({ moved: plan.length, warnings });

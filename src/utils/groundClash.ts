@@ -78,3 +78,22 @@ export function groundClashes(target: ClashFixture, others: readonly ClashFixtur
   }
   return out.sort((a, b) => a.at.localeCompare(b.at));
 }
+
+/** R1 run F-R1-7 (COVERAGE_MATRIX RL-088) · a team already playing at a moved match's time. */
+export interface TeamClashFixture extends ClashFixture { team_a_id?: string | null; team_b_id?: string | null }
+export function teamClashes(target: TeamClashFixture, others: readonly TeamClashFixture[], minutes: number): Array<{ id: string; with_id: string; message: string }> {
+  const live = (f: TeamClashFixture) => Number.isFinite(ms(f.scheduled_at)) && !f.voided_at && !f.not_needed && !PLAYED.includes(String(f.status ?? ''));
+  if (!live(target)) return [];
+  const len = Math.max(1, Number.isFinite(minutes) ? minutes : 60) * 60_000;
+  const at = ms(target.scheduled_at);
+  const mine = new Map([[target.team_a_id, target.team_a_name], [target.team_b_id, target.team_b_name]].filter(([id]) => !!id) as Array<[string, string | null | undefined]>);
+  const out: Array<{ id: string; with_id: string; message: string; at: number }> = [];
+  for (const o of others) {
+    if (o.id === target.id || !live(o) || Math.abs(ms(o.scheduled_at) - at) >= len) continue;
+    const both = [...mine.keys()].filter((t) => t === o.team_a_id || t === o.team_b_id); // in the moved match's order
+    if (!both.length) continue;
+    const who = both.map((t) => mine.get(t) || 'A team').join(' and ');
+    out.push({ id: target.id, with_id: o.id, at: ms(o.scheduled_at), message: `${who} would also be playing ${o.team_a_name || 'TBD'} v ${o.team_b_name || 'TBD'} at ${clashTime(String(o.scheduled_at))}` });
+  }
+  return out.sort((a, b) => a.at - b.at).map(({ at: _at, ...c }) => c);
+}

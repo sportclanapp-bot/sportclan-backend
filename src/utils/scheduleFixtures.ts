@@ -32,6 +32,8 @@ export interface SchedulingConfig {
   // teams aren't known at the draw, so each round starts at least this long
   // after the previous round's last match ends.
   restMin?: number;
+  /** R1 run F-R1-1: the days of the week play happens (0 Sunday … 6 Saturday); absent / all 7 = every day. */
+  playDays?: number[];
   // Badminton gap 3: events of one tournament share its courts. Slots the other
   // events already hold (court + time, on this schedule's minute clock), and
   // each player's other matches, so a player in two events is never on two
@@ -123,9 +125,11 @@ export function buildSchedule(fixtures: FixtureShape[], cfg: SchedulingConfig): 
 
   // Bounded (real config) → fixed day count from the date range; capacity can fail.
   // Unbounded (fallback) → roll forward enough days that it always fits.
+  const playSet = cfg.playDays && cfg.playDays.length > 0 && cfg.playDays.length < 7 ? new Set(cfg.playDays) : null;
+  const isPlayDay = (dayIndex: number) => !playSet || playSet.has(new Date(`${addDaysYmd(cfg.startDateYmd, dayIndex)}T00:00:00Z`).getUTCDay());
   const days = cfg.bounded && cfg.endDateYmd
     ? daysInclusive(cfg.startDateYmd, cfg.endDateYmd)
-    : Math.max(1, Math.ceil(N / (G * Math.max(1, slotsInWindow(defaultWindowMin)))) + N);
+    : Math.max(1, Math.ceil(N / (G * Math.max(1, slotsInWindow(defaultWindowMin)))) + N) * (playSet ? Math.ceil(7 / playSet.size) : 1);
 
   // Build the ordered time-slot list DAY BY DAY, each day using its OWN window
   // (so slots-per-day varies with per-day overrides). Each entry is one time-slot
@@ -133,6 +137,7 @@ export function buildSchedule(fixtures: FixtureShape[], cfg: SchedulingConfig): 
   // greedy below.
   const timeSlotMeta: Array<{ dayIndex: number; wallMin: number }> = [];
   for (let dayIndex = 0; dayIndex < days; dayIndex++) {
+    if (!isPlayDay(dayIndex)) continue; // F-R1-1: not a play day
     const win = windowForDay(dayIndex);
     const slots = slotsInWindow(win.endMin - win.startMin);
     for (let t = 0; t < slots; t++) {

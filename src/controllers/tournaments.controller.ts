@@ -5321,6 +5321,7 @@ export function buildTournamentScheduleConfig(
       groundNames: Array.isArray(t.ground_names) ? (t.ground_names as string[]) : null,
       bounded: false,
       restMin: settingsOf(t).restMinutes ?? 0, // BUILD 4.9
+      ...(settingsOf(t).playDays ? { playDays: settingsOf(t).playDays } : {}), // F-R1-1
       ...(areaWord ? { areaWord } : {}),
     };
   }
@@ -5336,6 +5337,7 @@ export function buildTournamentScheduleConfig(
     bounded: true,
     dayWindows: dayWindows && dayWindows.size > 0 ? dayWindows : undefined,
     restMin: settingsOf(t).restMinutes ?? 0, // BUILD 4.9
+    ...(settingsOf(t).playDays ? { playDays: settingsOf(t).playDays } : {}), // F-R1-1
     ...(areaWord ? { areaWord } : {}),
   };
 }

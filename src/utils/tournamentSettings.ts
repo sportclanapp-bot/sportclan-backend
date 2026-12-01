@@ -436,6 +436,8 @@ export type TournamentSettings = {
   walkoverScore?: number | 'straight';
   /** 4.9 · minimum minutes between a team's matches when fixtures are timed (0–240). */
   restMinutes?: number;
+  /** R1 run F-R1-1 · the days of the week the tournament plays (0 Sunday … 6 Saturday); absent = every day. */
+  playDays?: number[];
   /** 4.11 · how a captain's entry lands: 'approval' (the organiser approves it — as before) or 'open' (in at once, up to max teams). */
   entry?: EntryMode;
   /** 4.12 · a knockout's semi-final losers play for third place. */
@@ -910,7 +912,7 @@ export const SEEDING_MODES: readonly SeedingMode[] = ['registration', 'random', 
  * Settings the draw is made from. They're fixed once it's made (the fixtures
  * already reflect them); the points and tie-breaks are fixed once a result is in.
  */
-export const DRAW_KEYS = ['bestThirds', 'seeding', 'restMinutes', 'thirdPlace', 'separateClubs', 'category', 'swiss', 'directSeeds', 'doubleElim', 'playoffs'] as const; // P2C-13: play-offs too
+export const DRAW_KEYS = ['bestThirds', 'seeding', 'restMinutes', 'playDays', 'thirdPlace', 'separateClubs', 'category', 'swiss', 'directSeeds', 'doubleElim', 'playoffs'] as const; // P2C-13: play-offs too
 
 /** Which draw setting an edit changes, if any (to refuse it once the draw is made). */
 export function changedDrawKey(current: TournamentSettings, incoming: Record<string, unknown>, keys: readonly string[] = DRAW_KEYS): string | null {
@@ -934,7 +936,7 @@ export function settingsOf(t: { settings?: unknown } | null | undefined): Tourna
   return (s && typeof s === 'object' && !Array.isArray(s) ? s : { v: 1 }) as TournamentSettings;
 }
 
-const KNOWN_KEYS = new Set(['v', 'points', 'bestThirds', 'seeding', 'walkoverScore', 'restMinutes', 'entry', 'thirdPlace', 'separateClubs', 'category', 'swiss', 'graceMinutes', 'minPlayers', 'tieFallback', 'withdrawnResults', 'awards', 'lots', 'deciders', 'bestNext', 'discipline', 'squad', 'waitlist', 'qualifying', 'consolation', 'ladder', 'box', 'directSeeds', 'doubleElim', 'genderMarks', 'replacements', 'pointAdjustments', 'playoffs', 'postponed', 'upi', 'watch']); // Stage 14 follow-up: genderMarks (kept as stored; written by its own endpoint)
+const KNOWN_KEYS = new Set(['v', 'points', 'bestThirds', 'seeding', 'walkoverScore', 'restMinutes', 'playDays', 'entry', 'thirdPlace', 'separateClubs', 'category', 'swiss', 'graceMinutes', 'minPlayers', 'tieFallback', 'withdrawnResults', 'awards', 'lots', 'deciders', 'bestNext', 'discipline', 'squad', 'waitlist', 'qualifying', 'consolation', 'ladder', 'box', 'directSeeds', 'doubleElim', 'genderMarks', 'replacements', 'pointAdjustments', 'playoffs', 'postponed', 'upi', 'watch']); // Stage 14 follow-up: genderMarks (kept as stored; written by its own endpoint)
 
 /** Why a settings object (whole, or a partial edit of one) can't be stored. */
 export function settingsRefusal(sport: string | null | undefined, format: string | null | undefined, s: unknown): Refusal | null {
@@ -951,6 +953,9 @@ export function settingsRefusal(sport: string | null | undefined, format: string
   if (o.seeding != null && !SEEDING_MODES.includes(o.seeding as SeedingMode)) return refuse('Seeding is registration order, a random draw or manual seeds.');
   if (o.restMinutes != null && !(typeof o.restMinutes === 'number' && Number.isInteger(o.restMinutes) && o.restMinutes >= 0 && o.restMinutes <= REST_MAX)) {
     return refuse('Rest between a team’s matches must be a whole number of minutes.');
+  }
+  if (o.playDays != null && !(Array.isArray(o.playDays) && o.playDays.length >= 1 && o.playDays.length <= 7 && new Set(o.playDays).size === o.playDays.length && o.playDays.every((d) => Number.isInteger(d) && (d as number) >= 0 && (d as number) <= 6))) {
+    return refuse('Pick the days of the week the tournament plays on — at least one.');
   }
   if (o.entry != null && o.entry !== 'approval' && o.entry !== 'open') return refuse('Entry is open or by approval.');
   const whole = (v: unknown, [lo, hi]: [number, number]) => typeof v === 'number' && Number.isInteger(v) && v >= lo && v <= hi;
@@ -1079,6 +1084,11 @@ export function storedSettings(s: Record<string, any> | null | undefined, curren
   if ('restMinutes' in s) {
     if (s.restMinutes) out.restMinutes = s.restMinutes;
     else delete out.restMinutes;
+  }
+  if ('playDays' in s) {
+    // every day is the default: not stored
+    if (Array.isArray(s.playDays) && s.playDays.length > 0 && s.playDays.length < 7) out.playDays = [...s.playDays].sort((a, b) => a - b);
+    else delete out.playDays;
   }
   if ('walkoverScore' in s) {
     if (s.walkoverScore != null) out.walkoverScore = s.walkoverScore;

@@ -42,8 +42,13 @@ const IST = (iso: unknown) => {
 };
 const pts = (n: number) => `${n > 0 ? '+' : '−'}${Math.abs(n)} point${Math.abs(n) === 1 ? '' : 's'}`;
 
-const SETTING_LABELS: Record<string, string> = { name: 'name', venue: 'venue', start_date: 'start', end_date: 'end', max_teams: 'max teams', entry_fee: 'entry fee', ground_count: 'grounds', ground_names: 'ground names', daily_start_time: 'day start', daily_end_time: 'day end', match_duration_minutes: 'match length', buffer_minutes: 'buffer', registration_deadline: 'entries close', tiebreaker_rules: 'tie-breaks', match_rules: 'match rules', points: 'points', playDays: 'plays on', withdrawnResults: 'withdrawals', upi: 'UPI', sponsor_name: 'sponsor' };
-const settingLabel = (k: string) => SETTING_LABELS[k] ?? k;
+const SETTING_LABELS: Record<string, string> = { name: 'name', venue: 'venue', start_date: 'start', end_date: 'end', max_teams: 'max teams', entry_fee: 'entry fee', ground_count: 'grounds', ground_names: 'ground names', daily_start_time: 'day start', daily_end_time: 'day end', match_duration_minutes: 'match length', buffer_minutes: 'buffer', registration_deadline: 'entries close', tiebreaker_rules: 'tie-breaks', match_rules: 'match rules', points: 'points', playDays: 'plays on', withdrawnResults: 'withdrawals', upi: 'UPI', sponsor_name: 'sponsor',
+  // F-R1-26: the keys inside `settings` too — the history showed "graceMinutes none → 15"
+  graceMinutes: 'grace time (min)', restMinutes: 'rest between matches (min)', minPlayers: 'fewest players', thirdPlace: 'third-place match', playoffs: 'play-offs',
+  tieFallback: 'tie decider', walkoverScore: 'walkover score', separateClubs: 'keep clubs apart', discipline: 'bans', waitlist: 'waitlist', squad: 'squads', entry: 'entries',
+  doubleElim: 'double elimination', category: 'category', swiss: 'Swiss rounds', box: 'box league', ladder: 'ladder' };
+/** A key with no label still reads as words ("someNewKey" → "some new key"), never as code. */
+const settingLabel = (k: string) => SETTING_LABELS[k] ?? k.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
 /** A setting's value in a few characters for the history line. */
 export function shortValue(v: unknown): string {
   if (v == null || v === '') return 'none';
@@ -85,7 +90,7 @@ export function changeText(r: Row, n: Names): string {
       // F-R1-18: before → after for each (older rows carry the keys only)
       const ch = Array.isArray(r.after?.changes) ? (r.after.changes as Array<{ key: string; before: unknown; after: unknown }>) : null;
       if (ch?.length) return `Settings changed: ${ch.map((c) => `${settingLabel(c.key)} ${shortValue(c.before)} → ${shortValue(c.after)}`).join(' · ')}`;
-      return `Settings changed: ${(Array.isArray(r.after?.keys) ? r.after.keys : []).join(', ') || 'rules'}`;
+      return `Settings changed: ${(Array.isArray(r.after?.keys) ? (r.after.keys as string[]).map(settingLabel) : []).join(', ') || 'rules'}`;
     }
     case 'entry_added': return `${n.team(r.after?.team_id)} ${r.after?.how === 'applied' ? 'applied' : r.after?.how === 'waitlist' ? 'joined the waitlist' : r.after?.how === 'open' ? 'entered' : 'added'}`;
     case 'entry_answered': return `${n.team(r.after?.team_id)}: entry ${r.before?.status ?? '—'} → ${r.after?.status ?? '—'}`;

@@ -250,7 +250,7 @@ export async function listDiscrepancies(req: Request, res: Response) {
     if (!(await mustOrganise(id!, userId, res))) return;
     const { data } = await supabase
       .from('result_discrepancies')
-      .select('*, match:matches(id, team_a_name, team_b_name, round, match_no, status, winner_team_id)')
+      .select('*, match:matches(id, team_a_id, team_b_id, team_a_name, team_b_name, round, match_no, status, winner_team_id)')
       .eq('tournament_id', id)
       .is('resolved_at', null)
       .order('detected_at', { ascending: false });

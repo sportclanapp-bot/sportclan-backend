@@ -21,7 +21,7 @@ test('the words', () => {
   expect(changeText(r('points_adjust_removed', { before: { team_id: 't1', points: 1, reason: 'x' } }) as never, n)).toBe('Kothrud: the +1 point adjustment was taken off (“x”)');
   expect(changeText(r('team_replaced', { before: { out: 't1' }, after: { in: 't2', fixtures: 2 } }) as never, n)).toBe('Wakad took Kothrud’s place (2 matches to play)');
   expect(changeText(r('team_withdrawn', { after: { team_id: 't2' } }) as never, n)).toBe('Wakad withdrew');
-  expect(changeText(r('settings_changed', { after: { keys: ['graceMinutes'] } }) as never, n)).toBe('Settings changed: graceMinutes');
+  expect(changeText(r('settings_changed', { after: { keys: ['graceMinutes'] } }) as never, n)).toBe('Settings changed: grace time (min)');
   expect(changeText(r('result_question', { before: { team_id: 't2' }, reason: 'No. 7 batted twice', outcome: 'stands' }) as never, n)).toBe('Aundh v Baner: result questioned by Wakad (“No. 7 batted twice”) — decided: the result stands');
 });
 
@@ -35,5 +35,7 @@ test('R1 phone run F-R1-18: entries, officials, awards and settings with before 
   expect(changeText(r('official_changed', { before: { role: 'umpire', name: 'Sunil Bhave' }, after: { role: 'umpire', name: 'Imran Khan' } }) as never, n)).toBe('Aundh v Baner: umpire Sunil Bhave → Imran Khan');
   expect(changeText(r('official_changed', { match_id: null, after: { role: 'umpire', name: 'Imran Khan' } }) as never, { ...n, match: () => null })).toBe('umpire none → Imran Khan');
   expect(changeText(r('awards_changed', { match_id: null, before: { awards: [] }, after: { awards: ['Man of the Series · Sanket Mehta'] } }) as never, n)).toBe('Awards changed: none → Man of the Series · Sanket Mehta');
-  expect(changeText(r('settings_changed', { match_id: null, after: { keys: ['max_teams', 'graceMinutes'], changes: [{ key: 'max_teams', before: 16, after: 17 }, { key: 'graceMinutes', before: null, after: 15 }] } }) as never, n)).toBe('Settings changed: max teams 16 → 17 · graceMinutes none → 15');
+  expect(changeText(r('settings_changed', { match_id: null, after: { keys: ['max_teams', 'graceMinutes'], changes: [{ key: 'max_teams', before: 16, after: 17 }, { key: 'graceMinutes', before: null, after: 15 }] } }) as never, n)).toBe('Settings changed: max teams 16 → 17 · grace time (min) none → 15');
+  // F-R1-26: a key with no label reads as words, never as code
+  expect(changeText(r('settings_changed', { match_id: null, after: { keys: ['someNewKey'], changes: [{ key: 'someNewKey', before: 1, after: 2 }] } }) as never, n)).toBe('Settings changed: some new key 1 → 2');
 });

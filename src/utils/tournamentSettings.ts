@@ -505,6 +505,8 @@ export type TournamentSettings = {
   /** P2C-13 (Dipak, 1 Dec 2026) · play-offs after a league: 'ipl' = the top 4 play Qualifier 1 (1 v 2), the
    *  Eliminator (3 v 4), Qualifier 2 (Q1's loser v the Eliminator's winner) and the Final. `drawn` is the server's. */
   playoffs?: { kind: 'ipl'; drawn?: boolean };
+  /** P2C-5 · postponed (server's): the days moved so far, why, when — the banner shows until the new start. */
+  postponed?: { days: number; reason?: string | null; at?: string };
   /** Stage 8 · F7: awards the organiser gives (any number): best player, best keeper… */
   awards?: PickedAward[];
   /** Stage 8 · F8: teams still level after every tie-break, in the order a draw of lots put them (by group label, '' for one table). */
@@ -928,7 +930,7 @@ export function settingsOf(t: { settings?: unknown } | null | undefined): Tourna
   return (s && typeof s === 'object' && !Array.isArray(s) ? s : { v: 1 }) as TournamentSettings;
 }
 
-const KNOWN_KEYS = new Set(['v', 'points', 'bestThirds', 'seeding', 'walkoverScore', 'restMinutes', 'entry', 'thirdPlace', 'separateClubs', 'category', 'swiss', 'graceMinutes', 'minPlayers', 'tieFallback', 'withdrawnResults', 'awards', 'lots', 'deciders', 'bestNext', 'discipline', 'squad', 'waitlist', 'qualifying', 'consolation', 'ladder', 'box', 'directSeeds', 'doubleElim', 'genderMarks', 'replacements', 'pointAdjustments', 'playoffs']); // Stage 14 follow-up: genderMarks (kept as stored; written by its own endpoint)
+const KNOWN_KEYS = new Set(['v', 'points', 'bestThirds', 'seeding', 'walkoverScore', 'restMinutes', 'entry', 'thirdPlace', 'separateClubs', 'category', 'swiss', 'graceMinutes', 'minPlayers', 'tieFallback', 'withdrawnResults', 'awards', 'lots', 'deciders', 'bestNext', 'discipline', 'squad', 'waitlist', 'qualifying', 'consolation', 'ladder', 'box', 'directSeeds', 'doubleElim', 'genderMarks', 'replacements', 'pointAdjustments', 'playoffs', 'postponed']); // Stage 14 follow-up: genderMarks (kept as stored; written by its own endpoint)
 
 /** Why a settings object (whole, or a partial edit of one) can't be stored. */
 export function settingsRefusal(sport: string | null | undefined, format: string | null | undefined, s: unknown): Refusal | null {

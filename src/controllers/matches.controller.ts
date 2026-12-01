@@ -100,6 +100,7 @@ import { OFFICIATING_TYPES } from '../constants/accountTypes';
 import { isOlderApp, updateRequired } from '../utils/clientVersion';
 import { undoReplacement } from './matchReplace.controller';
 import { voidRefusal } from '../utils/voidWords';
+import { checkAndRecordDiscrepancy, checkResultBeforeRecording } from '../utils/discrepancy';
 
 // POST /matches — create. FREE for all (Change #6).
 /**
@@ -4143,6 +4144,23 @@ export async function completeMatch(req: Request, res: Response) {
       }
     }
 
+    // F-R1-23 / F-R1-27 (R1 · RL-034): a result recorded at the venue desk (the offline hub) that names a winner the
+    // ball-by-ball already on the server contradicts (the umpire's phone sent the play, then died before End match) is
+    // refused and held for an organiser — nothing recorded either way — as a QR hand-off's result already was (SC-433).
+    // The hub reports it as "needs a decision"; the organiser settles it under Results to decide.
+    if (!system && !walkover && req.body?.desk === true) {
+      const claimed = typeof winner_team_id === 'string' && winner_team_id ? winner_team_id : null;
+      const so = req.body?.shootout && typeof req.body.shootout === 'object' ? req.body.shootout as { A: number; B: number } : null;
+      const pre = await checkResultBeforeRecording(String(id), claimed, so);
+      if (pre.disagrees) {
+        return res.status(409).json({
+          error: 'This result does not match the ball-by-ball already on the server. Nothing was recorded — an organiser needs to decide.',
+          code: 'RESULT_DISPUTED',
+          recorded_side: pre.recordedSide,
+          derived_side: pre.derivedSide,
+        });
+      }
+    }
     timer.mark('guards');
     // E64 final F-36 (Dipak's decision 36 change, 1 Dec 2026): a result typed at the venue hub (`desk`) for a
     // tournament fixture where a side is below the fewest players (its line-up, or with none its squad) goes in only
@@ -4833,6 +4851,9 @@ export async function completeMatch(req: Request, res: Response) {
         console.warn(`[complete-after] slow match=${id} ${after.header()}`); // eslint-disable-line no-console
       }
     };
+    // F-R1-27: a desk result that agrees with the play (checked above) settles an earlier clash for this match (an older
+    // desk claim the other way) — it no longer stands on the organiser's Results to decide.
+    if (!system && !walkover && req.body?.desk === true) await checkAndRecordDiscrepancy(String(id), 'complete').catch(() => undefined);
     res.setHeader('Server-Timing', timer.header());
     // Quiet unless slow: completion answers in ~1.3 s now. Server-Timing carries
     // the steps on every response regardless.

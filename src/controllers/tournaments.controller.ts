@@ -92,7 +92,7 @@ import { notifyUnlessBlocked, notifyUsers, matchAudienceIds } from '../utils/not
 import { followFields, tournamentFollowerIds, notifyFollowers, teamFollowerIds } from '../utils/follows';
 import { possessive } from '../utils/possessive';
 import { TOURNAMENT_STATUSES, ALL_LIST_ORDER, bucketSlices, listStatusFilter, tournamentNameRefusal, tournamentDetailsRefusal } from '../utils/tournamentRules';
-import { settingsRefusal, storedSettings, settingsOf, tiebreakRefusal, storedTiebreaks, changedDrawKey, categoryProblem, swissCreateRefusal, ladderCreateRefusal, swissRoundsProblem, tableInputs, withdrawnRule, deletedWithdrawn, pointsAdjustMap, pointAdjustRefusal, amateurDeclarationRefusal, waitlistOn } from '../utils/tournamentSettings';
+import { settingsRefusal, storedSettings, settingsOf, tiebreakRefusal, storedTiebreaks, changedDrawKey, categoryProblem, swissCreateRefusal, ladderCreateRefusal, swissRoundsProblem, tableInputs, withdrawnRule, deletedWithdrawn, pointsAdjustMap, pointAdjustRefusal, playoffsOn, playoffsDrawn, playoffName, amateurDeclarationRefusal, waitlistOn } from '../utils/tournamentSettings';
 import { CONSOLATION_ONLY, consolationWaiting, drawLinkProblem, enterInto, luckyLosers, onKnockoutDecided, qualifyingPending } from '../utils/drawLinks';
 import { promoteWaitlist } from '../utils/waitlist';
 import { tellOrganisers } from '../utils/organiserNotices';
@@ -3093,7 +3093,12 @@ export async function getBracket(req: Request, res: Response) {
       return de && r > 0 ? { name: name === 'Final' ? 'Main draw final' : name === 'Semi-final' ? 'Main draw semi-final' : name === 'Quarter-final' ? 'Main draw quarter-final' : `Main draw round ${r}`, ms: byRound.get(r)!, bracket: 'main' as const } : { name, ms: byRound.get(r)! };
     });
     if (thirdPlace.length) listed.push({ name: 'Third place', ms: thirdPlace });
-    if (koRows.length) {
+    if (koRows.length && (fmtLc === 'league' || fmtLc === 'round_robin')) {
+      // P2C-13: a league's play-offs, each match by its name (Qualifier 1, Eliminator, Qualifier 2, Final).
+      for (const m of [...koRows].sort((a: any, b: any) => (Number(a.round) - Number(b.round)) || ((a.match_no ?? 0) - (b.match_no ?? 0)))) {
+        listed.push({ name: playoffName(Number(m.round), m.match_no ?? 0), ms: [m], bracket: 'ko' });
+      }
+    } else if (koRows.length) {
       const koKeys = [...new Set(koRows.filter((m: any) => !m.third_place).map((m: any) => Number(m.round)))].sort((a, b) => a - b);
       koKeys.forEach((r, idx) => {
         const fromEnd = koKeys.length - 1 - idx;
@@ -4025,8 +4030,8 @@ export async function championOf(tournamentId: string): Promise<{ id: string; na
     return { id: top, name: (tm as { name?: string } | null)?.name ?? null };
   }
   // Stage 13 · CR9: a Swiss that fed a knockout is won in its final.
-  const swissKo = fmt === 'swiss' && !!settingsOf(t as { settings?: unknown }).swiss?.koDrawn;
-  if (fmt === 'round_robin' || fmt === 'league' || (fmt === 'swiss' && !swissKo)) { // BUILD 4.15: a Swiss is won on the table
+  const swissKo = (fmt === 'swiss' && !!settingsOf(t as { settings?: unknown }).swiss?.koDrawn) || playoffsDrawn(t as { format?: string; settings?: unknown }); // P2C-13: so is a league with play-offs
+  if (((fmt === 'round_robin' || fmt === 'league') && !swissKo) || (fmt === 'swiss' && !swissKo)) { // BUILD 4.15: a Swiss is won on the table
     // Audit #53: the same teams as the table — approved AND withdrawn (a
     // withdrawn team's played games still count for its opponents); a
     // withdrawn team is never the champion.
@@ -4097,7 +4102,7 @@ export async function recrownAfterVoidChange(matchId: string): Promise<void> {
     // unvoided fixture, so they're no-ops until the void really was the last.
     if (t.status === 'upcoming' || t.status === 'live') {
       if (m.group_label) await maybeSeedKnockout(m.tournament_id as string);
-      else if (t.format === 'league' || t.format === 'round_robin') await crownLeagueChampion(m.tournament_id as string);
+      else if ((t.format === 'league' || t.format === 'round_robin') && (m as { bracket?: string | null }).bracket !== 'ko') await crownLeagueChampion(m.tournament_id as string); // P2C-13: not its play-offs
       else if (t.format === 'swiss' && (m as { bracket?: string | null }).bracket !== 'ko') await swissAfterResult(m.tournament_id as string); // BUILD 4.15 · Stage 13 · CR9: not its knockout
       // Audit #75: a voided (or restored) ladder challenge puts the ladder right; a box waits for its next round.
       else if (t.format === 'ladder') await ladderAfterResult({ id: matchId, tournament_id: m.tournament_id as string, team_a_id: null, team_b_id: null, winner_team_id: null });
@@ -4112,7 +4117,7 @@ export async function recrownAfterVoidChange(matchId: string): Promise<void> {
     if (t.status === 'completed') await storeAwardsAtCompletion(m.tournament_id as string);
     if (m.next_match_id || m.group_label) return;
     if (t.status !== 'completed') return;
-    if (t.format === 'league' || t.format === 'round_robin' || (t.format === 'swiss' && (m as { bracket?: string | null }).bracket !== 'ko')) return;
+    if (((t.format === 'league' || t.format === 'round_robin') || t.format === 'swiss') && (m as { bracket?: string | null }).bracket !== 'ko') return; // P2C-13: a league's play-off match re-crowns as a bracket
     const champ = await championOf(m.tournament_id as string);
     const next = champ?.id ?? null;
     if (next === (t.champion_team_id ?? null)) return;
@@ -4155,9 +4160,11 @@ export async function crownLeagueChampion(tournamentId: string): Promise<void> {
     .eq('tournament_id', tournamentId)
     .is('voided_at', null)); // SC-424: a voided fixture is not a played fixture · Oct 2026: every row
   const { data: trow } = await supabase
-    .from('tournaments').select('tiebreaker_rules, sport_id, settings').eq('id', tournamentId).maybeSingle();
+    .from('tournaments').select('tiebreaker_rules, sport_id, settings, format').eq('id', tournamentId).maybeSingle();
   const tiebreakerRules = ((trow as any)?.tiebreaker_rules ?? []) as any[];
   const pts = await tournamentPoints(trow as any);
+  // P2C-13: once its play-offs are drawn, a league is won in the Final (completeBracketIfDone).
+  if (playoffsDrawn(trow as { format?: string; settings?: unknown })) return;
 
   // N-R7-202 (SP-CRM-136): nothing counted (every fixture a no-result: abandoned with no winner) —
   // the table is all 0 and the team-id terminator would crown someone. No champion; the league stays
@@ -4172,6 +4179,17 @@ export async function crownLeagueChampion(tournamentId: string): Promise<void> {
   // draw of lots — the team-id order the table shows "until lots are drawn" isn't a result. The
   // league stays live; recording the lots (setLots) crowns it.
   if (topStillLevel(detail.level, championId, goneIds)) return;
+  // P2C-13 (Dipak, 1 Dec 2026): a league with IPL play-offs draws them from its top 4 (4 teams still in or more);
+  // a place in the top 4 still level on every tie-break waits for the organiser's draw of lots.
+  if (playoffsOn(trow as { format?: string; settings?: unknown })) {
+    const live = detail.order.filter((id) => !goneIds.has(id));
+    if (live.length >= 4) {
+      const top4 = live.slice(0, 4);
+      if (detail.level.some((cl) => { const c = cl.filter((id) => !goneIds.has(id)); return c.length > 1 && c.some((id) => top4.includes(id)); })) return;
+      await seedPlayoffs(tournamentId, top4, nameOf);
+      return;
+    }
+  }
 
   const { data: crowned } = await supabase
     .from('tournaments')
@@ -4412,6 +4430,53 @@ async function swissSeedKnockout(tournamentId: string): Promise<void> {
 }
 
 /**
+ * P2C-13 (Dipak, 1 Dec 2026) · IPL play-offs after a league: Qualifier 1 (1st v 2nd; the winner to the Final, the
+ * loser to Qualifier 2), the Eliminator (3rd v 4th; the winner to Qualifier 2), Qualifier 2 (to the Final) and the
+ * Final. Drawn once (a CAS on settings.playoffs.drawn), as the knockout's matches (bracket 'ko'): round 1 Q1
+ * (match_no 0) and the Eliminator (1), round 2 Qualifier 2, round 3 the Final. Played with the knockout stage's
+ * rules (the Final with the final's), timed after the league's last match, a slot apart.
+ */
+export async function seedPlayoffs(tournamentId: string, top4: string[], nameOf: Record<string, string>): Promise<void> {
+  const claim = await writeSettings(tournamentId, (cur) => ({ ...cur, playoffs: { kind: 'ipl', drawn: true } } as TournamentSettings), {
+    columns: { updated_at: new Date().toISOString() }, narrow: (q) => q.is('settings->playoffs->drawn', null),
+  });
+  if (!claim.ok) return;
+  const { data: t } = await supabase.from('tournaments')
+    .select('id, name, sport_id, venue, city_id, created_by, match_rules, entry_kind, match_duration_minutes, buffer_minutes').eq('id', tournamentId).maybeSingle();
+  if (!t) return;
+  const slug = normSportSlug((await getSport(t.sport_id as string))?.slug);
+  const stage = (st: Stage): Record<string, unknown> => {
+    const rules = fixtureRulesFor(slug, (t as { match_rules?: unknown }).match_rules ?? null, st, (t as { entry_kind?: string | null }).entry_kind);
+    const legacy = legacyFromRules(slug, rules);
+    return { format: legacy.format, ...(slug === 'cricket' ? { overs: legacy.overs } : {}), rules };
+  };
+  const { data: last } = await supabase.from('matches').select('scheduled_at').eq('tournament_id', tournamentId).is('voided_at', null)
+    .order('scheduled_at', { ascending: false }).limit(1).maybeSingle();
+  const lastAt = Math.max(last?.scheduled_at ? Date.parse(last.scheduled_at as string) : 0, Date.now());
+  const gap = (Number((t as any).match_duration_minutes ?? 60) + Number((t as any).buffer_minutes ?? 10)) * 60000;
+  const row = (round: number, matchNo: number, a: string | null, b: string | null, st: Stage, extra: Record<string, unknown> = {}) => ({
+    sport_id: t.sport_id, tournament_id: tournamentId, team_a_id: a, team_b_id: b,
+    team_a_name: a ? nameOf[a] ?? 'Team' : 'TBD', team_b_name: b ? nameOf[b] ?? 'Team' : 'TBD',
+    scheduled_at: new Date(lastAt + gap * (round + matchNo)).toISOString(), ground_label: null, venue: t.venue ?? null, city_id: t.city_id ?? null,
+    status: 'scheduled', score_summary: {}, created_by: t.created_by, round, match_no: matchNo, bracket: 'ko', is_ranked: true, ...stage(st), ...extra,
+  });
+  const ins = async (r: Record<string, unknown>) => {
+    const { data, error } = await supabase.from('matches').insert(r).select('id').single();
+    if (error) throw new Error(error.message);
+    return data.id as string;
+  };
+  const finalId = await ins(row(3, 0, null, null, 'final'));
+  const q2Id = await ins(row(2, 0, null, null, 'qf', { next_match_id: finalId, next_slot: 'B' }));
+  await ins(row(1, 0, top4[0], top4[1], 'qf', { next_match_id: finalId, next_slot: 'A', loser_next_match_id: q2Id, loser_next_slot: 'A' }));
+  await ins(row(1, 1, top4[2], top4[3], 'qf', { next_match_id: q2Id, next_slot: 'B' }));
+  try {
+    const { data: members } = await supabase.from('team_members').select('user_id').in('team_id', top4);
+    const ids = [...new Set([t.created_by as string, ...((members ?? []) as Array<{ user_id: string }>).map((x) => x.user_id)])];
+    await notifyUsers(ids, { type: 'tournament_updated', title: 'The play-offs are drawn', body: `${t.name ?? 'The league'}: ${nameOf[top4[0]] ?? '1st'} v ${nameOf[top4[1]] ?? '2nd'} in Qualifier 1, ${nameOf[top4[2]] ?? '3rd'} v ${nameOf[top4[3]] ?? '4th'} in the Eliminator.`, data: { tournamentId } });
+  } catch { /* best effort */ }
+}
+
+/**
  * N-R7-130 (Step 2 · SCR-T-192): a player in the top N withdraws after the last Swiss round. The
  * knockout is drawn at once (swissSeedKnockout), so the withdrawal used to hand the next seed a
  * walkover and the next player on the table never moved in. While no knockout game has been played
@@ -4512,7 +4577,7 @@ async function advanceTournamentWinnerInner(matchId: string): Promise<void> {
   const { data: fmtRow } = await supabase
     .from('tournaments').select('format, settings').eq('id', m.tournament_id).maybeSingle();
   const fmt = (fmtRow as any)?.format;
-  if (fmt === 'round_robin' || fmt === 'league') {
+  if ((fmt === 'round_robin' || fmt === 'league') && (m as { bracket?: string | null }).bracket !== 'ko') { // P2C-13: a play-off match advances as a bracket
     await crownLeagueChampion(m.tournament_id);
     return;
   }
@@ -4582,6 +4647,18 @@ async function advanceTournamentWinnerInner(matchId: string): Promise<void> {
     .eq('id', m.next_match_id);
   // BUILD 4.12: a semi-final's loser goes to the third-place match.
   await placeSemiLoser(m as SemiRow, winnerId);
+  // P2C-13: Qualifier 1's loser goes to Qualifier 2 (its loser_next link); a withdrawn one gives it a walkover.
+  const ln = m as { loser_next_match_id?: string | null; loser_next_slot?: string | null };
+  if (ln.loser_next_match_id && (fmt === 'league' || fmt === 'round_robin')) {
+    const loserId = winnerId === m.team_a_id ? m.team_b_id : winnerId === m.team_b_id ? m.team_a_id : null;
+    const loserName = loserId === m.team_a_id ? m.team_a_name : m.team_b_name;
+    if (loserId) {
+      const col = ln.loser_next_slot === 'A' ? 'team_a' : 'team_b';
+      await supabase.from('matches').update({ [`${col}_id`]: loserId, [`${col}_name`]: loserName ?? 'Team' }).eq('id', ln.loser_next_match_id).eq('status', 'scheduled');
+      const { data: lgone } = await supabase.from('tournament_entries').select('team_id').eq('tournament_id', m.tournament_id).eq('team_id', loserId).eq('status', 'withdrawn').maybeSingle();
+      if (lgone) await walkoverOnWithdraw(m.tournament_id, loserId);
+    }
+  }
   // F117: the side already waiting there has withdrawn — the arriving winner takes it by walkover.
   const { data: next } = await supabase.from('matches').select('team_a_id, team_b_id, status').eq('id', m.next_match_id).maybeSingle();
   const other = next && next.status === 'scheduled' ? (m.next_slot === 'A' ? next.team_b_id : next.team_a_id) as string | null : null;
@@ -4786,7 +4863,11 @@ async function completeBracketIfDone(tournamentId: string, knownFinal: FinalRow 
     // Stage 13 · CR9: after a Swiss, the knockout's final (not a Swiss round's last match).
     // Audit #74: a double elimination's reset final that wasn't needed is
     // cancelled — the final before it decides, so it's passed over.
-    const list = ((Array.isArray(rows) ? rows : []) as Array<FinalRow & { third_place?: boolean; bracket?: string | null; status?: string }>)
+    // P2C-13: a league's play-offs — its rounds can be far below a long league's matchdays, so the knockout's own rows.
+    const { data: koRows } = await supabase.from('matches')
+      .select('winner_team_id, team_a_id, team_b_id, team_a_name, team_b_name, round, third_place, bracket, status')
+      .eq('tournament_id', tournamentId).eq('bracket', 'ko').is('next_match_id', null).is('voided_at', null).order('round', { ascending: false }).limit(10);
+    const list = ((Array.isArray(koRows) && koRows.length ? koRows : Array.isArray(rows) ? rows : []) as Array<FinalRow & { third_place?: boolean; bracket?: string | null; status?: string }>)
       .filter((r) => r.status !== 'cancelled');
     const ko = list.filter((r) => r.bracket === 'ko');
     final = (ko.length ? ko : list).find((r) => !r.third_place) as FinalRow | undefined;

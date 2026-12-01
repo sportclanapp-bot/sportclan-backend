@@ -88,6 +88,8 @@ export async function getTournamentStandings(req: Request, res: Response) {
       : boxRound != null ? (allMatches ?? []).filter((m: any) => Number(m.round) === boxRound)
       // Stage 13 · CR9: a Swiss's table is its rounds, not the knockout after them.
       : tournament.format === 'swiss' ? (allMatches ?? []).filter((m: any) => m.bracket !== 'ko')
+      // P2C-13: a league's table is its league matches, not the play-offs after it.
+      : (tournament.format === 'league' || tournament.format === 'round_robin') ? (allMatches ?? []).filter((m: any) => m.bracket !== 'ko')
       : allMatches;
 
     // Check if cricket for NRR

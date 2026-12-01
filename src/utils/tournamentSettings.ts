@@ -502,6 +502,9 @@ export type TournamentSettings = {
   replacements?: Replacement[];
   /** P2C-12 · the organiser's points added / deducted (written by their own endpoint, kept as stored). */
   pointAdjustments?: PointAdjustment[];
+  /** P2C-13 (Dipak, 1 Dec 2026) · play-offs after a league: 'ipl' = the top 4 play Qualifier 1 (1 v 2), the
+   *  Eliminator (3 v 4), Qualifier 2 (Q1's loser v the Eliminator's winner) and the Final. `drawn` is the server's. */
+  playoffs?: { kind: 'ipl'; drawn?: boolean };
   /** Stage 8 · F7: awards the organiser gives (any number): best player, best keeper… */
   awards?: PickedAward[];
   /** Stage 8 · F8: teams still level after every tie-break, in the order a draw of lots put them (by group label, '' for one table). */
@@ -901,14 +904,15 @@ export const SEEDING_MODES: readonly SeedingMode[] = ['registration', 'random', 
  * Settings the draw is made from. They're fixed once it's made (the fixtures
  * already reflect them); the points and tie-breaks are fixed once a result is in.
  */
-export const DRAW_KEYS = ['bestThirds', 'seeding', 'restMinutes', 'thirdPlace', 'separateClubs', 'category', 'swiss', 'directSeeds', 'doubleElim'] as const;
+export const DRAW_KEYS = ['bestThirds', 'seeding', 'restMinutes', 'thirdPlace', 'separateClubs', 'category', 'swiss', 'directSeeds', 'doubleElim', 'playoffs'] as const; // P2C-13: play-offs too
 
 /** Which draw setting an edit changes, if any (to refuse it once the draw is made). */
 export function changedDrawKey(current: TournamentSettings, incoming: Record<string, unknown>, keys: readonly string[] = DRAW_KEYS): string | null {
   for (const k of keys) {
     if (!(k in incoming)) continue;
     // A Swiss's settings change only in their rounds (`paired` is the server's).
-    const pick = (v: unknown) => (k === 'swiss' && v && typeof v === 'object' ? (v as { rounds?: unknown }).rounds ?? null : v);
+    const pick = (v: unknown) => (k === 'swiss' && v && typeof v === 'object' ? (v as { rounds?: unknown }).rounds ?? null
+      : k === 'playoffs' && v && typeof v === 'object' ? (v as { kind?: unknown }).kind ?? null : v); // P2C-13: `drawn` is the server's
     const was = pick((current as Record<string, unknown>)[k] ?? null);
     const now = pick(incoming[k] ?? null);
     if (JSON.stringify(was) !== JSON.stringify(now)) return k;
@@ -924,7 +928,7 @@ export function settingsOf(t: { settings?: unknown } | null | undefined): Tourna
   return (s && typeof s === 'object' && !Array.isArray(s) ? s : { v: 1 }) as TournamentSettings;
 }
 
-const KNOWN_KEYS = new Set(['v', 'points', 'bestThirds', 'seeding', 'walkoverScore', 'restMinutes', 'entry', 'thirdPlace', 'separateClubs', 'category', 'swiss', 'graceMinutes', 'minPlayers', 'tieFallback', 'withdrawnResults', 'awards', 'lots', 'deciders', 'bestNext', 'discipline', 'squad', 'waitlist', 'qualifying', 'consolation', 'ladder', 'box', 'directSeeds', 'doubleElim', 'genderMarks', 'replacements', 'pointAdjustments']); // Stage 14 follow-up: genderMarks (kept as stored; written by its own endpoint)
+const KNOWN_KEYS = new Set(['v', 'points', 'bestThirds', 'seeding', 'walkoverScore', 'restMinutes', 'entry', 'thirdPlace', 'separateClubs', 'category', 'swiss', 'graceMinutes', 'minPlayers', 'tieFallback', 'withdrawnResults', 'awards', 'lots', 'deciders', 'bestNext', 'discipline', 'squad', 'waitlist', 'qualifying', 'consolation', 'ladder', 'box', 'directSeeds', 'doubleElim', 'genderMarks', 'replacements', 'pointAdjustments', 'playoffs']); // Stage 14 follow-up: genderMarks (kept as stored; written by its own endpoint)
 
 /** Why a settings object (whole, or a partial edit of one) can't be stored. */
 export function settingsRefusal(sport: string | null | undefined, format: string | null | undefined, s: unknown): Refusal | null {
@@ -947,6 +951,11 @@ export function settingsRefusal(sport: string | null | undefined, format: string
   // 0 clears a rule (an edit), like the rest.
   if (o.graceMinutes != null && o.graceMinutes !== 0 && !whole(o.graceMinutes, GRACE_MINUTES)) return refuse('The grace time must be a whole number of minutes.');
   if (o.tieFallback != null && o.tieFallback !== 'seed' && o.tieFallback !== 'boundaries' && o.tieFallback !== 'toss') return refuse('A tied knockout goes to the higher seed, more boundaries or a toss.');
+  if (o.playoffs != null) { // P2C-13
+    const po = o.playoffs as { kind?: unknown };
+    if (typeof po !== 'object' || Array.isArray(po) || po.kind !== 'ipl') return refuse('Play-offs are the IPL kind (top 4) or none.');
+    if (format !== 'league' && format !== 'round_robin') return refuse('Play-offs follow a league or a round robin.');
+  }
   if (o.withdrawnResults != null && o.withdrawnResults !== 'delete' && o.withdrawnResults !== 'keep' && o.withdrawnResults !== 'halfway') return refuse('A withdrawn player’s group results are deleted, kept, or deleted only before half their matches are played.');
   // Stage 8 · F7 / F8 / F5 and best runners-up: validated here, no app-imposed counts.
   const stage8 = stage8Refusal(format, o);
@@ -1065,6 +1074,10 @@ export function storedSettings(s: Record<string, any> | null | undefined, curren
     else delete out.walkoverScore;
   }
   // Gap 9: the tie fallback ('seed' is the default, so it isn't stored).
+  if ('playoffs' in s) { // P2C-13: the kind is the organiser's; `drawn` stays the server's
+    if (s.playoffs && s.playoffs.kind === 'ipl') out.playoffs = { kind: 'ipl', ...((current as { playoffs?: { drawn?: boolean } } | null | undefined)?.playoffs?.drawn ? { drawn: true } : {}) };
+    else delete out.playoffs;
+  }
   if ('withdrawnResults' in s) {
     if (s.withdrawnResults === 'delete' || s.withdrawnResults === 'halfway') out.withdrawnResults = s.withdrawnResults; // P2C-22
     else delete out.withdrawnResults;
@@ -1216,6 +1229,21 @@ export function pointAdjustRefusal(points: unknown, reason: unknown): string | n
   if (typeof reason !== 'string' || reason.trim().length < 3) return 'Say why (a few words everyone will see).';
   if (reason.trim().length > 300) return 'Keep the reason under 300 characters.';
   return null;
+}
+
+/** P2C-13 · a league / round robin with IPL play-offs. */
+export function playoffsOn(t: { format?: string | null; settings?: unknown } | null | undefined): boolean {
+  return !!t && (t.format === 'league' || t.format === 'round_robin') && (t.settings as { playoffs?: { kind?: string } } | null)?.playoffs?.kind === 'ipl';
+}
+/** P2C-13 · its play-offs are drawn (the table stage is over; the Final crowns). */
+export function playoffsDrawn(t: { format?: string | null; settings?: unknown } | null | undefined): boolean {
+  return playoffsOn(t) && !!(t!.settings as { playoffs?: { drawn?: boolean } }).playoffs?.drawn;
+}
+/** P2C-13 · names of the play-off matches by round / match_no. */
+export function playoffName(round: number | null | undefined, matchNo: number | null | undefined): string {
+  if (round === 1) return matchNo === 0 ? 'Qualifier 1' : 'Eliminator';
+  if (round === 2) return 'Qualifier 2';
+  return 'Final';
 }
 
 type TableMatch = { team_a_id?: string | null; team_b_id?: string | null; status?: string | null; score_summary?: unknown };

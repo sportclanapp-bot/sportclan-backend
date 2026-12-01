@@ -10,7 +10,7 @@ import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
 import { isUuid } from '../utils/uuid';
 import { rankTeams, pointsFor } from '../utils/standings';
-import { tableInputs } from '../utils/tournamentSettings';
+import { tableInputs, playoffsDrawn } from '../utils/tournamentSettings';
 import { getSport } from '../utils/sportCache';
 import { loadLeaders } from './features.controller';
 import { boxTables } from './tournaments.controller';
@@ -24,7 +24,7 @@ import { detectProfanity } from '../utils/profanity';
 import { writeSettings } from '../utils/settingsKeys';
 
 export type Placing = { place: 1 | 2 | 3 | 4; title: string; team_id: string; name: string; players: Array<{ id: string; name: string }> };
-type M = { id: string; team_a_id: string | null; team_b_id: string | null; team_a_name: string | null; team_b_name: string | null; winner_team_id: string | null; status: string; round: number | null; group_label: string | null; third_place?: boolean | null; voided_at: string | null; score_summary?: unknown; overs?: number | null; bracket?: string | null; result_type?: string | null };
+type M = { id: string; team_a_id: string | null; team_b_id: string | null; team_a_name: string | null; team_b_name: string | null; winner_team_id: string | null; status: string; round: number | null; group_label: string | null; third_place?: boolean | null; voided_at: string | null; score_summary?: unknown; overs?: number | null; bracket?: string | null; result_type?: string | null; match_no?: number | null };
 
 const TITLES = { 1: 'Winner', 2: 'Runner-up', 3: 'Third', 4: 'Fourth' } as const;
 
@@ -33,6 +33,20 @@ const decided = <T extends { status: string; winner_team_id: string | null; void
   !!m.winner_team_id && !m.voided_at && (m.status === 'completed' || m.status === 'abandoned');
 
 /** Pure: the knockout's placings from its matches (final, third-place match or semi-finals). */
+/** P2C-13 (Dipak, 1 Dec 2026) · IPL play-off placings: 1 the Final's winner, 2 its loser, 3 Qualifier 2's loser, 4 the Eliminator's. */
+export function playoffPlacings(matches: M[]): Array<{ place: 1 | 2 | 3 | 4; title: string; team_id: string; name: string }> {
+  const ko = matches.filter((m) => !m.voided_at && m.bracket === 'ko');
+  const at = (round: number, no: number) => ko.find((m) => m.round === round && (m.match_no ?? 0) === no);
+  const nm = (m: M, id: string) => (id === m.team_a_id ? m.team_a_name : m.team_b_name) ?? 'Team';
+  const loser = (m: M) => (m.winner_team_id === m.team_a_id ? m.team_b_id : m.team_a_id);
+  const fin = at(3, 0);
+  if (!fin || !decided(fin)) return [];
+  const out: Array<{ place: 1 | 2 | 3 | 4; title: string; team_id: string; name: string }> = [{ place: 1, title: TITLES[1], team_id: fin.winner_team_id, name: nm(fin, fin.winner_team_id) }];
+  const add = (m: M | undefined, place: 2 | 3 | 4) => { if (m && decided(m)) { const l = loser(m); if (l) out.push({ place, title: TITLES[place], team_id: l, name: nm(m, l) }); } };
+  add(fin, 2); add(at(2, 0), 3); add(at(1, 1), 4);
+  return out;
+}
+
 export function knockoutPlacings(matches: M[], gone: Set<string> = new Set()): Array<{ place: 1 | 2 | 3 | 4; title: string; team_id: string; name: string }> {
   const ko = matches.filter((m) => !m.voided_at && !m.group_label && (m.round ?? 0) >= 1);
   // Stage 11 · PB4: a double elimination — the deciding final (the reset if it was played), and third the back draw's final loser.
@@ -85,13 +99,17 @@ export function knockoutPlacings(matches: M[], gone: Set<string> = new Set()): A
 
 export async function placingsFor(t: { id: string; format: string; status: string; sport_id: string | null; tiebreaker_rules?: unknown; settings?: unknown }): Promise<Placing[]> {
   const ms = await allRows(() => supabase.from('matches')
-    .select('id, team_a_id, team_b_id, team_a_name, team_b_name, winner_team_id, status, round, group_label, third_place, voided_at, score_summary, overs, bracket, result_type')
+    .select('id, team_a_id, team_b_id, team_a_name, team_b_name, winner_team_id, status, round, group_label, third_place, voided_at, score_summary, overs, bracket, result_type, match_no')
     .eq('tournament_id', t.id));
   const matches = (ms ?? []) as M[];
   let base: Array<{ place: 1 | 2 | 3 | 4; title: string; team_id: string; name: string }> = [];
   // N-R7-88: a qualifying draw crowns nobody (its last-round winners are the qualifiers) — no winner or runner-up.
   if (settingsOf(t).qualifying) return [];
-  if (t.format === 'knockout' || t.format === 'groups_knockout') {
+  // P2C-13: a league with play-offs is placed by them: the Final's winner and loser, Qualifier 2's loser, the Eliminator's.
+  if (playoffsDrawn(t)) {
+    if (t.status === 'completed') base = playoffPlacings(matches);
+  }
+  else if (t.format === 'knockout' || t.format === 'groups_knockout') {
     const { data: wd } = await supabase.from('tournament_entries').select('team_id').eq('tournament_id', t.id).eq('status', 'withdrawn');
     base = knockoutPlacings(matches, new Set(((wd ?? []) as Array<{ team_id: string }>).map((r) => r.team_id)));
   }

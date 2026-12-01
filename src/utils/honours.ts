@@ -56,12 +56,22 @@ export async function honoursOfTeams(teamIds: string[]): Promise<Honour[]> {
     .eq('t.status', 'completed').not('t.champion_team_id', 'is', null)
     .not('t.format', 'in', `(${[...TABLE_FORMATS].join(',')})`)
     .not('third_place', 'is', true).or('bracket.is.null,bracket.neq.back'));
+  // P2C-13: a league's play-off Final (bracket 'ko'), which the query above leaves out with the table formats.
+  const lostKo = (side: 'team_a_id' | 'team_b_id', part: string[]) => allRows<Lost>(() => supabase.from('matches')
+    .select(LOST).in(side, part)
+    .not('tournament_id', 'is', null).is('next_match_id', null).is('group_label', null).is('voided_at', null)
+    .not('winner_team_id', 'is', null).in('status', ['completed', 'abandoned'])
+    .eq('t.status', 'completed').not('t.champion_team_id', 'is', null)
+    .in('t.format', ['league', 'round_robin']).eq('bracket', 'ko'));
   const read = await inParallel(chunks(ids), async (part) => Promise.all([
     allRows<TRow>(() => supabase.from('tournaments').select(T_COLS).eq('status', 'completed').in('champion_team_id', part)),
     lost('team_a_id', part),
     lost('team_b_id', part),
+    lostKo('team_a_id', part),
+    lostKo('team_b_id', part),
   ]));
-  for (const [champs, lostA, lostB] of read) {
+  for (const [champs, lostA0, lostB0, koA, koB] of read) {
+    const lostA = [...lostA0, ...koA]; const lostB = [...lostB0, ...koB];
     for (const t of champs) out.push({ tournament_id: t.id, tournament_name: nameOf(t), place: 'champion', team_id: t.champion_team_id as string, team_name: null, date: dateOf(t) });
     const finals: Final[] = [
       ...lostA.map((m) => ({ tournament_id: m.tournament_id, winner_team_id: m.winner_team_id, bracket: m.bracket, third_place: m.third_place, loser: m.team_a_id })),
@@ -91,7 +101,9 @@ export function runnerUpsFrom(finals: Final[], tournaments: TRow[]): Honour[] {
     if (m.third_place === true || m.bracket === 'back' || m.winner_team_id === m.loser) continue;
     const t = byId.get(m.tournament_id);
     if (!t || !t.champion_team_id || m.winner_team_id !== t.champion_team_id) continue; // the champion won it: it was the final
-    if (TABLE_FORMATS.has(t.format ?? '')) continue; // won on the table
+    // won on the table — except a league's play-off Final (P2C-13)
+    const playoffFinal = (t.format === 'league' || t.format === 'round_robin') && m.bracket === 'ko' && !!(t.settings as { playoffs?: { drawn?: boolean } } | null)?.playoffs?.drawn;
+    if (TABLE_FORMATS.has(t.format ?? '') && !playoffFinal) continue;
     const swissKo = t.format === 'swiss' && !!(t.settings as { swiss?: { koDrawn?: boolean } } | null)?.swiss?.koDrawn;
     if (t.format === 'swiss' && (!swissKo || m.bracket !== 'ko')) continue; // a Swiss round isn't a final
     if (out.some((h) => h.tournament_id === t.id && h.team_id === m.loser)) continue;

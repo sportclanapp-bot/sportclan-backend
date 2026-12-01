@@ -349,7 +349,7 @@ export async function validateScoringEvent(
     if (shape) return refuse(400, { error: shape, code: 'BAD_WICKET' });
   }
   // Audit #48: a run-out's completed runs count (utils/cricketRules wicketRuns);
-  // they're a whole number, 0 or more. Runs on any other wicket count for
+  // they're a whole number, 0 or more. (L3 FF-S1: obstructing the field's too.) Runs on any other wicket count for
   // nothing, and aren't refused (an older client's event goes in as before).
   if (event_type === 'wicket' && payload && payload.runs != null) {
     const r = Number(payload.runs);

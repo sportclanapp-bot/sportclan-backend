@@ -18,6 +18,9 @@ import {
   cancelMatch,
   abandonMatch,
   voidMatch,
+  getCorrection,
+  startCorrection,
+  cancelCorrection,
   unvoidMatch,
   claimScoringLease,
   heartbeatScoringLease,
@@ -91,6 +94,9 @@ router.get('/:id/squad/:side', authenticateToken, getMatchSquad); // N-RWD2-2
 router.get('/:id/roster/:side', authenticateToken, getMatchRoster); // N-GF2-B2
 // SC-424: void keeps the match and its events and stops it counting anywhere.
 router.post('/:id/void', authenticateToken, voidMatch);
+router.get('/:id/correction', authenticateToken, getCorrection); // P2C-6
+router.post('/:id/correction', authenticateToken, startCorrection); // P2C-6
+router.delete('/:id/correction', authenticateToken, cancelCorrection); // P2C-6
 router.post('/:id/unvoid', authenticateToken, unvoidMatch);
 // N-R7-S124: a voided tournament fixture's corrected copy (enter the correct result).
 router.post('/:id/replace', authenticateToken, replaceVoidedMatch);

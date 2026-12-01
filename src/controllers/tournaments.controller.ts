@@ -5158,7 +5158,7 @@ export async function maybeSeedKnockout(
  * listed; the change is refused when one of them has started (a bye that already moved its team on counts as
  * started once the match it fed has started). Not seeded yet → nothing to change (the draw seeds as before).
  */
-export async function knockoutChangeFor(tournamentId: string, override?: Map<string, Record<string, unknown> | null>):
+export async function knockoutChangeFor(tournamentId: string, override?: Map<string, Record<string, unknown> | null>, baseOverride?: Map<string, Record<string, unknown> | null>):
   Promise<{ seeded: boolean; plan: KoPlan | null; changed: string[]; refusal: string | null }> {
   const ko1 = (await allRows(() => supabase.from('matches')
     .select('id, team_a_id, team_b_id, team_a_name, team_b_name, status, winner_team_id, next_match_id, next_slot, voided_at')
@@ -5167,7 +5167,7 @@ export async function knockoutChangeFor(tournamentId: string, override?: Map<str
   if (!seeded) return { seeded, plan: null, changed: [], refusal: null };
   // The change's own effect: the first round planned without it and with it (a withdrawal since the draw, or
   // anything else that already moved the knockout, is in both and so changes nothing here).
-  const before = await maybeSeedKnockout(tournamentId, { plan: true });
+  const before = await maybeSeedKnockout(tournamentId, { plan: true, override: baseOverride }); // P2C-6: a match being corrected, as it stood
   const plan = await maybeSeedKnockout(tournamentId, { plan: true, override });
   const started = async (k: Record<string, any>) => {
     const bye = !!k.team_a_id !== !!k.team_b_id;

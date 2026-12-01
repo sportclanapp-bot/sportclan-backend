@@ -21,7 +21,7 @@ import { isTeamManager, isTeamCaptain, getTeamRole } from '../utils/teamAuth';
 import { computeTeamRecord } from '../utils/teamRecord';
 import { detectProfanity } from '../utils/profanity';
 
-function generateJoinCode(): string {
+export function generateJoinCode(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let out = '';
   for (let i = 0; i < 6; i++) out += chars[Math.floor(Math.random() * chars.length)];

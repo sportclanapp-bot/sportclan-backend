@@ -2,6 +2,7 @@ import { refuseDisbandedTeam, refuseEntryTeam, refuseClosedTeam } from '../utils
 import { Router } from 'express';
 import { guardIdParams } from '../middleware/uuidParams.middleware';
 import { getTeamHonours } from '../controllers/honours.controller';
+import { bulkPlayers } from '../controllers/bulkAdd.controller'; // P2C-1
 import { followTeam, unfollowTeam } from '../controllers/follows.controller';
 import {
   createTeam,
@@ -32,6 +33,7 @@ router.post('/', authenticateToken, createTeam);
 router.post('/join', authenticateToken, joinTeamByCode);
 router.get('/', authenticateToken, listTeams);
 router.get('/:id', authenticateToken, getTeam);
+router.post('/:id/bulk-players', authenticateToken, bulkPlayers); // P2C-1
 router.get('/:id/honours', authenticateToken, getTeamHonours); // Q51: a closed or disbanded team keeps its honours
 // E64-023: follow a team (its match results). The handler refuses a disbanded or someone else's private team;
 // unfollowing is always allowed.

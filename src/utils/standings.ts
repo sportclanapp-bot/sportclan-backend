@@ -195,9 +195,12 @@ export function parseOversNum(x: any): number | null {
 }
 
 /**
- * FF-NRR: overs as whole legal balls. `o.b` notation is exact (4.3 overs = 27
- * balls); a decimal-overs value (the ball digit 6 or more, e.g. 37.8333…) is
- * the nearest whole ball, as the chase's balls are (chaseBalls).
+ * FF-NRR: overs as whole legal balls. A value whose ball digit (the first
+ * decimal, rounded) is 6 or more is taken as decimal overs and becomes the
+ * nearest whole ball (37.8333… → 227, as the chase's balls are, chaseBalls);
+ * anything else is `o.b` notation, exact (4.3 overs = 27 balls). So a decimal
+ * value with a low ball digit reads as o.b: "37.1666" is 37.2 overs = 224 balls,
+ * not 223 (FF-L3-N3; the ambiguity parseOversNum always had — writers store o.b).
  */
 export function parseOversBalls(x: any): number | null {
   if (x == null) return null;
@@ -334,7 +337,7 @@ function fracOf(x: number): Frac | null {
   return { n: m[1] ? -n : n, d };
 }
 
-type NrrInputs = Partial<Pick<TeamStat, 'runsScored' | 'runsConceded' | 'ballsFaced' | 'ballsBowled' | 'oversFaced' | 'oversBowled' | 'nrr'>>;
+type NrrInputs = Partial<Pick<TeamStat, 'runsScored' | 'runsConceded' | 'ballsFaced' | 'ballsBowled' | 'oversFaced' | 'oversBowled'>>;
 
 /** The exact NRR from runs and balls (overs → nearest whole ball when no balls are given), or null with no overs. */
 function nrrFromInputs(s: NrrInputs): NrrFraction | null | undefined {
@@ -355,16 +358,12 @@ function nrrFromInputs(s: NrrInputs): NrrFraction | null | undefined {
 }
 
 /**
- * FF-NRR · a row's exact NRR: from its runs and balls; a row that carries only
- * the 3-decimal figure (no balls or overs) is that figure. null: no NRR.
+ * FF-NRR · a row's exact NRR, from its runs and balls (or overs). null: no NRR.
+ * FF-L3-N2: never from the 3-decimal `nrr` figure — a rounded value ranked as if
+ * it were exact is the bug this replaces; a row without balls or overs has none.
  */
 export function nrrExact(s: NrrInputs | null | undefined): NrrFraction | null {
-  if (!s) return null;
-  const fromInputs = nrrFromInputs(s);
-  if (fromInputs !== undefined) return fromInputs;
-  if (typeof s.nrr !== 'number') return null;
-  const v = fracOf(s.nrr);
-  return v ? { num: v.n, den: v.d } : null;
+  return s ? nrrFromInputs(s) ?? null : null;
 }
 
 /** FF-NRR · −1, 0 or 1 as exact NRR x is below, equal to or above y. */
@@ -386,7 +385,9 @@ export function nrrDisplay(x: NrrFraction): number {
 /**
  * FF-NRR · each team's place in exact-NRR order among `ids`, as a number that
  * orders and ties exactly as the fractions do (0 the lowest, equal rates equal);
- * −1 for a team with none (below every team that has one, a negative one included).
+ * −1 for a team with none (audit #60: below every team that has one, a negative
+ * one included). Teams that all lack one stay level, so a sport without overs
+ * (SC-376) falls straight through to the next step — goal difference for football.
  */
 function nrrRankKeys(ids: string[], rowOf: (id: string) => NrrInputs | null | undefined): Map<string, number> {
   const withRate = ids.map((id) => ({ id, x: nrrExact(rowOf(id)) })).filter((e): e is { id: string; x: NrrFraction } => e.x != null);
@@ -598,21 +599,14 @@ type ChessCriterion = 'buchholz' | 'sonneborn_berger' | 'buchholz_cut1' | 'buchh
 const CHESS_CRITERIA = new Set<Criterion>(['buchholz', 'sonneborn_berger', 'buchholz_cut1', 'buchholz_median', 'wins_black', 'games_black', 'progressive', 'aro', 'koya']);
 const isChessCriterion = (c: Criterion): c is ChessCriterion => CHESS_CRITERIA.has(c);
 
-const GLOBAL_CRITERION: Record<Exclude<Criterion, 'head_to_head' | 'fair_play' | 'points_diff_vs_next' | ChessCriterion | keyof typeof BETWEEN>, (s: TeamStat) => number> = {
+// FF-L3-N1: net run rate (score_rate) is not here — it orders by the exact
+// fractions (nrrRankKeys), never by a number read off a row, so no generic path
+// can fall back to the rounded figure.
+const GLOBAL_CRITERION: Record<Exclude<Criterion, 'head_to_head' | 'fair_play' | 'points_diff_vs_next' | 'score_rate' | ChessCriterion | keyof typeof BETWEEN>, (s: TeamStat) => number> = {
   points: (s) => s.points,
   wins: (s) => s.won,
   score_diff: (s) => s.diff,
   score_scored: (s) => s.scored,
-  // SC-376: NRR. Absent (non-cricket, or cricket with no overs recorded) reads
-  // as 0 for every team in the tie, which separates nobody, so the ladder falls
-  // straight through to score_diff — i.e. goal difference still decides
-  // football exactly as before.
-  // Audit #60: a team with no NRR (no match played to a result with overs —
-  // e.g. walkover wins only) ranks below every team that has one, a negative
-  // one included; teams that all lack one stay level (so non-cricket falls through).
-  // FF-NRR: the ladder (keyMapFor) and the best next-placed teams order by the
-  // EXACT rate (nrrRankKeys); this 3-decimal reading is not used to order.
-  score_rate: (s) => s.nrr ?? -Number.MAX_VALUE,
   // BUILD 4.2: scored ÷ conceded — volleyball's set ratio, table tennis's
   // game ratio. Nothing conceded reads as a very large ratio (or 0 with
   // nothing scored either), never a division by zero.
@@ -751,9 +745,18 @@ export function rankTeams(
  */
 export function rankTeamsDetailed(
   teamIds: string[], matches: GMatch[], tiebreakerRules?: any[], pts: PointsModel = DEFAULT_POINTS, extra: RankExtra = {},
-): { order: string[]; level: string[][]; byLot: string[][]; tiebreaks: Map<string, Array<{ key: string; value: number }>> } {
+): {
+  order: string[]; level: string[][]; byLot: string[][]; tiebreaks: Map<string, Array<{ key: string; value: number }>>;
+  /**
+   * FF-L3-N4: teams next to each other in the table that SHOW the same net run
+   * rate (3 decimals) but were put in order by the exact rate — each run in table
+   * order, best first — so the table can say why one sits above the other.
+   */
+  byExactNrr: string[][];
+} {
   const levelClusters: string[][] = [];
   const lotClusters: string[][] = [];
+  const exactNrrRuns: string[][] = [];
   const lotIndex = new Map((extra.lots ?? []).map((id, i) => [id, i]));
   const order = buildOrder(tiebreakerRules);
   const globalStats = computeStats(teamIds, matches, undefined, pts);
@@ -875,6 +878,18 @@ export function rankTeamsDetailed(
       else clusters.push([id]);
     }
     if (clusters.length === 1) return rec(ids, level + 1); // no separation → next criterion
+    // FF-L3-N4: neighbouring groups split by the exact net run rate that show the same 3 decimals.
+    if (order[level] === 'score_rate') {
+      const shown = (cl: string[]) => globalStats.get(cl[0]!)?.nrr ?? null; // one exact rate per cluster
+      let run: string[][] = [clusters[0]!];
+      const close = () => { if (run.length > 1) exactNrrRuns.push(run.flat()); };
+      for (const cl of clusters.slice(1)) {
+        const prev = shown(run[run.length - 1]!);
+        if (prev != null && shown(cl) === prev) run.push(cl);
+        else { close(); run = [cl]; }
+      }
+      close();
+    }
     // separated → re-rank each still-tied cluster from the top (H2H recomputed on
     // the smaller set). Terminates: every cluster is strictly smaller than ids.
     const out: string[] = [];
@@ -888,6 +903,8 @@ export function rankTeamsDetailed(
   levelClusters.sort((a, b) => (pos.get(a[0]!) ?? 0) - (pos.get(b[0]!) ?? 0));
   for (const cl of levelClusters) cl.sort((a, b) => (pos.get(a) ?? 0) - (pos.get(b) ?? 0));
   lotClusters.sort((a, b) => (pos.get(a[0]!) ?? 0) - (pos.get(b[0]!) ?? 0));
+  for (const r of exactNrrRuns) r.sort((a, b) => (pos.get(a) ?? 0) - (pos.get(b) ?? 0));
+  exactNrrRuns.sort((a, b) => (pos.get(a[0]!) ?? 0) - (pos.get(b[0]!) ?? 0));
   // N-R7-147 (SP-CHS-F02): each entry's value on every chess tie-break of the order
   // (Buchholz Cut-1, Buchholz, Sonneborn-Berger…), worked out over the whole field as
   // the ranking reads them, so the table can show why a player is above another.
@@ -897,7 +914,7 @@ export function rankTeamsDetailed(
     const maps = chessSteps.map((c) => [c, keyMapFor(c, teamIds)] as const);
     for (const id of teamIds) tiebreaks.set(id, maps.map(([c, m]) => ({ key: c, value: Math.round((m.get(id) ?? 0) * 100) / 100 })));
   }
-  return { order: ordered, level: levelClusters, byLot: lotClusters, tiebreaks };
+  return { order: ordered, level: levelClusters, byLot: lotClusters, tiebreaks, byExactNrr: exactNrrRuns };
 }
 
 // ── BUILD 4.5 · best next-placed teams across groups ─────────────────────────
@@ -935,7 +952,8 @@ export function openKnockoutPlaces(groupSizes: number[], qualifiersPerGroup: num
  * scores compare teams that met), and at the cut — the last team in and the first
  * one out — the criterion that split them ('lots' a draw of lots, 'order' neither).
  */
-export type BestPlacedWhy = { skipped?: string[]; cut?: { in: string; out: string; by: string } | null };
+/** FF-L3-N4: `cut.exact_nrr` — split on net run rate while both show the same 3 decimals (the exact rate decided). */
+export type BestPlacedWhy = { skipped?: string[]; cut?: { in: string; out: string; by: string; exact_nrr?: true } | null };
 
 export function bestPlacedAcrossGroups(
   rankedGroups: string[][], place: number, count: number, stats: Map<string, TeamStat>,
@@ -1000,11 +1018,10 @@ export function bestPlacedAcrossGroups(
     // N-R7-204 (SPP1-CRM-161): run rate is never left out for 'never met' — it is null only where a sport has none.
     why.skipped = top ? order.filter((c) => c !== 'score_rate' && value(top, c) == null) : [];
     const a = sorted[count - 1]; const b = sorted[count];
-    why.cut = a && b ? {
-      in: a, out: b,
-      by: order.find((c) => { const va = value(a, c); const vb = value(b, c); return va != null && vb != null && va !== vb; })
-        ?? ((lotIndex.get(a) ?? Infinity) !== (lotIndex.get(b) ?? Infinity) ? 'lots' : 'order'),
-    } : null;
+    const by = a && b ? order.find((c) => { const va = value(a, c); const vb = value(b, c); return va != null && vb != null && va !== vb; })
+      ?? ((lotIndex.get(a) ?? Infinity) !== (lotIndex.get(b) ?? Infinity) ? 'lots' : 'order') : null;
+    const shownLevel = by === 'score_rate' && stats.get(a!)?.nrr != null && stats.get(a!)?.nrr === stats.get(b!)?.nrr;
+    why.cut = a && b && by ? { in: a, out: b, by, ...(shownLevel ? { exact_nrr: true as const } : {}) } : null;
   }
   return sorted.slice(0, count);
 }

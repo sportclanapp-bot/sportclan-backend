@@ -13,6 +13,7 @@ import { writeSettings } from '../utils/settingsKeys';
 import { isUuid } from '../utils/uuid';
 import { isTournamentOrganiser } from '../utils/tournamentAuth';
 import { notifyUsers } from '../utils/notify';
+import { logChange } from '../utils/tournamentChanges';
 import { refreshParentOf } from '../utils/tournamentEvents';
 
 type M = { id: string; status: string; team_a_id: string | null; team_b_id: string | null; team_a_name: string | null; team_b_name: string | null; score_summary: unknown; voided_at: string | null };
@@ -69,6 +70,8 @@ export async function redraw(req: Request, res: Response) {
     const settings = (w.ok ? w.settings : unpaired({ ...(row.settings ?? {}) })) as Record<string, unknown>;
     if (settings.seeding === 'random') await supabase.from('tournament_entries').update({ seed: null }).eq('tournament_id', id);
     if (row.parent_id) await refreshParentOf(id);
+    // audit A7 (P2C-8 B): every fixture replaced is a fixture change — in the history for everyone
+    if (matches.length) await logChange({ tournament_id: id, kind: 'draw_remade', actor_id: userId, before: { count: matches.length } }); // the new draw follows (Generate fixtures)
     // Everyone entered hears it once.
     try {
       const ents = await allRows(() => supabase.from('tournament_entries').select('team_id').eq('tournament_id', id).eq('status', 'approved'));

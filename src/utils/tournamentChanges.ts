@@ -11,12 +11,14 @@ export type ChangeKind =
   | 'points_adjust' | 'points_adjust_removed' | 'team_replaced' | 'team_withdrawn' | 'settings_changed'
   | 'fixtures_moved' | 'tournament_postponed' | 'handover'
   // R1 phone run F-R1-18 (P2C-8: every change to entries, settings, officials and awards — organisers only)
-  | 'entry_added' | 'entry_answered' | 'entry_fee' | 'official_changed' | 'awards_changed';
+  | 'entry_added' | 'entry_answered' | 'entry_fee' | 'official_changed' | 'awards_changed'
+  // audit A7 (P2C-8 B): the draw made again replaces every fixture — a fixture change everyone sees
+  | 'draw_remade';
 
 /** Result and fixture changes — everyone sees them (P2C-8 B). */
 export const PUBLIC_KINDS: ReadonlySet<ChangeKind> = new Set<ChangeKind>([
   'result_correction', 'match_voided', 'match_restored', 'fixture_changed', 'running_late', 'points_adjust',
-  'points_adjust_removed', 'team_replaced', 'team_withdrawn', 'fixtures_moved', 'tournament_postponed',
+  'points_adjust_removed', 'team_replaced', 'team_withdrawn', 'fixtures_moved', 'tournament_postponed', 'draw_remade',
 ]);
 
 export async function logChange(row: {
@@ -46,13 +48,24 @@ const SETTING_LABELS: Record<string, string> = { name: 'name', venue: 'venue', s
   // F-R1-26: the keys inside `settings` too — the history showed "graceMinutes none → 15"
   graceMinutes: 'grace time (min)', restMinutes: 'rest between matches (min)', minPlayers: 'fewest players', thirdPlace: 'third-place match', playoffs: 'play-offs',
   tieFallback: 'tie decider', walkoverScore: 'walkover score', separateClubs: 'keep clubs apart', discipline: 'bans', waitlist: 'waitlist', squad: 'squads', entry: 'entries',
-  doubleElim: 'double elimination', category: 'category', swiss: 'Swiss rounds', box: 'box league', ladder: 'ladder' };
+  doubleElim: 'double elimination', category: 'category', swiss: 'Swiss rounds', box: 'box league', ladder: 'ladder',
+  // audit A7: the stream link (P2C-19) — the tournament's, or one match's
+  watch: 'Watch live link', watch_match: 'Watch live link' };
 /** A key with no label still reads as words ("someNewKey" → "some new key"), never as code. */
 const settingLabel = (k: string) => SETTING_LABELS[k] ?? k.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
 /** A setting's value in a few characters for the history line. */
 export function shortValue(v: unknown): string {
   if (v == null || v === '') return 'none';
-  if (typeof v === 'string') return v.length > 40 ? `${v.slice(0, 39)}…` : v;
+  if (typeof v === 'string') {
+    // audit A7 review: a link keeps its host and its end (two club videos share a long start)
+    const link = /^https?:\/\//i.test(v) ? v.replace(/^https?:\/\/(www\.)?/i, '') : null;
+    if (link) {
+      if (link.length <= 40) return link;
+      const parts = link.split('/').filter(Boolean); const host = parts[0]!.slice(0, 22); const last = parts.length > 1 ? parts[parts.length - 1]! : '';
+      return `${host}…/${last.length > 18 ? `…${last.slice(-17)}` : last}`;
+    }
+    return v.length > 40 ? `${v.slice(0, 39)}…` : v;
+  }
   if (typeof v === 'number' || typeof v === 'boolean') return String(v);
   const j = JSON.stringify(v);
   return j.length > 60 ? `${j.slice(0, 59)}…` : j;
@@ -79,7 +92,7 @@ export function changeText(r: Row, n: Names): string {
       if ('ground_label' in a && a.ground_label !== b.ground_label) parts.push(`${b.ground_label ?? 'no ground'} → ${a.ground_label ?? 'no ground'}`);
       if ('team_a_name' in a && (a.team_a_name !== b.team_a_name || a.team_b_name !== b.team_b_name)) parts.push(`teams ${b.team_a_name ?? 'TBD'} v ${b.team_b_name ?? 'TBD'} → ${a.team_a_name ?? 'TBD'} v ${a.team_b_name ?? 'TBD'}`);
       if ('winner_team_id' in a && a.winner_team_id !== b.winner_team_id) parts.push(a.winner_team_id ? `result set: ${n.team(a.winner_team_id)} won` : 'result cleared');
-      return `${vs}: ${parts.join(' · ') || 'changed'}${why}`;
+      return `${vs}: ${parts.join(' · ') || 'changed'}${why}${a.cause ? ` — after ${a.cause}` : ''}`; // audit A7: a knockout re-fill says why
     }
     case 'running_late': return `${r.after?.count ?? 'The'} match${r.after?.count === 1 ? '' : 'es'} moved ${r.after?.minutes ?? '?'} min later (running late)${why}`;
     case 'points_adjust': return `${n.team(r.after?.team_id)}: ${pts(Number(r.after?.points ?? 0))}${why}`;
@@ -89,7 +102,7 @@ export function changeText(r: Row, n: Names): string {
     case 'settings_changed': {
       // F-R1-18: before → after for each (older rows carry the keys only)
       const ch = Array.isArray(r.after?.changes) ? (r.after.changes as Array<{ key: string; before: unknown; after: unknown }>) : null;
-      if (ch?.length) return `Settings changed: ${ch.map((c) => `${settingLabel(c.key)} ${shortValue(c.before)} → ${shortValue(c.after)}`).join(' · ')}`;
+      if (ch?.length) return `${m ? `${vs}: ` : ''}Settings changed: ${ch.map((c) => `${settingLabel(c.key)} ${shortValue(c.before)} → ${shortValue(c.after)}`).join(' · ')}`;
       return `Settings changed: ${(Array.isArray(r.after?.keys) ? (r.after.keys as string[]).map(settingLabel) : []).join(', ') || 'rules'}`;
     }
     case 'entry_added': return `${n.team(r.after?.team_id)} ${r.after?.how === 'applied' ? 'applied' : r.after?.how === 'waitlist' ? 'joined the waitlist' : r.after?.how === 'open' ? 'entered' : 'added'}`;
@@ -105,6 +118,7 @@ export function changeText(r: Row, n: Names): string {
       return `Awards changed: ${b.length ? b.join(', ') : 'none'} → ${a.length ? a.join(', ') : 'none'}`;
     }
     case 'fixtures_moved': return `${r.after?.count ?? 'Some'} match${r.after?.count === 1 ? '' : 'es'} moved${r.after?.from ? ` from ${r.after.from}` : ''}${r.after?.to ? ` to ${r.after.to}` : ''}${why}`;
+    case 'draw_remade': return `The draw was cleared to be made again: ${r.before?.count === 1 ? 'its 1 fixture was' : `its ${r.before?.count ?? 'old'} fixtures were`} removed`;
     case 'tournament_postponed': return `Tournament postponed by ${r.after?.days ?? '?'} day${r.after?.days === 1 ? '' : 's'}${why}`;
     case 'handover':
       if (!r.closed_at) return 'Handover offered — waiting for an answer';

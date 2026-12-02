@@ -2919,6 +2919,8 @@ export async function addTournamentOrganiser(req: Request, res: Response) {
       body: `You were added as a co-organiser of "${t.name ?? 'a tournament'}".`,
       data: { tournamentId: id },
     }, { actorId: userId });
+    // audit A7 (P2C-8: officials and organisers — organisers-only history)
+    await logChange({ tournament_id: id, kind: 'official_changed', actor_id: userId, before: { role: 'co-organiser', name: null }, after: { role: 'co-organiser', name: target.name ?? null } });
 
     return res.json({ success: true, warning });
   } catch {
@@ -2944,7 +2946,11 @@ export async function removeTournamentOrganiser(req: Request, res: Response) {
       if (!auth.ok) return res.status(403).json({ error: 'Only the tournament creator can remove a co-organiser.' });
       viaAdmin = auth.viaAdmin;
     }
-    await deleteMatching('tournament_organisers', (q) => q.eq('tournament_id', id).eq('user_id', targetId), userId, 'removed as co-organiser'); // audit #25
+    const { data: gone } = isUuid(targetId) ? await supabase.from('users').select('name').eq('id', targetId).maybeSingle() : { data: null };
+    const del = await deleteMatching('tournament_organisers', (q) => q.eq('tournament_id', id).eq('user_id', targetId), userId, 'removed as co-organiser'); // audit #25
+    if (del.error) return res.status(500).json({ error: 'The co-organiser couldn’t be removed. Try again.' }); // audit A7 review: it said success
+    // audit A7 (P2C-8: organisers-only history) — only when someone was removed
+    if (del.count > 0) await logChange({ tournament_id: id, kind: 'official_changed', actor_id: userId, before: { role: 'co-organiser', name: (gone as { name?: string | null } | null)?.name ?? 'someone' }, after: { role: 'co-organiser', name: null } });
     if (viaAdmin) void logAdminAction(userId, 'remove_co_organiser', 'tournament', id, `removed co-organiser ${targetId}`);
     return res.json({ success: true });
   } catch {
@@ -3036,6 +3042,20 @@ export function decidedFields(m: { result_type?: string | null; score_summary?: 
   if (d) return { decided_by: d };
   return m.result_type === 'retired' || m.score_summary?.retired ? { retired: true } : {};
 }
+/** Audit A8: { matchId: [umpire, second umpire] } by name — every match (paged, no cap); a match with none is left out. */
+export async function onFieldUmpires(ms: Array<{ id: string; umpire_id?: string | null }>): Promise<Record<string, string[]>> {
+  const ids = ms.map((m) => m.id);
+  const seconds = ids.length ? await selectAllIn<{ match_id: string; user_id: string }>(ids, (c, f, to) => supabase.from('match_officials').select('match_id, user_id').in('match_id', c).eq('role', 'umpire_2').is('removed_at', null).order('id').range(f, to)) : [];
+  const people = [...new Set([...ms.map((m) => m.umpire_id).filter((u): u is string => !!u), ...seconds.map((x) => x.user_id)])];
+  const names = new Map((people.length ? await selectAllIn<{ id: string; name: string | null }>(people, (c, f, to) => supabase.from('users').select('id, name').in('id', c).order('id').range(f, to)) : []).map((u) => [u.id, u.name ?? 'An umpire']));
+  const out: Record<string, string[]> = {};
+  for (const m of ms) {
+    const list = [m.umpire_id, ...seconds.filter((x) => x.match_id === m.id).map((x) => x.user_id)].filter((u): u is string => !!u).map((u) => names.get(u) ?? 'An umpire');
+    if (list.length) out[m.id] = [...new Set(list)];
+  }
+  return out;
+}
+
 export async function getBracket(req: Request, res: Response) {
   const userId = req.userId;
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
@@ -3059,7 +3079,7 @@ export async function getBracket(req: Request, res: Response) {
       // SC-433: next_match_id / next_slot say where each winner goes. The offline
       // hub needs them to show the next round locally — without them it would
       // have to guess a bracket shape the server would then disagree with.
-      .select('id, team_a_name, team_b_name, team_a_id, team_b_id, score_summary, status, winner_team_id, scheduled_at, round, match_no, group_label, venue, ground_label, voided_at, next_match_id, next_slot, third_place, bracket, rules, loser_next_match_id, loser_next_slot, result_type, replaced_by')
+      .select('id, team_a_name, team_b_name, team_a_id, team_b_id, score_summary, status, winner_team_id, scheduled_at, round, match_no, group_label, venue, ground_label, voided_at, next_match_id, next_slot, third_place, bracket, rules, loser_next_match_id, loser_next_slot, result_type, replaced_by, umpire_id')
       .eq('tournament_id', id)
       .order('round', { ascending: true })
       .order('match_no', { ascending: true })
@@ -3203,7 +3223,10 @@ export async function getBracket(req: Request, res: Response) {
     // N-R7-376 (SIDE-C7-1): who withdrew — the app leaves a withdrawn semi-finalist who lost on a walkover off the podium.
     const { data: wd } = await supabase.from('tournament_entries').select('team_id').eq('tournament_id', id).eq('status', 'withdrawn');
     const withdrawn = ((wd ?? []) as Array<{ team_id: string | null }>).map((e) => e.team_id).filter((x): x is string => !!x);
-    return res.json({ tournament: { id: tournament.id, name: tournament.name, format: tournament.format, qualifying: !!settingsOf(tournament as { settings?: unknown }).qualifying, ...(de ? { double_elim: true } : {}) }, rounds, tags, withdrawn });
+    // Audit A8 (P2C-4 A: the order of play lists "ground, time, teams, umpire"): each match's on-field umpires by name —
+    // the match's umpire, then a second umpire — only when asked (?officials=1), so the bracket everyone reads stays as it was.
+    const umpires = String(req.query?.officials ?? '') === '1' ? await onFieldUmpires(matchesAll as Array<{ id: string; umpire_id?: string | null }>) : null;
+    return res.json({ tournament: { id: tournament.id, name: tournament.name, format: tournament.format, qualifying: !!settingsOf(tournament as { settings?: unknown }).qualifying, ...(de ? { double_elim: true } : {}) }, rounds, tags, withdrawn, ...(umpires ? { umpires } : {}) });
   } catch (e) {
     return res.status(500).json({ error: 'Internal server error' });
   }
@@ -5229,9 +5252,9 @@ export async function knockoutChangeFor(tournamentId: string, override?: Map<str
 }
 
 /** P2C-24 · re-fill the changed first-round matches (a bye's moved team taken back first); both sides are told. */
-export async function applyKnockoutChange(tournamentId: string, change: { plan: KoPlan | null; changed: string[] }): Promise<void> {
+export async function applyKnockoutChange(tournamentId: string, change: { plan: KoPlan | null; changed: string[] }, actorId: string | null = null, cause = 'a group result changed'): Promise<void> {
   for (const id of change.changed) {
-    const { data: k } = await supabase.from('matches').select('id, team_a_id, team_b_id, status, winner_team_id, next_match_id, next_slot').eq('id', id).maybeSingle();
+    const { data: k } = await supabase.from('matches').select('id, team_a_id, team_b_id, team_a_name, team_b_name, status, winner_team_id, next_match_id, next_slot').eq('id', id).maybeSingle();
     if (!k) continue;
     const was = [k.team_a_id, k.team_b_id].filter(Boolean) as string[];
     // a bye that moved its team on: take it back out of the next round (that match hasn't started — checked)
@@ -5247,6 +5270,13 @@ export async function applyKnockoutChange(tournamentId: string, change: { plan: 
       status: 'scheduled', winner_team_id: null, score_summary: {}, result_type: null,
     }).eq('id', id);
     if (!!a?.id !== !!b?.id) await resolveMatchWinner(id, (a?.id ?? b?.id) as string);
+    // audit A7 (P2C-8 B): the knockout fixture's teams changed — a fixture change everyone sees
+    // (the cause in its own field, not as a quoted reason — it isn't the organiser's words; nothing logged if the names stand)
+    const was2 = { team_a_name: (k as { team_a_name?: string | null }).team_a_name ?? null, team_b_name: (k as { team_b_name?: string | null }).team_b_name ?? null };
+    const now2 = { team_a_name: a?.name ?? (b ? 'BYE' : 'TBD'), team_b_name: b?.name ?? (a ? 'BYE' : 'TBD') };
+    if (was2.team_a_name !== now2.team_a_name || was2.team_b_name !== now2.team_b_name) {
+      await logChange({ tournament_id: tournamentId, kind: 'fixture_changed', actor_id: actorId, match_id: id, before: was2, after: { ...now2, cause } });
+    }
     const now = [a?.id, b?.id].filter(Boolean) as string[];
     const told = [...new Set([...was, ...now])];
     try {

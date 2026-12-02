@@ -5092,8 +5092,9 @@ export async function voidMatch(req: Request, res: Response) {
       await supabase.from('matches').update(sl.col === 'a' ? { team_a_id: null, team_a_name: 'TBD' } : { team_b_id: null, team_b_name: 'TBD' }).eq('id', sl.id);
     }
 
-    if (koChange?.changed.length && match.tournament_id) await applyKnockoutChange(match.tournament_id, koChange); // P2C-24
+    // audit A7 review: the void's own line first, then the knockout fixture it changed (the history reads newest first)
     if (match.tournament_id) await logChange({ tournament_id: match.tournament_id, kind: 'match_voided', actor_id: userId, match_id: id, reason }); // P2C-8
+    if (koChange?.changed.length && match.tournament_id) await applyKnockoutChange(match.tournament_id, koChange, userId, 'a group result was voided'); // P2C-24
     // Decision 27 Sep 2026: a voided final un-crowns its tournament.
     if (match.tournament_id) await recrownAfterVoidChange(id);
 
@@ -5216,7 +5217,7 @@ async function finishCorrection(matchId: string, corr: OpenCorrection, ko: { pla
     // the void window stays where the match first ended
     if (corr.before.match.completed_at) await supabase.from('matches').update({ completed_at: corr.before.match.completed_at }).eq('id', matchId);
     await supabase.from('tournament_changes').update({ closed_at: new Date().toISOString(), outcome: 'corrected', after: { winner_team_id: m.winner_team_id, result: resultWords(m), score_summary: m.score_summary } }).eq('id', corr.id);
-    if (ko?.changed.length) await applyKnockoutChange(corr.tournament_id, ko as never);
+    if (ko?.changed.length) await applyKnockoutChange(corr.tournament_id, ko as never, actorId, 'a group result was corrected');
     const { data: t } = await supabase.from('tournaments').select('id, status, format, settings, champion_team_id').eq('id', corr.tournament_id).maybeSingle();
     if (t?.status === 'completed' && (t.format === 'league' || t.format === 'round_robin') && !playoffsDrawn(t)) {
       const champ = await championOf(t.id);
@@ -5328,8 +5329,8 @@ export async function unvoidMatch(req: Request, res: Response) {
     }
 
     // …and a restored final crowns its winner again.
-    if (koBack?.changed.length && match.tournament_id) await applyKnockoutChange(match.tournament_id, koBack); // P2C-24
     if (match.tournament_id) await logChange({ tournament_id: match.tournament_id, kind: 'match_restored', actor_id: userId, match_id: id }); // P2C-8
+    if (koBack?.changed.length && match.tournament_id) await applyKnockoutChange(match.tournament_id, koBack, userId, 'a group result was restored'); // P2C-24 · audit A7
     if (match.tournament_id) await recrownAfterVoidChange(id);
 
     // SC-442 (M5/D3) · the same audience that heard about the void hears about

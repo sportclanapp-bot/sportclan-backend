@@ -1705,17 +1705,24 @@ export function discoveryCutoffIso(now: number = Date.now()): string {
  * one update with up to 1,000 ids in its address could be refused as a whole,
  * and then nothing was ever swept. Returns how many were changed.
  */
-async function abandonInChunks(ids: string[], opts: { note?: boolean } = {}): Promise<number> {
+async function abandonInChunks(ids: string[], opts: { note?: boolean; guard?: { status: 'live' | 'scheduled'; before: string; column: 'updated_at' | 'scheduled_at' } } = {}): Promise<number> {
   let n = 0;
   for (let i = 0; i < ids.length; i += IN_CHUNK) {
-    const { data } = await supabase
+    let upd = supabase
       .from('matches')
       .update({ status: 'abandoned', updated_at: new Date().toISOString() })
-      .in('id', ids.slice(i, i + IN_CHUNK))
-      .select('id');
+      .in('id', ids.slice(i, i + IN_CHUNK));
+    // P2C-28 review: only a match still as the sweep found it — one resumed or finished meanwhile stays
+    if (opts.guard) upd = upd.eq('status', opts.guard.status).lt(opts.guard.column, opts.guard.before);
+    const { data } = await upd.select('id, sport_id');
     n += (data ?? []).length;
     // N-R7-S173: a live match the sweep abandons gets the abandon line, as the pad's Abandon writes.
     if (opts.note && data?.length) await writeAbandonNotes((data as Array<{ id: string }>).map((r) => ({ match_id: r.id })), null);
+    // P2C-28 (Dipak: A): the play in any match the sweeps end counts in the profiles (cricket; nothing without a ball)
+    for (const r of (data ?? []) as Array<{ id: string; sport_id: string | null }>) {
+      if (normSportSlug((await getSport(r.sport_id as string))?.slug) !== 'cricket') continue;
+      try { await writeCricketInningsStats(r.id); } catch { /* best effort */ }
+    }
   }
   return n;
 }
@@ -1808,12 +1815,22 @@ export async function sweepStaleLiveMatches(deps: {
   const outcomeOf = deps.outcome ?? staleOutcomeOf;
   const complete = deps.complete ?? completeStale;
   const cutoff = new Date(Date.now() - STALE_LIVE_HOURS * 3600_000).toISOString();
-  const { data: stale, error } = await supabase
-    .from('matches')
-    .select('id, tournament_id')
-    .eq('status', 'live')
-    .lt('updated_at', cutoff);
-  if (error || !stale || stale.length === 0) return { abandoned: 0, completed: 0 };
+  // Audit A14 (2 Dec 2026): every stale match, a page at a time (no cap). One read stopped at 1,000 rows in no order;
+  // tournament fixtures (never abandoned here) could fill it for good, so the casual matches behind them were never swept.
+  let stale: Array<{ id: string; tournament_id: string | null }>;
+  try {
+    // P2C-28 review (cost): a tournament fixture is the organiser's to finish and never abandoned here; it is checked
+    // for a result its own rules decide while it is newly idle (up to a day past the cutoff — 24 hourly chances).
+    // Untouched since, its balls haven't changed, so the answer can't either; touched again, it is newly idle again.
+    const window = new Date(Date.now() - (STALE_LIVE_HOURS + 24) * 3600_000).toISOString();
+    stale = await allRows<{ id: string; tournament_id: string | null }>(() => supabase
+      .from('matches')
+      .select('id, tournament_id')
+      .eq('status', 'live')
+      .lt('updated_at', cutoff)
+      .or(`tournament_id.is.null,updated_at.gt.${window}`));
+  } catch { return { abandoned: 0, completed: 0 }; }
+  if (stale.length === 0) return { abandoned: 0, completed: 0 };
   // F191: a match its own rules say is decided is ENDED with that result (it was abandoned and
   // the result lost). An undecided casual match is abandoned as before. Audit #52: an undecided
   // tournament fixture is its organiser's to finish (abandoning it left the bracket stuck).
@@ -1824,7 +1841,7 @@ export async function sweepStaleLiveMatches(deps: {
     if (outcome && (await complete(row.id, outcome).catch(() => false))) { completed += 1; continue; }
     if (!row.tournament_id) abandon.push(row.id);
   }
-  return { abandoned: abandon.length ? await abandonInChunks(abandon, { note: true }) : 0, completed };
+  return { abandoned: abandon.length ? await abandonInChunks(abandon, { note: true, guard: { status: 'live', column: 'updated_at', before: cutoff } }) : 0, completed };
 }
 
 /** E64-016: a match sent to "Replay the rest" after `cutoffIso` (it waits for its replay, from the decision). */
@@ -1850,21 +1867,25 @@ export function replayDecidedSince(ss: { decision?: { kind?: string; at?: string
  */
 export async function sweepUnplayedScheduledMatches(): Promise<{ abandoned: number }> {
   const cutoff = new Date(Date.now() - UNPLAYED_ABANDON_HOURS * 3600_000).toISOString();
-  const { data: stale, error } = await supabase
-    .from('matches')
-    .select('id, score_summary')
-    .eq('status', 'scheduled')
-    .lt('scheduled_at', cutoff)
-    // Audit #52: never a tournament fixture — a tournament running late still
-    // plays it (it waits for its teams, or for the organiser to reschedule).
-    .is('tournament_id', null);
-  if (error || !stale || stale.length === 0) return { abandoned: 0 };
+  // Audit A14: every page (one read stopped at 1,000 rows).
+  let stale: Array<{ id: string; score_summary?: unknown }>;
+  try {
+    stale = await allRows<{ id: string; score_summary?: unknown }>(() => supabase
+      .from('matches')
+      .select('id, score_summary')
+      .eq('status', 'scheduled')
+      .lt('scheduled_at', cutoff)
+      // Audit #52: never a tournament fixture — a tournament running late still
+      // plays it (it waits for its teams, or for the organiser to reschedule).
+      .is('tournament_id', null));
+  } catch { return { abandoned: 0 }; }
+  if (stale.length === 0) return { abandoned: 0 };
   // E64-016: "Replay the rest" keeps the match's own (past) slot now, so a replay counts its 48 h
   // from the decision (Audit #57: it was swept straight back to abandoned).
   const ids = (stale as Array<{ id: string; score_summary?: { decision?: { kind?: string; at?: string } } | null }>)
     .filter((m) => !replayDecidedSince(m.score_summary, cutoff)).map((m) => m.id);
   if (ids.length === 0) return { abandoned: 0 };
-  return { abandoned: await abandonInChunks(ids) };
+  return { abandoned: await abandonInChunks(ids, { guard: { status: 'scheduled', column: 'scheduled_at', before: cutoff } }) }; // P2C-28 review: only if still unplayed
 }
 
 
@@ -3329,6 +3350,10 @@ export async function abandonMatch(req: Request, res: Response) {
       .select('*')
       .single();
     if (error) return res.status(500).json({ error: sanitizeError(error) });
+    // P2C-28 (Dipak, 2 Dec 2026: A, as ICC): a cricket match abandoned after a ball was bowled counts in the players'
+    // profiles too (career runs / wickets / figures) — its per-innings rows, as a finished match writes them. No ball
+    // bowled → nothing written (writeCricketInningsStats checks). Best effort: the abandon stands.
+    try { await writeCricketInningsStats(id); } catch (e) { console.error('abandon innings_stats failed:', e instanceof Error ? e.message : e); }
 
     // N-R7-120: the timeline ends with the abandon in words (it ended on the last point). A note,
     // so no score, stat or standings reader counts it. Best-effort: the abandon itself stands.

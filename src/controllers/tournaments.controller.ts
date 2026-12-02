@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import { logChange } from '../utils/tournamentChanges'; // P2C-8
+import { writeCricketInningsStats } from './scoring.controller'; // P2C-28
 import { inBackground } from '../utils/background';
 import { matchSideNames } from '../utils/matchNames';
 import { sportKeyOf, storedPoints, pointsPresetFor, type TournamentSettings, type Replacement, type PointAdjustment } from '../utils/tournamentSettings';
@@ -2716,6 +2717,8 @@ export async function cancelTournamentSideEffects(
     .eq('tournament_id', tournamentId)
     .in('status', ['scheduled', 'live']);
   if ((live ?? []).length) await writeAbandonNotes((live as Array<{ id: string }>).map((m) => ({ match_id: m.id })), actorId);
+  // P2C-28 (Dipak: A): the play in a match the cancel ends counts in the players' profiles, as an abandon's
+  for (const m of (live ?? []) as Array<{ id: string }>) { try { await writeCricketInningsStats(m.id); } catch { /* best effort */ } }
 
   // (b) Notify the captain of every still-registered team.
   const entries = await allRows(() => supabase
@@ -4997,6 +5000,7 @@ export async function walkoverOnWithdraw(tournamentId: string, teamId: string): 
       // half-way rule doesn't count it as a no-result played on the field.
       await supabase.from('matches').update({ status: 'abandoned', score_summary: { ...((mt.score_summary as object) ?? {}), withdrawnBoth: true }, updated_at: now }).eq('id', mt.id);
       if (mt.status === 'live') await writeAbandonNotes([{ match_id: mt.id }], null); // N-R7-S173
+      if (mt.status === 'live') { try { await writeCricketInningsStats(mt.id); } catch { /* best effort */ } } // P2C-28: its play counts
       continue;
     }
     // Walkover: opponent wins the forfeited match and advances. BUILD 3.21: a
@@ -5014,6 +5018,7 @@ export async function walkoverOnWithdraw(tournamentId: string, teamId: string): 
     if (mt.status === 'live') {
       const { data: members } = await supabase.from('team_members').select('user_id').eq('team_id', opponentId);
       await writeAbandonNotes([{ match_id: mt.id, walkover_side: opponentId === mt.team_a_id ? 'A' : 'B', walkover_one: (members ?? []).length === 1 }], null);
+      try { await writeCricketInningsStats(mt.id); } catch { /* best effort */ } // P2C-28: the play before the withdrawal counts
     }
     await advanceTournamentWinner(mt.id);
   }

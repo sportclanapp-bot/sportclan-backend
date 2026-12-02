@@ -57,6 +57,16 @@ interface Tally {
   best: { w: number; r: number } | null;
 }
 
+/**
+ * P2C-28 (Dipak, 2 Dec 2026: A, as ICC) · a ball was bowled in this match: some player faced a ball, or bowled one
+ * (a wide counts — its runs go on the bowler). An abandoned match with a ball bowled counts in every stat (leaders,
+ * awards, profiles); one abandoned before a ball counts nowhere.
+ */
+export function ballBowled(players: Record<string, Partial<PlayerLine>> | null | undefined): boolean {
+  if (!players || typeof players !== 'object') return false;
+  return Object.values(players).some((p) => n(p?.balls) > 0 || n(p?.bowl_balls) > 0 || n(p?.bowl_runs) > 0);
+}
+
 export function tournamentLeaders(
   matches: LeaderMatch[], statsRows: StatsRow[], teamNames: Record<string, string>,
   /**

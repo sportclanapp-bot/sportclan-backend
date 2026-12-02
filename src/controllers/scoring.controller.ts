@@ -2406,9 +2406,8 @@ export async function writeCricketInningsStats(matchId: string): Promise<void> {
   const { data: match } = await supabase
     .from('matches').select('sport_id, team_a_id, team_b_id').eq('id', matchId).maybeSingle();
   if (!match) return;
-  const { data: sportRow } = await supabase
-    .from('sports').select('slug').eq('id', match.sport_id).maybeSingle();
-  if ((sportRow?.slug ?? '') !== 'cricket') return;
+  // P2C-28 review: the cached sport (the sweeps call this for every match they end)
+  if (normSportSlug((await getSport(match.sport_id as string))?.slug) !== 'cricket') return;
   const events = await matchEventsAll<{ event_type: string; payload: any }>(matchId, 'event_type, payload'); // audit #38
   if (events.length === 0) return;
 
@@ -2437,6 +2436,16 @@ export async function writeCricketInningsStats(matchId: string): Promise<void> {
     runouts: line.runouts,
     stumpings: line.stumpings,
   }));
+  // P2C-28 review: this is now also written at an abandon, and an abandoned match can come back (Replay the rest)
+  // and change (a wicket moved to another bowler, balls undone). The match's rows are REPLACED: a player no longer
+  // in its balls has their old row zeroed (never deleted — no hard deletes), so nothing is counted twice.
+  const keep = new Set(rows.map((r) => `${r.user_id}|${r.innings_number}`));
+  const { data: had } = await supabase.from('innings_stats').select('id, user_id, innings_number').eq('match_id', matchId);
+  const stale = ((had ?? []) as Array<{ id: string; user_id: string; innings_number: number }>).filter((h) => !keep.has(`${h.user_id}|${h.innings_number}`)).map((h) => h.id);
+  if (stale.length) {
+    await supabase.from('innings_stats').update({ runs: 0, balls_faced: 0, fours: 0, sixes: 0, is_out: false, dismissal_type: null, bowling_overs: 0, bowling_runs: 0, bowling_wickets: 0, bowling_maidens: 0, catches: 0, runouts: 0, stumpings: 0 }).in('id', stale);
+  }
+  // a match abandoned before a ball has no player lines (they come from the balls), so it writes nothing
   if (rows.length === 0) return;
   await supabase
     .from('innings_stats')

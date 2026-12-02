@@ -1,3 +1,4 @@
+import { ballBowled } from '../utils/tournamentLeaders'; // P2C-28
 import { inBackground } from '../utils/background';
 import { matchReminderBody } from '../utils/matchReminder';
 import { formatTimeIst } from '../utils/scheduleFixtures';
@@ -1771,6 +1772,15 @@ export async function getSportProfile(req: Request, res: Response) {
     // Tennis fell through and its serve/point sportStats were silently omitted.
     const slug = (sportRow?.slug ?? '').toLowerCase().replace(/[-_\s]/g, '');
 
+    // P2C-28 (Dipak, 2 Dec 2026: A): an abandoned match where a ball was bowled counts in the career figures too. Its
+    // per-innings rows exist only then (written at the abandon), so the abandoned matches the player was in are added
+    // to the ones on record (not voided — a voided one counts nowhere).
+    const abandonedP = slug === 'cricket'
+      ? allRows<any>(() => supabase.from('match_participants')
+        .select('match_id, match:matches!inner(id, voided_at, sport_id, status, players:score_summary->players)')
+        .eq('user_id', id).is('match.voided_at', null).eq('match.sport_id', sportId).eq('match.status', 'abandoned'))
+      : Promise.resolve([] as any[]);
+    abandonedP.catch(() => undefined);
     const inningsP = slug === 'cricket'
       ? allRows<any>(() => supabase
         .from('innings_stats')
@@ -1800,7 +1810,10 @@ export async function getSportProfile(req: Request, res: Response) {
       // Oct 2026: every match (it read the first 500).
       // Item 23 (25 Nov 2026): by the player, and the matches picked here (it was the match ids 150 at a
       // time, one read after another). Read while the match list is.
-      const onRecord = new Set(matchIds);
+      // P2C-28: an abandoned match counts once a ball was bowled (the rule leaders use); a failed read leaves them out, not the profile
+      const abandonedPlayed = ((await abandonedP.catch(() => [])) as Array<{ match_id: string; match?: { players?: Record<string, never> | null } | null }>)
+        .filter((p) => ballBowled(p.match?.players ?? null)).map((p) => p.match_id);
+      const onRecord = new Set([...matchIds, ...abandonedPlayed]); // P2C-28
       const innings = (await inningsP).filter((i) => onRecord.has(i.match_id));
 
       if (innings && innings.length > 0) {

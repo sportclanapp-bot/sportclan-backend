@@ -12,7 +12,8 @@ jest.mock('../utils/supabase', () => {
   const start = (t: string) => {
     const q: string[] = [`from:${t}`]; mockLog.push(q);
     const chain: any = {};
-    for (const m of ['select', 'in', 'eq', 'is', 'lt', 'update', 'order', 'limit']) chain[m] = jest.fn((...a: unknown[]) => { q.push(`${m}:${JSON.stringify(a)}`); return chain; });
+    // A14: the stale read is paged (range) and windowed (or)
+    for (const m of ['select', 'in', 'eq', 'is', 'lt', 'update', 'order', 'limit', 'or', 'range']) chain[m] = jest.fn((...a: unknown[]) => { q.push(`${m}:${JSON.stringify(a)}`); return chain; });
     chain.then = (ok: (v: unknown) => unknown) => Promise.resolve(ok({ data: q.some((c) => c.startsWith('update:')) ? [{ id: 'x' }] : mockRows, error: null }));
     return chain;
   };

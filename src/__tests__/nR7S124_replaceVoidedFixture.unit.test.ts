@@ -113,7 +113,7 @@ test('the bracket leaves out a replaced fixture; the route is wired', () => {
   const src = fs.readFileSync(path.join(__dirname, '../controllers/tournaments.controller.ts'), 'utf8');
   const b = src.slice(src.indexOf('export async function getBracket'), src.indexOf('export async function joinByCode'));
   // the bracket's own matches query carries replaced_by and drops the replaced original (no second query)
-  expect(b).toMatch(/result_type, replaced_by'\)/);
+  expect(b).toMatch(/result_type, replaced_by, umpire_id'\)/); // + umpire_id (audit A8)
   expect(b).toMatch(/filter\(\(m: any\) => !m\.replaced_by\)/);
   expect(fs.readFileSync(path.join(__dirname, '../routes/matches.routes.ts'), 'utf8')).toMatch(/'\/:id\/replace', authenticateToken, replaceVoidedMatch/);
 });

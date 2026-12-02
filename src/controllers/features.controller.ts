@@ -33,7 +33,7 @@ import { isUuid } from '../utils/uuid';
 import { getSport, normSportSlug } from '../utils/sportCache';
 import { sportTerms } from '../utils/sportTerms';
 import { officialRoleLabel } from '../utils/officialRoleLabel';
-import { LEADER_STATS, leaderUserIds, tournamentLeaders, type LeaderMatch, type StatsRow, type LeaderStat } from '../utils/tournamentLeaders';
+import { LEADER_STATS, leaderUserIds, tournamentLeaders, type LeaderMatch, type StatsRow, type LeaderStat, ballBowled } from '../utils/tournamentLeaders';
 
 // ────────────────────────────────────────────────────────────────────────────
 // TOURNAMENT STANDINGS — points table with 3/1/0 scoring + NRR for cricket
@@ -402,7 +402,7 @@ export async function loadLeaders(id: string): Promise<null | {
   // R1 run F-R1-11 (AD-16, ICC): a no-result match where play happened (a ball bowled) keeps its players' runs and
   // wickets — the result is still a no-result in the table; a walkover or a no-result before a ball adds nothing.
   const nrWithPlay = ((matches ?? []) as unknown as Array<{ id: string; team_a_id: string | null; team_b_id: string | null; winner_team_id: string | null; status?: string; players?: LeaderMatch['players'] }>)
-    .filter((m) => m.status === 'abandoned' && !m.winner_team_id && !!m.players && Object.keys(m.players).length > 0);
+    .filter((m) => m.status === 'abandoned' && ballBowled(m.players)); // P2C-28 (Dipak: A): any abandoned match with a ball bowled — a knockout one decided on a rule too
   const leaderMatches = [...played.filter((m) => !unplayed(m)), ...nrWithPlay].map((m) => ({ id: m.id, team_a_id: m.team_a_id, team_b_id: m.team_b_id, players: m.players ?? null }));
   const leaders = tournamentLeaders(leaderMatches, statsRows, Object.fromEntries(teamMap) as Record<string, string>, await leaderAccounts(leaderUserIds(leaderMatches, statsRows)));
   const performers = LEADER_STATS.flatMap((st) => leaders[st]);

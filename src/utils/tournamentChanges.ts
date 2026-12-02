@@ -102,7 +102,7 @@ export function changeText(r: Row, n: Names): string {
     case 'settings_changed': {
       // F-R1-18: before → after for each (older rows carry the keys only)
       const ch = Array.isArray(r.after?.changes) ? (r.after.changes as Array<{ key: string; before: unknown; after: unknown }>) : null;
-      if (ch?.length) return `${m ? `${vs}: ` : ''}Settings changed: ${ch.map((c) => `${settingLabel(c.key)} ${shortValue(c.before)} → ${shortValue(c.after)}`).join(' · ')}`;
+      if (ch?.length) return `${r.match_id && m ? `${vs}: ` : ''}Settings changed: ${ch.map((c) => `${settingLabel(c.key)} ${shortValue(c.before)} → ${shortValue(c.after)}`).join(' · ')}`;
       return `Settings changed: ${(Array.isArray(r.after?.keys) ? (r.after.keys as string[]).map(settingLabel) : []).join(', ') || 'rules'}`;
     }
     case 'entry_added': return `${n.team(r.after?.team_id)} ${r.after?.how === 'applied' ? 'applied' : r.after?.how === 'waitlist' ? 'joined the waitlist' : r.after?.how === 'open' ? 'entered' : 'added'}`;

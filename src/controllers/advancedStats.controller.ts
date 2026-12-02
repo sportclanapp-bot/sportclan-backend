@@ -386,7 +386,9 @@ export async function getTeamInsights(req: Request, res: Response) {
 
     // Top scorers / wicket-takers — cricket only (innings_stats). Attribute to
     // THIS team: innings in this team's matches, by CURRENT team members.
-    const matchIds = matches.map((m) => m.id as string);
+    // P2C-28 (Dipak: A): every match played — an abandoned one with play too (its rows exist only then), not only
+    // those the W/L record keeps (it keeps an abandoned match only with a winner)
+    const matchIds = rows.map((m) => m.id as string);
     const { data: members } = await supabase.from('team_members').select('user_id').eq('team_id', teamId);
     const memberIds = new Set((members ?? []).map((x) => x.user_id as string));
     let cricket = false;

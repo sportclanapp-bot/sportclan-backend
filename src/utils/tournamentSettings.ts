@@ -54,12 +54,16 @@ const tpl = (win: number, draw: number, loss: number, extra: Partial<PointsTempl
   win, draw, loss, noResult: null, walkoverWin: null, walkoverLoss: null, sets: null, ...extra,
 });
 
+/** P2C-27 · the formats whose table matches can be set to go to a super over when tied. */
+export const TIED_MATCH_FORMATS: ReadonlySet<string> = new Set(['league', 'round_robin', 'groups_knockout']);
 /** Stage 16 · HK1: the sports whose level league match can be decided by a tie-break (a shoot-out; cricket's super over). */
 export const SHOOTOUT_POINT_SPORTS: ReadonlySet<string> = new Set(['cricket', 'football', 'hockey']);
 /**
  * F149 (launch test plan): the sports whose tie-break points can ever count — a cricket super over is
  * played only in a knockout or a series game, never in the league or group matches a table counts.
  * The form offers these; the server still takes cricket's (older apps send them), which count for nothing.
+ * P2C-27 (3 Dec 2026): cricket's count too once a tournament sends a tied league match to a super over
+ * (settings.tiedMatch) — the form offers them then (the app's own list).
  */
 export const SHOOTOUT_POINTS_OFFERED: ReadonlySet<string> = new Set(['football', 'hockey']);
 
@@ -491,6 +495,12 @@ export type TournamentSettings = {
   minPlayers?: number;
   /** Cricket gap 9 · a tied knockout with no (more) super over possible goes to the higher seed / group finisher ('seed', the default when absent), more boundaries, or a toss. */
   tieFallback?: 'seed' | 'boundaries' | 'toss';
+  /**
+   * P2C-27 (Dipak, 3 Dec 2026: A) · cricket: a league / round robin / group match that ends level goes to a super over
+   * ('super_over'; the winner and loser get the points' super-over win / loss — blank = a win / loss), NRR from the main
+   * match only. Absent = a tie (each side the tie points), as before. Fixed once results are in.
+   */
+  tiedMatch?: 'super_over';
   /**
    * Badminton gap 6 · BWF GCR: when a player withdraws or retires during the
    * group stage, all their group results are deleted ('delete'). Absent or
@@ -938,7 +948,7 @@ export function settingsOf(t: { settings?: unknown } | null | undefined): Tourna
   return (s && typeof s === 'object' && !Array.isArray(s) ? s : { v: 1 }) as TournamentSettings;
 }
 
-const KNOWN_KEYS = new Set(['v', 'points', 'bestThirds', 'seeding', 'walkoverScore', 'restMinutes', 'playDays', 'entry', 'thirdPlace', 'separateClubs', 'category', 'swiss', 'graceMinutes', 'minPlayers', 'tieFallback', 'withdrawnResults', 'awards', 'lots', 'deciders', 'bestNext', 'discipline', 'squad', 'waitlist', 'qualifying', 'consolation', 'ladder', 'box', 'directSeeds', 'doubleElim', 'genderMarks', 'replacements', 'pointAdjustments', 'playoffs', 'postponed', 'upi', 'watch']); // Stage 14 follow-up: genderMarks (kept as stored; written by its own endpoint)
+const KNOWN_KEYS = new Set(['v', 'tiedMatch', 'points', 'bestThirds', 'seeding', 'walkoverScore', 'restMinutes', 'playDays', 'entry', 'thirdPlace', 'separateClubs', 'category', 'swiss', 'graceMinutes', 'minPlayers', 'tieFallback', 'withdrawnResults', 'awards', 'lots', 'deciders', 'bestNext', 'discipline', 'squad', 'waitlist', 'qualifying', 'consolation', 'ladder', 'box', 'directSeeds', 'doubleElim', 'genderMarks', 'replacements', 'pointAdjustments', 'playoffs', 'postponed', 'upi', 'watch']); // Stage 14 follow-up: genderMarks (kept as stored; written by its own endpoint)
 
 /** Why a settings object (whole, or a partial edit of one) can't be stored. */
 export function settingsRefusal(sport: string | null | undefined, format: string | null | undefined, s: unknown): Refusal | null {
@@ -964,6 +974,10 @@ export function settingsRefusal(sport: string | null | undefined, format: string
   // 0 clears a rule (an edit), like the rest.
   if (o.graceMinutes != null && o.graceMinutes !== 0 && !whole(o.graceMinutes, GRACE_MINUTES)) return refuse('The grace time must be a whole number of minutes.');
   if (o.tieFallback != null && o.tieFallback !== 'seed' && o.tieFallback !== 'boundaries' && o.tieFallback !== 'toss') return refuse('A tied knockout goes to the higher seed, more boundaries or a toss.');
+  // P2C-27: a tied league match — a tie ('tie', stored as nothing) or a super over (cricket's table formats)
+  if (o.tiedMatch != null && o.tiedMatch !== 'tie' && o.tiedMatch !== 'super_over') return refuse('A tied league match is a tie or goes to a super over.');
+  if (o.tiedMatch === 'super_over' && sportKeyOf(sport) !== 'cricket') return refuse('A super over for a tied match is cricket’s.');
+  if (o.tiedMatch === 'super_over' && format != null && !TIED_MATCH_FORMATS.has(format)) return refuse('A super over for a tied league match is for a league, a round robin or groups.');
   if (o.upi != null) { // P2C-17
     const u = o.upi as { vpa?: unknown; payee?: unknown; qr?: unknown };
     if (typeof u !== 'object' || Array.isArray(u)) return refuse('A UPI ID looks like name@bank.');
@@ -1116,6 +1130,10 @@ export function storedSettings(s: Record<string, any> | null | undefined, curren
   if ('tieFallback' in s) {
     if (s.tieFallback && s.tieFallback !== 'seed') out.tieFallback = s.tieFallback;
     else delete out.tieFallback;
+  }
+  if ('tiedMatch' in s) { // P2C-27: a tie is the default, so only a super over is stored
+    if ((s as { tiedMatch?: unknown }).tiedMatch === 'super_over') out.tiedMatch = 'super_over';
+    else delete out.tiedMatch;
   }
   // Gap 6: the walkover rule (null or 0 clears it).
   for (const k of ['graceMinutes', 'minPlayers'] as const) {

@@ -38,7 +38,7 @@ import { isSportInactive } from '../utils/sports';
 import { formatSlotIst } from '../utils/scheduleFixtures';
 
 export const REASON_MAX = 200;
-const COLS = 'id, sport_id, tournament_id, created_by, umpire_id, scorer_id, status, is_ranked, round, group_label, next_match_id, next_slot, winner_team_id, bracket, team_a_id, team_b_id, team_a_name, team_b_name, format, overs, rules, score_summary, voided_at, scheduled_at';
+const COLS = 'id, sport_id, tournament_id, created_by, umpire_id, scorer_id, status, is_ranked, round, group_label, next_match_id, next_slot, loser_next_match_id, loser_next_slot, winner_team_id, bracket, team_a_id, team_b_id, team_a_name, team_b_name, format, overs, rules, score_summary, voided_at, scheduled_at';
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
 
@@ -120,14 +120,21 @@ export async function decideMatch(req: Request, res: Response) {
       update = { status: 'scheduled', winner_team_id: null, result_type: null, score_summary: ss, scheduled_at: at ?? m.scheduled_at ?? null, called_at: null };
       // Audit #57: a knockout winner already moved on comes back out of the next
       // round (which mustn't have started) — the match is being played again.
-      if (bracket && m.next_match_id && m.winner_team_id) {
-        const { data: child } = await supabase.from('matches').select('id, status, team_a_id, team_b_id').eq('id', m.next_match_id).maybeSingle();
+      // Re-audit R3-7 review: so does its loser where a loser goes on (an IPL Qualifier 1's loser to Qualifier 2, a
+      // double elimination's to the losers' bracket) — left there, a replay won by the other side put one team in two
+      // slots. Both next matches are checked first (L3 #2 SF-3: a refusal after the winner's slot was emptied left the
+      // winner out of the Final), then both slots cleared.
+      if (bracket && m.winner_team_id) {
+        const { data: child } = m.next_match_id ? await supabase.from('matches').select('id, status, team_a_id, team_b_id').eq('id', m.next_match_id).maybeSingle() : { data: null };
         const c = child as { id: string; status: string; team_a_id: string | null; team_b_id: string | null } | null;
-        if (c && c.status !== 'scheduled') return res.status(409).json({ error: 'The next round has already started — it can’t be replayed now.', code: 'NEXT_ROUND_STARTED' });
+        const { data: lc } = m.loser_next_match_id && m.loser_next_slot ? await supabase.from('matches').select('id, status').eq('id', m.loser_next_match_id).maybeSingle() : { data: null };
+        const l = lc as { id: string; status: string } | null;
+        if ((c && c.status !== 'scheduled') || (l && l.status !== 'scheduled')) return res.status(409).json({ error: 'The next round has already started — it can’t be replayed now.', code: 'NEXT_ROUND_STARTED' });
         if (c) {
           const slotA = m.next_slot === 'A' || (m.next_slot == null && c.team_a_id === m.winner_team_id);
           await supabase.from('matches').update(slotA ? { team_a_id: null, team_a_name: 'TBD' } : { team_b_id: null, team_b_name: 'TBD' }).eq('id', c.id);
         }
+        if (l) await supabase.from('matches').update(m.loser_next_slot === 'A' ? { team_a_id: null, team_a_name: 'TBD' } : { team_b_id: null, team_b_name: 'TBD' }).eq('id', l.id).eq('status', 'scheduled');
       }
     } else if (body.decision === 'stands') {
       const sc = scoreNow(ss);
@@ -177,9 +184,12 @@ export async function decideMatch(req: Request, res: Response) {
     }
 
     // A knockout's next round mustn't have started.
-    if (bracket && m.next_match_id && body.decision !== 'replay') {
-      const { data: child } = await supabase.from('matches').select('status').eq('id', m.next_match_id).maybeSingle();
-      if (child && (child as { status: string }).status !== 'scheduled') return res.status(409).json({ error: 'The next round has already started — resolve it there instead.' });
+    if (bracket && body.decision !== 'replay') {
+      // re-audit R3-7 review: the loser's next match too (an IPL Qualifier 2, a losers' bracket)
+      for (const next of [m.next_match_id, m.loser_next_match_id].filter(Boolean)) {
+        const { data: child } = await supabase.from('matches').select('status').eq('id', next).maybeSingle();
+        if (child && (child as { status: string }).status !== 'scheduled') return res.status(409).json({ error: 'The next round has already started — resolve it there instead.' });
+      }
     }
     const { data: updated, error } = await supabase.from('matches').update({ ...update, updated_at: now }).eq('id', id).select('*').single();
     if (error) return res.status(500).json({ error: 'Couldn’t save the decision.' });

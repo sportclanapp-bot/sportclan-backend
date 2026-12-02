@@ -2776,6 +2776,11 @@ export async function updateTournament(req: Request, res: Response) {
           && (await tournamentHasResult(id!))) {
         return res.status(409).json({ error: 'Results are already in, so the points can’t change.', code: 'POINTS_LOCKED' });
       }
+      // P2C-27: so is what a tied league match goes to (a tie, or a super over)
+      if ('tiedMatch' in incoming && (incoming.tiedMatch === 'super_over') !== ((current as { tiedMatch?: unknown }).tiedMatch === 'super_over')
+          && (await tournamentHasResult(id!))) {
+        return res.status(409).json({ error: 'Results are already in, so what a tied match goes to can’t change.', code: 'TIED_MATCH_LOCKED' });
+      }
       // Badminton gap 6: so is what a withdrawal does to the table.
       if ('withdrawnResults' in incoming && withdrawnRule(incoming) !== withdrawnRule(current) // P2C-22: three rules now
           && (await tournamentHasResult(id!))) {

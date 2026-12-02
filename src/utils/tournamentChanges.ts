@@ -50,7 +50,7 @@ const pts = (n: number) => `${n > 0 ? '+' : '−'}${Math.abs(n)} point${Math.abs
 const SETTING_LABELS: Record<string, string> = { name: 'name', venue: 'venue', start_date: 'start', end_date: 'end', max_teams: 'max teams', entry_fee: 'entry fee', ground_count: 'grounds', ground_names: 'ground names', daily_start_time: 'day start', daily_end_time: 'day end', match_duration_minutes: 'match length', buffer_minutes: 'buffer', registration_deadline: 'entries close', tiebreaker_rules: 'tie-breaks', match_rules: 'match rules', points: 'points', playDays: 'plays on', withdrawnResults: 'withdrawals', upi: 'UPI', sponsor_name: 'sponsor',
   // F-R1-26: the keys inside `settings` too — the history showed "graceMinutes none → 15"
   graceMinutes: 'grace time (min)', restMinutes: 'rest between matches (min)', minPlayers: 'fewest players', thirdPlace: 'third-place match', playoffs: 'play-offs',
-  tieFallback: 'tie decider', walkoverScore: 'walkover score', separateClubs: 'keep clubs apart', discipline: 'bans', waitlist: 'waitlist', squad: 'squads', entry: 'entries',
+  tieFallback: 'tie decider', tiedMatch: 'tied league match', walkoverScore: 'walkover score', separateClubs: 'keep clubs apart', discipline: 'bans', waitlist: 'waitlist', squad: 'squads', entry: 'entries',
   doubleElim: 'double elimination', category: 'category', swiss: 'Swiss rounds', box: 'box league', ladder: 'ladder',
   // audit A7: the stream link (P2C-19) — the tournament's, or one match's
   watch: 'Watch live link', watch_match: 'Watch live link' };
@@ -74,6 +74,8 @@ export function shortValue(v: unknown): string {
   return j.length > 60 ? `${j.slice(0, 59)}…` : j;
 }
 
+/** P2C-27: a tied league match in words — "a tie" (nothing stored) or "a super over". */
+const tiedWords = (v: unknown) => (v === 'super_over' ? 'a super over' : 'a tie');
 /** A4/D2 review: the UPI details in words, never as code ("ab@ybl · QR", "QR only", "none"). */
 function upiWords(v: unknown): string {
   const u = (v && typeof v === 'object' ? v : null) as { vpa?: string | null; payee?: string | null; qr?: string | null } | null;
@@ -112,7 +114,7 @@ export function changeText(r: Row, n: Names): string {
     case 'settings_changed': {
       // F-R1-18: before → after for each (older rows carry the keys only)
       const ch = Array.isArray(r.after?.changes) ? (r.after.changes as Array<{ key: string; before: unknown; after: unknown }>) : null;
-      if (ch?.length) return `${r.match_id && m ? `${vs}: ` : ''}Settings changed: ${ch.map((c) => (c.key === 'upi' ? `${settingLabel(c.key)} ${upiWords(c.before)} → ${upiWords(c.after)}` : `${settingLabel(c.key)} ${shortValue(c.before)} → ${shortValue(c.after)}`)).join(' · ')}`;
+      if (ch?.length) return `${r.match_id && m ? `${vs}: ` : ''}Settings changed: ${ch.map((c) => (c.key === 'upi' ? `${settingLabel(c.key)} ${upiWords(c.before)} → ${upiWords(c.after)}` : c.key === 'tiedMatch' ? `${settingLabel(c.key)} ${tiedWords(c.before)} → ${tiedWords(c.after)}` : `${settingLabel(c.key)} ${shortValue(c.before)} → ${shortValue(c.after)}`)).join(' · ')}`;
       return `Settings changed: ${(Array.isArray(r.after?.keys) ? (r.after.keys as string[]).map(settingLabel) : []).join(', ') || 'rules'}`;
     }
     case 'entry_added': return `${n.team(r.after?.team_id)} ${r.after?.how === 'applied' ? 'applied' : r.after?.how === 'waitlist' ? 'joined the waitlist' : r.after?.how === 'open' ? 'entered' : 'added'}`;

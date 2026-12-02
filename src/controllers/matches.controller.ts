@@ -72,7 +72,8 @@ import { logChange } from '../utils/tournamentChanges'; // P2C-8
 import { playoffsDrawn } from '../utils/tournamentSettings';
 import { basketballEndRefusal } from '../utils/pointsGameEnd';
 import { recomputeSummary, writeCricketInningsStats, bestOfState, rollupTieSpec, recordEventIdempotent } from './scoring.controller';
-import { isKnockoutBracketMatch } from '../utils/knockout';
+import { isKnockoutBracketMatch, superOverDecides } from '../utils/knockout';
+import { TIED_MATCH_FORMATS } from '../utils/tournamentSettings'; // P2C-27
 import { awardBadgesSafe, revokeRecordBadgesSafe } from './badges.controller';
 import { isUuid } from '../utils/uuid';
 import { isSinglesSport, winnerSideOf, challengeText, pendingRankedOpponent, isSinglesShape } from '../utils/singles';
@@ -2161,7 +2162,7 @@ export async function getMatch(req: Request, res: Response) {
       ]),
       canOfficiateMatch(match, userId),
       match.tournament_id
-        ? supabase.from('tournaments').select('format, name').eq('id', match.tournament_id).maybeSingle()
+        ? supabase.from('tournaments').select('format, name, settings').eq('id', match.tournament_id).maybeSingle() // P2C-27: settings for its tied-match rule
           .then(({ data: tf }) => (tf as { format?: string | null; name?: string | null } | null) ?? null)
         : Promise.resolve(undefined),
       Promise.resolve(
@@ -2264,7 +2265,8 @@ export async function getMatch(req: Request, res: Response) {
     // Cancel: the organiser (a tournament fixture) or the creator, before it's
     // finished, never a knockout match (#76); Void: an organiser, the umpire or
     // the creator, or an admin — not a named scorer.
-    const koMatch = (tournamentFormat === 'knockout' || tournamentFormat === 'groups_knockout' || (tournamentFormat === 'swiss' && (match as { bracket?: string | null }).bracket === 'ko'))
+    // re-audit R3-7: a league's IPL play-offs (bracket 'ko') are knockout matches too, as after a Swiss
+    const koMatch = (tournamentFormat === 'knockout' || tournamentFormat === 'groups_knockout' || ((tournamentFormat === 'swiss' || tournamentFormat === 'league' || tournamentFormat === 'round_robin') && (match as { bracket?: string | null }).bracket === 'ko'))
       && !match.group_label && Number(match.round ?? 0) > 0;
     matchWithRating.can_cancel = !!userId && !isTerminalMatchStatus(match.status)
       && (match.tournament_id ? canManage === true && !koMatch : match.created_by === userId);
@@ -2301,6 +2303,11 @@ export async function getMatch(req: Request, res: Response) {
     // plainly abandon). Mirrors the server's isKnockoutBracketMatch discriminator;
     // `round` alone can't distinguish them. Null for casual (no tournament).
     if (match.tournament_id) { matchWithRating.tournament_format = tournamentFormat; matchWithRating.tournament_name = tournamentRow?.name ?? null; }
+    // P2C-27: does a level league / group match here go to a super over (the tournament's rule)? The pad asks.
+    if (match.tournament_id) {
+      const tm = (tournamentRow as { settings?: { tiedMatch?: unknown } | null } | null | undefined)?.settings?.tiedMatch;
+      matchWithRating.tournament_tied_match = tm === 'super_over' && TIED_MATCH_FORMATS.has(String(tournamentFormat ?? '')) ? 'super_over' : null;
+    }
     // BUILD 2.1: always the rules as data — read back from format / overs for a
     // match stored before rules were (it plays exactly as it did).
     if (!matchWithRating.rules) {
@@ -3290,7 +3297,7 @@ export async function abandonMatch(req: Request, res: Response) {
     if (reason === null) return res.status(400).json({ error: `The reason can be up to ${ABANDON_REASON_MAX} characters.`, code: 'REASON_TOO_LONG' });
     const { data: match } = await supabase
       .from('matches')
-      .select('id, created_by, umpire_id, scorer_id, status, tournament_id, round, group_label, next_match_id, team_a_id, team_b_id, team_a_name, team_b_name, sport_id, format, overs, rules, score_summary')
+      .select('id, created_by, umpire_id, scorer_id, status, tournament_id, round, group_label, bracket, next_match_id, team_a_id, team_b_id, team_a_name, team_b_name, sport_id, format, overs, rules, score_summary')
       .eq('id', id)
       .maybeSingle();
     if (!match) return res.status(404).json({ error: 'Match not found' });
@@ -3418,7 +3425,7 @@ export async function cancelMatch(req: Request, res: Response) {
     const { id } = req.params;
     const { data: match } = await supabase
       .from('matches')
-      .select('id, created_by, team_a_name, team_b_name, status, tournament_id, team_a_id, team_b_id, round, group_label')
+      .select('id, created_by, team_a_name, team_b_name, status, tournament_id, team_a_id, team_b_id, round, group_label, bracket')
       .eq('id', id)
       .maybeSingle();
     if (!match) return res.status(404).json({ error: 'Match not found' });
@@ -3554,7 +3561,7 @@ export async function completeMatch(req: Request, res: Response) {
       // who was chasing, and a cricket win is described by wickets or by runs
       // depending on the answer. It was missing, so a successful chase reported
       // "won by N runs". See the note at the derivation call below.
-      .select('id, sport_id, team_a_id, team_b_id, status, created_by, umpire_id, scorer_id, team_a_name, team_b_name, is_ranked, tournament_id, round, group_label, next_match_id, score_summary, toss_choice, format, overs, rules, voided_at, winner_team_id, scheduled_at')
+      .select('id, sport_id, team_a_id, team_b_id, status, created_by, umpire_id, scorer_id, team_a_name, team_b_name, is_ranked, tournament_id, round, group_label, bracket, next_match_id, score_summary, toss_choice, format, overs, rules, voided_at, winner_team_id, scheduled_at')
       .eq('id', id)
       .maybeSingle();
     timer.mark('load');
@@ -3866,6 +3873,11 @@ export async function completeMatch(req: Request, res: Response) {
     // groups_knockout GROUP matches may legitimately draw — a tie is a valid
     // 1-point-each league result, and standings already handle it.
     const isBracketMatch = await isKnockoutBracketMatch(match);
+    // P2C-27 (Dipak, 3 Dec 2026: A): a cricket league / group match whose tournament sends a tied match to a super over
+    // is settled as a knockout's is (a super over on the pad, or its runs typed) — but one left level with no super
+    // over played stays a tie, with the tie points (IPL's playing conditions when none can be played; AUTO-DECISION)
+    const leagueSO = !isBracketMatch && normSportSlug(sportRow?.slug) === 'cricket' && (await superOverDecides(match, false)) === 'league';
+    const soMatch = isBracketMatch || leagueSO;
     // A2: a knockout football/hockey match level on goals is decided by a
     // shootout (shared shootoutRules). Allowed only there, only when level, only
     // with a valid score, and the named winner must be the shootout's winner.
@@ -3934,8 +3946,8 @@ export async function completeMatch(req: Request, res: Response) {
       : Number(canonical?.A?.score ?? 0) === Number(canonical?.B?.score ?? 0);
     if (superOver) {
       const level = cricketTied;
-      if (normSportSlug(sportRow?.slug) !== 'cricket' || !isBracketMatch || !level) {
-        return res.status(400).json({ error: 'A super over decides only a tied knockout cricket match.', code: 'SUPER_OVER_NOT_ALLOWED' });
+      if (normSportSlug(sportRow?.slug) !== 'cricket' || !soMatch || !level) {
+        return res.status(400).json({ error: 'A super over decides only a tied cricket match in a knockout, or in a league set to play one.', code: 'SUPER_OVER_NOT_ALLOWED' });
       }
       if (!validSuperOver(superOver.A, superOver.B)) {
         return res.status(400).json({ error: 'A super over score is two different whole numbers of runs — if it tied, enter the one that decided it.', code: 'BAD_SUPER_OVER' });
@@ -3953,9 +3965,11 @@ export async function completeMatch(req: Request, res: Response) {
     const lastSO = playedSOs[playedSOs.length - 1] ?? null;
     const tieFallback = (req.body?.tie_fallback ?? null) as string | null;
     let fallbackBoundaries: { w: number; l: number } | null = null;
-    if (!walkover && !superOver && normSportSlug(sportRow?.slug) === 'cricket' && isBracketMatch) {
+    if (!walkover && !superOver && normSportSlug(sportRow?.slug) === 'cricket' && soMatch) {
       const levelMain = cricketTied; // F139: on runs or on the DLS target
       if (tieFallback != null) {
+        // P2C-27: a league match has no seed / boundaries / toss — it stays a tie
+        if (!isBracketMatch) return res.status(400).json({ error: 'A league match still level after its super overs ends as a tie.', code: 'TIE_FALLBACK_NOT_ALLOWED' });
         const configured = ((await tournamentSettingsOf(match.tournament_id as string | null)) as { tieFallback?: string } | null)?.tieFallback ?? 'seed';
         if (!levelMain || (lastSO?.done && lastSO.winner)) {
           return res.status(400).json({ error: 'A tie-break decides only a knockout still level after any super overs.', code: 'TIE_FALLBACK_NOT_ALLOWED' });
@@ -3982,11 +3996,14 @@ export async function completeMatch(req: Request, res: Response) {
         const { count: playedBalls } = await supabase
           .from('match_events').select('id', { count: 'exact', head: true }).eq('match_id', id);
         if (playedBalls) {
-          return res.status(400).json({ error: 'The match is tied — play a super over, enter its runs, or settle it the tournament’s way.', code: 'SUPER_OVER_NEEDED' });
+          return res.status(400).json({ error: leagueSO ? 'The match is tied — play a super over, enter its runs, or end it as a tie.' : 'The match is tied — play a super over, enter its runs, or settle it the tournament’s way.', code: 'SUPER_OVER_NEEDED' });
         }
       } else if (levelMain && playedSOs.length) {
-        if (!lastSO?.done || !lastSO.winner) {
-          return res.status(400).json({ error: lastSO?.done ? 'The super over is level — play another, or settle it the tournament’s way.' : 'The super over isn’t finished.', code: 'SUPER_OVER_NOT_DECIDED' });
+        if (leagueSO && !winnerSide && !(lastSO?.done && lastSO.winner)) {
+          // P2C-27: a league match still level after its super over(s), or one that couldn't be finished (light, rain),
+          // ended with no winner — a tie (tie points; IPL's playing conditions)
+        } else if (!lastSO?.done || !lastSO.winner) {
+          return res.status(400).json({ error: !lastSO?.done ? 'The super over isn’t finished.' : leagueSO ? 'The super over is level — play another, or end it as a tie.' : 'The super over is level — play another, or settle it the tournament’s way.', code: 'SUPER_OVER_NOT_DECIDED' });
         }
         if (winnerSide !== lastSO.winner) {
           return res.status(400).json({ error: 'The winner has to be the side that won the super over.', code: 'SUPER_OVER_WINNER_MISMATCH' });
@@ -4019,7 +4036,7 @@ export async function completeMatch(req: Request, res: Response) {
         const who = (await matchSideTexts(match as never))[byRuns]; // E64 final h: a registered team's name, never "Team A"
         return res.status(400).json({ error: `The score says ${who} won.`, code: 'SCORE_WINNER_MISMATCH' });
       }
-      if (!byRuns && winnerSide && !isBracketMatch) {
+      if (!byRuns && winnerSide && !soMatch) { // P2C-27: a league set to play a super over names its winner too
         return res.status(400).json({ error: 'Level scores are a tie — no winner.', code: 'SCORE_WINNER_MISMATCH' });
       }
       const side = (x: ReturnType<typeof typed>, s: 'A' | 'B') => {
@@ -4598,15 +4615,17 @@ export async function completeMatch(req: Request, res: Response) {
       }
       // BUILD 3.9: "Lions won the super over (14–9)" — the match itself tied.
       // Gap 9: decided by a super over played ball by ball, or by the fallback.
-      if (!superOverScore && derivedSide && lastSO?.done && lastSO.winner === derivedSide && isBracketMatch && slug === 'cricket') {
+      if (!superOverScore && derivedSide && lastSO?.done && lastSO.winner === derivedSide && soMatch && slug === 'cricket') {
         ss.result = superOverPlayedText(derivedSide === 'A' ? aName : bName, lastSO);
       }
       // N-R7-49: a tied knockout typed in (no balls, no super-over score) — the organiser
       // named who won the super over; say so, as the sheet's preview did ("Tigers won").
-      if (!superOverScore && !tieFallback && !lastSO && derivedSide && isBracketMatch && slug === 'cricket'
+      if (!superOverScore && !tieFallback && !lastSO && derivedSide && soMatch && slug === 'cricket'
         && (ss as { score_only?: boolean }).score_only === true && aScore === bScore) {
         ss.result = `Tied · ${derivedSide === 'A' ? aName : bName} won the super over`;
         resultForNotice = ss.result;
+        // P2C-27: in a league the table gives it the super-over win / loss points (decidedByTieBreak reads this)
+        if (leagueSO) ss.tie_decided_by = 'super_over';
       }
       if (tieFallback && derivedSide && isBracketMatch && slug === 'cricket') {
         ss.tie_decided_by = tieFallback;

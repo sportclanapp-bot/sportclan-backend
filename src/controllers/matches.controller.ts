@@ -4154,7 +4154,8 @@ export async function completeMatch(req: Request, res: Response) {
       const pre = await checkResultBeforeRecording(String(id), claimed, so);
       if (pre.disagrees) {
         return res.status(409).json({
-          error: 'This result does not match the ball-by-ball already on the server. Nothing was recorded — an organiser needs to decide.',
+          // the desk is the organiser: point at where it's decided
+          error: 'This result does not match the ball-by-ball already on the server. Nothing was recorded — decide it on the tournament page, under Results to decide.',
           code: 'RESULT_DISPUTED',
           recorded_side: pre.recordedSide,
           derived_side: pre.derivedSide,

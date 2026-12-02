@@ -906,8 +906,9 @@ export function walkoverRefusal(sport: string | null | undefined, w: unknown): R
 /** Settings fixed once any result stands (a table can't be re-scored under people). */
 export const RESULT_KEYS = ['points', 'walkoverScore'] as const;
 
-export type SeedingMode = 'registration' | 'random' | 'manual';
-export const SEEDING_MODES: readonly SeedingMode[] = ['registration', 'random', 'manual'];
+/** BD-7 (badminton, AD-32): 'rating' — by the entries' ratings in the sport at the draw (written down as seeds). */
+export type SeedingMode = 'registration' | 'random' | 'manual' | 'rating';
+export const SEEDING_MODES: readonly SeedingMode[] = ['registration', 'random', 'manual', 'rating'];
 
 /**
  * Settings the draw is made from. They're fixed once it's made (the fixtures
@@ -951,7 +952,7 @@ export function settingsRefusal(sport: string | null | undefined, format: string
     if (typeof o.bestThirds !== 'boolean') return refuse('Best third places is on or off.');
     if (o.bestThirds && format !== 'groups_knockout') return refuse('Best third places are for groups → knockout.');
   }
-  if (o.seeding != null && !SEEDING_MODES.includes(o.seeding as SeedingMode)) return refuse('Seeding is registration order, a random draw or manual seeds.');
+  if (o.seeding != null && !SEEDING_MODES.includes(o.seeding as SeedingMode)) return refuse('Seeding is registration order, a random draw, manual seeds or by rating.');
   if (o.restMinutes != null && !(typeof o.restMinutes === 'number' && Number.isInteger(o.restMinutes) && o.restMinutes >= 0 && o.restMinutes <= REST_MAX)) {
     return refuse('Rest between a team’s matches must be a whole number of minutes.');
   }

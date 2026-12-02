@@ -295,6 +295,7 @@ function sportLine(eventType: string, p: Record<string, any>, ctx: CommentaryCon
     if (p.kind === 'clock_adjust' && ctx.sport === 'basketball') return secs ? `⏱ Clock corrected ${secs < 0 ? '+' : '−'}${dur(secs)} left` : '⏱ Clock checked — no change';
     if (p.kind === 'clock_adjust') return secs ? `⏱ Clock corrected ${secs > 0 ? '+' : '−'}${dur(secs)}` : '⏱ Clock checked — no change'; // audit #114
     if (p.kind === 'buzzer') return '⏰ Time’s up';
+    if (p.kind === 'shuttle') return `🏸 New shuttle${Number(p.game) > 0 ? ` · game ${Number(p.game)}` : ''}`; // BD-10
     if (p.kind === 'serve_order') return `${sportTerms(ctx.sport).icon} Serving order set — player ${p.server === 2 ? 2 : 1} serves to player ${p.receiver === 2 ? 2 : 1}`; // audit #128: the sport's own icon
     if (p.kind === 'add_time') return secs ? `⏱ ${named}: +${dur(secs)} from the ${sportTerms(ctx.sport).official.toLowerCase()}` : `⏱ ${named}: no time added`; // audit #114
     if (p.kind === 'illegal_move') return `♟️ Illegal move — ${named}${p.board ? ` (board ${String(p.board).replace(/^B/, '')})` : ''}${secs ? ` · ${dur(secs)} to ${opp}` : ''}`;

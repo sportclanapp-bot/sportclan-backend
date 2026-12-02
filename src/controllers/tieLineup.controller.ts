@@ -157,6 +157,7 @@ export async function getTieLineup(req: Request, res: Response) {
     const sideLabel = await matchSideLabels(m as never);
     const sideText = sideTexts(sideLabel);
     return res.json({
+      sport: (await getSport(m.sport_id))?.slug ?? null, // BD-6 review SF-6: the app links badminton's tie help by sport
       order,
       min_players: minP ? { A: tieOrderNeeds(spec, letterSideOf('A', toss), minP), B: tieOrderNeeds(spec, letterSideOf('B', toss), minP) } : null,
       // Stage 9 · T3: each match's name, singles/doubles and any combined age.

@@ -117,7 +117,7 @@ describe('BUILD 4.6 · settings and seeds', () => {
     mockSportSlug = 'football';
     mockNext = () => ({ data: null });
     const r = await run(createTournament, { body: { sport_id: 'sp', name: 'P3 Seeding', format: 'knockout', max_teams: 4, entry_fee: 0, start_date: '2026-10-05', settings: { seeding: 'coin' } } });
-    expect([r.statusCode, r.body.error]).toEqual([400, 'Seeding is registration order, a random draw or manual seeds.']);
+    expect([r.statusCode, r.body.error]).toEqual([400, 'Seeding is registration order, a random draw, manual seeds or by rating.']); // BD-7: rating is a seeding too
   });
   test('a seed after the draw → 409 SEEDS_LOCKED', async () => {
     mockLog = [];

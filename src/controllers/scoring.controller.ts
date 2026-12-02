@@ -580,6 +580,12 @@ export async function validateScoringEvent(
     }
   }
 
+  // BD-10 review MUST-1: a "new shuttle" note names a game of this match (1 … its games) — never an open-ended number
+  if (event_type === 'note' && payload && payload.kind === 'shuttle') {
+    const g = Number(payload.game);
+    const games = Math.max(1, Math.floor(Number((match.rules as { bestOf?: unknown } | null)?.bestOf ?? 3)) || 3);
+    if (!Number.isInteger(g) || g < 1 || g > games) return refuse(400, { error: `A new shuttle is for game 1 to ${games} of this match.`, code: 'BAD_NOTE' });
+  }
   // BUILD 3.66: time called at the buzzer — a timed tennis match only.
   if (event_type === 'note' && payload && payload.kind === 'buzzer') {
     const slug = match.sport_id ? normSportSlug((await getSport(match.sport_id))?.slug) : '';
@@ -943,7 +949,7 @@ export async function validateScoringEvent(
 export function startsPlayEvent(eventType: string, payload: unknown): boolean {
   if (eventType === 'serve_swap') return false;
   const kind = (payload as { kind?: unknown } | null | undefined)?.kind;
-  return !(eventType === 'note' && (kind === 'warmup' || kind === 'violation' || kind === 'receiver_swap'));
+  return !(eventType === 'note' && (kind === 'warmup' || kind === 'violation' || kind === 'receiver_swap' || kind === 'shuttle')); // BD-10 review: an opening shuttle isn't play
 }
 
 /**
@@ -2332,6 +2338,20 @@ export async function recomputeSummary(
   }
   if (carromBoardsPlayed !== null) summary.boards_played = carromBoardsPlayed;
   if (carromSlams) summary.slams = carromSlams; else delete summary.slams; // Stage 13 · CR6 · N-R7-S23: recomputed each time (an undone slam kept 'Slams 1–0')
+  // BD-10 (badminton, AD-34): the shuttles used — each "New shuttle" note, per game and in all (recomputed, so an undone one goes)
+  if (slug === 'badminton') {
+    const sh = events.filter((e) => e.event_type === 'note' && (e.payload as { kind?: unknown } | null)?.kind === 'shuttle');
+    if (sh.length) {
+      // review MUST-1: only the match's own games are counted per game (a stray number counts in the total, never as a game)
+      const r = (match.rules ?? {}) as { bestOf?: unknown; rubbers?: unknown; tie?: unknown };
+      const games = Math.max(1, Math.min(9, Math.floor(Number(r.bestOf ?? 3)) || 3));
+      const tie = !!r.tie || r.rubbers != null; // review SF-9: a tie's game numbers restart each rubber — the total only
+      const per: number[] = Array.from({ length: games }, () => 0);
+      for (const e of sh) { const g = Math.floor(Number((e.payload as { game?: unknown }).game ?? 1)); if (g >= 1 && g <= games) per[g - 1]!++; }
+      while (per.length > 1 && per[per.length - 1] === 0) per.pop();
+      summary.shuttles = tie ? { total: sh.length } : { total: sh.length, games: per };
+    } else delete summary.shuttles;
+  }
   if (tieRubbers) { summary.rubber = tieRubbers.rubber; summary.rubbers = tieRubbers.results; } // BUILD 3.49
   if (tieSummary) summary.tie = tieSummary; // Stage 9 · T3: the win rule, rubbers and games each side
   if (sideOutServe) summary.serve = sideOutServe; // BUILD 3.58: who serves, and (doubles) server 1 or 2

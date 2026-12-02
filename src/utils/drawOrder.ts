@@ -7,11 +7,13 @@
  *   manual        the organiser's seeds, then entry time for any without one
  *   random        a random draw — the caller stores the order as seeds, so the
  *                 draw can be seen and explained afterwards
+ *   rating        BD-7: by `rating` (highest first; none after, in entry time) — the caller fills `rating`
+ *                 and stores the order as seeds; with no ratings given, the stored seeds (after the draw)
  * The team id settles anything left level, so the order is always total.
  */
 import type { SeedingMode } from './tournamentSettings';
 
-export type DrawEntry = { team_id: string; seed?: number | null; entered_at?: string | null };
+export type DrawEntry = { team_id: string; seed?: number | null; entered_at?: string | null; /** BD-7 */ rating?: number | null };
 
 const byTime = (a: DrawEntry, b: DrawEntry) =>
   String(a.entered_at ?? '').localeCompare(String(b.entered_at ?? '')) || (a.team_id < b.team_id ? -1 : a.team_id > b.team_id ? 1 : 0);
@@ -31,6 +33,14 @@ export function drawOrder<T extends DrawEntry>(entries: T[], mode: SeedingMode |
       [list[i], list[j]] = [list[j]!, list[i]!];
     }
     return list;
+  }
+  // BD-7: by rating when the caller gave ratings (the draw), else the seeds that draw wrote down
+  if (mode === 'rating' && list.some((e) => e.rating !== undefined)) {
+    return list.sort((a, b) => {
+      const ra = a.rating ?? null, rb = b.rating ?? null;
+      if (ra !== rb) return ra == null ? 1 : rb == null ? -1 : rb - ra;
+      return byTime(a, b);
+    });
   }
   return list.sort(bySeed);
 }

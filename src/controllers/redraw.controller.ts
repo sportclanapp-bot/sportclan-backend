@@ -68,7 +68,7 @@ export async function redraw(req: Request, res: Response) {
     };
     const w = await writeSettings(id, (cur) => unpaired(cur as Record<string, unknown>) as never, { columns: { fixtures_generated: false, status: 'upcoming', updated_at: new Date().toISOString() } });
     const settings = (w.ok ? w.settings : unpaired({ ...(row.settings ?? {}) })) as Record<string, unknown>;
-    if (settings.seeding === 'random') await supabase.from('tournament_entries').update({ seed: null }).eq('tournament_id', id);
+    if (settings.seeding === 'random' || settings.seeding === 'rating') await supabase.from('tournament_entries').update({ seed: null }).eq('tournament_id', id);
     if (row.parent_id) await refreshParentOf(id);
     // audit A7 (P2C-8 B): every fixture replaced is a fixture change — in the history for everyone
     if (matches.length) await logChange({ tournament_id: id, kind: 'draw_remade', actor_id: userId, before: { count: matches.length } }); // the new draw follows (Generate fixtures)

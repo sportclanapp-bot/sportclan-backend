@@ -4614,7 +4614,8 @@ export async function swissContext(tournamentId: string) {
     .eq('tournament_id', tournamentId).eq('status', 'approved'))) as Array<{ team_id: string; seed?: number | null; entered_at?: string | null; club?: string | null; team?: { name?: string } | null }>;
   // Pairing numbers: fixed at the draw (settings.swiss.tpn); late entrants after, by the seeding.
   const fixed = (sw.tpn ?? []).filter((id) => entries.some((e) => e.team_id === id));
-  const rest = drawOrder(entries.filter((e) => !fixed.includes(e.team_id)), settings.seeding === 'random' ? null : settings.seeding ?? null).map((e) => e.team_id);
+  // BD-7: a rating draw's order is its written seeds (late entrants have none: entry time)
+  const rest = drawOrder(entries.filter((e) => !fixed.includes(e.team_id)), settings.seeding === 'random' ? null : settings.seeding === 'rating' ? 'manual' : settings.seeding ?? null).map((e) => e.team_id);
   const ids = [...fixed, ...rest];
   const nameOf = new Map(entries.map((e) => [e.team_id, e.team?.name ?? 'Player']));
   const clubOfTeam = new Map(entries.map((e) => [e.team_id, e.club?.trim() || null]));
@@ -5765,6 +5766,10 @@ function applyScheduleToRows(
  */
 async function releaseFixtureClaim(tournamentId: string): Promise<void> {
   await supabase.from('tournaments').update({ fixtures_generated: false }).eq('id', tournamentId);
+  // BD-7 review SF-2: a random / rating draw writes its order as seeds before the fixtures — a draw that fails takes them back
+  const { data: t } = await supabase.from('tournaments').select('settings').eq('id', tournamentId).maybeSingle();
+  const seeding = settingsOf(t as { settings?: unknown }).seeding;
+  if (seeding === 'random' || seeding === 'rating') await supabase.from('tournament_entries').update({ seed: null }).eq('tournament_id', tournamentId);
 }
 
 export async function generateFixtures(req: Request, res: Response) {
@@ -5829,6 +5834,19 @@ export async function generateFixtures(req: Request, res: Response) {
     const separateClubs = !!settingsOf(tournament as { settings?: unknown }).separateClubs;
     const clubOfTeam = new Map((fetched ?? []).map((e: { team_id: string; club?: string | null }) => [e.team_id, e.club ?? null]));
     const clubOf = (tid: string) => clubOfTeam.get(tid) ?? null;
+    // BD-7 (AD-32): by rating — each entry's players' rating in this sport (a pair / team: the average of those with
+    // one); an entry with none follows the rated ones, in entry order. The order is written down as the seeds, below.
+    if (seeding === 'rating') {
+      const rows = (fetched ?? []) as Array<{ team_id: string; rating?: number | null }>;
+      const mem = await selectAllIn<{ team_id: string; user_id: string }>(rows.map((r) => r.team_id), (c, f, to) => supabase.from('team_members').select('team_id, user_id').in('team_id', c).order('id').range(f, to));
+      const profs = await selectAllIn<{ user_id: string; rating: number | null; matches_played: number | null }>([...new Set(mem.map((m) => m.user_id))], (c, f, to) => supabase.from('user_sport_profiles').select('user_id, rating, matches_played').eq('sport_id', tournament.sport_id).in('user_id', c).order('user_id').range(f, to));
+      // review SF-1: rated = has played in this sport (a profile saved for preferences alone holds the 1200 default)
+      const ratingOf = new Map(profs.filter((p) => p.rating != null && Number(p.matches_played ?? 0) > 0).map((p) => [p.user_id, Number(p.rating)]));
+      for (const r of rows) {
+        const rs = mem.filter((m) => m.team_id === r.team_id).map((m) => ratingOf.get(m.user_id)).filter((x): x is number => x != null);
+        r.rating = rs.length ? rs.reduce((a, b) => a + b, 0) / rs.length : null;
+      }
+    }
     const entries = drawOrder((fetched ?? []) as Array<{ id: string; team_id: string; seed?: number | null; entered_at?: string | null; group_label?: string | null; team?: unknown }>, seeding);
     const teams = (entries ?? []).map((e: any) => ({
       id: e.team_id,
@@ -5905,7 +5923,7 @@ export async function generateFixtures(req: Request, res: Response) {
 
     // BUILD 4.6: a random draw is written down as seeds 1…N, so the order it
     // made can be seen (and explained) after the draw.
-    if (seeding === 'random') {
+    if (seeding === 'random' || seeding === 'rating') { // BD-7: a rating order is written down as seeds too
       for (let i = 0; i < entries.length; i++) {
         await supabase.from('tournament_entries').update({ seed: i + 1 }).eq('id', entries[i]!.id);
       }
@@ -6566,12 +6584,19 @@ export async function nextBoxRound(req: Request, res: Response) {
 }
 
 /** BD-3 · a game sport's games, A–B, from the score summary's per-side game scores ("21–15, 19–21"); null when none. */
-export function gamesText(ss: { A?: { sets?: unknown }; B?: { sets?: unknown } } | null | undefined): string | null {
+export function gamesText(ss: { A?: { sets?: unknown; points?: unknown }; B?: { sets?: unknown; points?: unknown }; retired?: unknown; rubbers?: unknown } | null | undefined): string | null {
   const a = Array.isArray(ss?.A?.sets) ? (ss!.A!.sets as unknown[]) : null;
   const b = Array.isArray(ss?.B?.sets) ? (ss!.B!.sets as unknown[]) : null;
-  if (!a || !b || a.length === 0 || a.length !== b.length) return null;
+  if (!a || !b || a.length !== b.length) return null;
   if (![...a, ...b].every((x) => Number.isFinite(Number(x)))) return null;
-  return a.map((x, i) => `${Number(x)}–${Number(b[i])}`).join(', ');
+  // run K: a match that ended in a game (a retirement, a disqualification) keeps that game's score — "15–12, 6–9 (ret.)"
+  // BD-5 / BD-10 review SF-9: a team tie lists its rubbers, each in games won ("S1 0–2, D1 2–0")
+  const rub = (ss as { rubbers?: unknown } | null | undefined)?.rubbers;
+  if (Array.isArray(rub) && rub.length) return (rub as Array<{ label?: string; key?: string; A?: unknown; B?: unknown }>).map((r) => `${r.label ?? r.key ?? 'Rubber'} ${Number(r.A ?? 0)}–${Number(r.B ?? 0)}`).join(', ');
+  const pa = Number(ss?.A?.points ?? 0), pb = Number(ss?.B?.points ?? 0);
+  const open = Number.isFinite(pa) && Number.isFinite(pb) && pa + pb > 0 ? `${pa}–${pb} (${ss?.retired ? 'ret.' : 'unfinished'})` : null;
+  const games = [...a.map((x, i) => `${Number(x)}–${Number(b[i])}`), ...(open ? [open] : [])];
+  return games.length ? games.join(', ') : null;
 }
 
 /** R1 run F-R1-13 · "73/4 (10)" / "41/7 (5.2)" for each innings that has runs (balls → overs). */

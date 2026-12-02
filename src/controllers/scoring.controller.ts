@@ -16,6 +16,7 @@ import { scorePush, quarterPush, matchStartPush } from '../utils/scorePush';
 import { sanitizeError } from '../utils/response';
 import { normalizeClientKey } from '../utils/idempotency';
 import { notifyUsers } from '../utils/notify';
+import { correctionEditor, correctionEventsFor, isBeingCorrected } from '../utils/correctionMask'; // audit D3
 import { INT_MAX, PG_INT_MAX, isTerminalMatchStatus } from '../utils/validation';
 import { canOfficiateMatch, canDefault } from '../utils/tournamentAuth';
 import { isSportInactive } from '../utils/sports';
@@ -50,6 +51,8 @@ async function fanoutScoreUpdate(
   type: 'score_update' | 'match_start' = 'score_update',
 ): Promise<void> {
   try {
+    // Audit D3: no live / score notices at all while an organiser corrects the match (it isn't live to anyone else)
+    if (await isBeingCorrected(matchId)) return;
     // Participants + anyone who followed the match (SC-A1) — deduped.
     const [{ data: participants }, { data: followers }] = await Promise.all([
       supabase.from('match_participants').select('user_id').eq('match_id', matchId),
@@ -124,7 +127,13 @@ export async function authorizeScorer(matchId: string, userId: string, deviceId?
   if (!match) return { ok: false as const, status: 404, error: 'Match not found' };
   if (!(await canOfficiateMatch(match, userId))) {
     return { ok: false as const, status: 403, error: match.tournament_id ? 'Only a tournament organiser, the umpire or a scorer can score' : 'Only the umpire, the scorer or the creator can score' };
+  }  // Audit D3 v2: its organiser correcting a finished match scores it as the live match it is being corrected into —
+  // the checks (bowler quota, decided, super over…) read the score from the corrected balls, not the frozen one
+  if (isTerminalMatchStatus(match.status) && !(match as { voided_at?: string | null }).voided_at && (await correctionEditor(match as never, userId))) {
+    const fresh = await recomputeSummary(matchId, { persist: false }).catch(() => null);
+    Object.assign(match, { status: 'live', winner_team_id: null, ...(fresh ? { score_summary: fresh } : {}) });
   }
+
   // Q32 (Dipak, 21 Nov 2026: A): while the tournament's venue hub runs on another phone, this one only views.
   const hub = await hubRefusal(match.tournament_id, userId, deviceId, match); // E64-020: only a match the hub has taken
   if (hub) return { ok: false as const, status: 409, error: hub.error, code: hub.code, match };
@@ -137,7 +146,7 @@ export async function authorizeScorer(matchId: string, userId: string, deviceId?
   if (!verdict.ok) {
     // N-R7-S45: a match ended on the phone that took scoring over is finished, not "taken over" — the
     // pad says the match was ended elsewhere instead of offering to take scoring back.
-    if (isTerminalMatchStatus(match.status) || (match as { voided_at?: string | null }).voided_at) { // N-R7-S58: voided = finished for scoring
+    if ((isTerminalMatchStatus(match.status) && !(await correctionEditor(match as never, userId))) || (match as { voided_at?: string | null }).voided_at) { // N-R7-S58: voided = finished for scoring · audit D3 v2: not while its organiser corrects it
       return { ok: false as const, status: 409, error: 'This match is finished and can no longer be scored', code: 'MATCH_FINISHED', match };
     }
     const refusal = leaseRefusal(verdict, userId);
@@ -1023,7 +1032,7 @@ export async function createEvent(req: Request, res: Response) {
     // match had ended elsewhere and they "weren't sent".
     const knownKey = normalizeClientKey(idempotency_key);
     // N-R7-S58: a voided match (even one voided while live) takes no more points, like a finished one.
-    const ended = isTerminalMatchStatus(match.status) || !!(match as { voided_at?: string | null }).voided_at;
+    const ended = (isTerminalMatchStatus(match.status) && !(await correctionEditor(match as never, userId))) || !!(match as { voided_at?: string | null }).voided_at; // audit D3 v2
     if (knownKey && ended) {
       const { data: had } = await supabase.from('match_events').select('*').eq('match_id', matchId).eq('client_key', knownKey).maybeSingle();
       if (had) return res.json({ event: had, replayed: true });
@@ -1227,6 +1236,13 @@ export async function listEvents(req: Request, res: Response) {
     // never got its one extra row: has_more said false and a match past 1000 events lost the rest (the pads
     // replayed 1000 of 1224).
     const size = n >= 1 ? Math.min(n, 999) : 500;
+    // Audit D3: while an organiser corrects this match, everyone else reads its balls as they stood
+    const was = await correctionEventsFor(matchId, userId);
+    if (was) {
+      const after = since ? was.filter((e) => Date.parse(String(e.created_at)) > Date.parse(String(since))) : was;
+      const page = after.slice(off, off + size);
+      return res.json({ events: page, has_more: after.length > off + size, next_offset: off + page.length });
+    }
     let query = supabase
       .from('match_events')
       .select('*')
@@ -1895,7 +1911,7 @@ export function aggregatePlayers(slug: string, events: { event_type: string; pay
  */
 export async function recomputeSummary(
   matchId: string,
-  opts: { persist?: boolean; emptyMeansZero?: boolean } = {},
+  opts: { persist?: boolean; emptyMeansZero?: boolean; force?: boolean } = {},
 ): Promise<Record<string, any> | null> {
   // The match and its events are independent reads — fetched together, and the
   // sport comes from the process cache: this runs on EVERY scoring event and at
@@ -1903,11 +1919,14 @@ export async function recomputeSummary(
   // Audit #38: every event, read 1000 at a time — a plain read stopped at 1000
   // and the score froze there.
   const [{ data: match }, eventRows] = await Promise.all([
-    supabase.from('matches').select('sport_id, score_summary, format, overs, rules').eq('id', matchId).maybeSingle(),
+    supabase.from('matches').select('sport_id, score_summary, format, overs, rules, status, tournament_id').eq('id', matchId).maybeSingle(), // + status, tournament_id: audit D3 v2
     matchEventsAll<{ event_type: string; payload: any; clock_seconds: number | null; period: number | null }>(matchId, 'event_type, payload, clock_seconds, period')
       .catch(() => null), // a failed read must not rebuild the score from nothing
   ]);
   if (!match || !eventRows) return null;
+  // Audit D3 v2: a finished match being corrected keeps its stored score for everyone until the corrected result is in
+  // (the finish rebuilds it once the row is live again); worked out, not written
+  if (!opts.force && (match as { status?: string }).status === 'completed' && (match as { tournament_id?: string | null }).tournament_id && (await isBeingCorrected(matchId, true))) opts = { ...opts, persist: false };
   const sportRow = await getSport(match.sport_id as string);
   // Normalise the slug so hyphenated/underscored slugs (e.g. 'table-tennis')
   // match the single-token keys in SET_CONFIG / the family checks below.
@@ -2460,8 +2479,8 @@ export async function undoEvent(req: Request, res: Response) {
     const matchId = String(req.params.matchId);
     const auth = await authorizeScorer(matchId, userId, deviceIdOf(req));
     if (!auth.ok) return res.status(auth.status).json({ error: auth.error, ...(auth.code ? { code: auth.code } : {}) });
-    // SC-42: no edits to a finished match.
-    if (isTerminalMatchStatus(auth.match.status)) {
+    // SC-42: no edits to a finished match. Audit D3 v2: unless its organiser is correcting it.
+    if (isTerminalMatchStatus(auth.match.status) && !(await correctionEditor(auth.match as never, userId))) {
       return res.status(409).json({ error: 'This match is finished and can no longer be edited', code: 'MATCH_FINISHED' });
     }
 

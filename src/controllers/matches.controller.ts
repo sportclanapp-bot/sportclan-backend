@@ -57,11 +57,12 @@ import { upsertVenue, venueCityFor } from './venues.controller';
  */
 
 import { awardCoins } from '../utils/coins';
-import { deleteWithReason } from '../utils/softDelete';
+import { deleteMatching, deleteWithReason } from '../utils/softDelete';
 import { resolveSportId } from '../utils/sportId';
 import { parsePagination, pageMeta, isRangeError } from '../utils/pagination';
 import { sanitizeError } from '../utils/response';
 import { validateSportForCreate, activeSportIds, isSportInactive } from '../utils/sports';
+import { correctionEditor, correctionEventsFor, seesCorrection } from '../utils/correctionMask'; // audit D3
 import { isTerminalMatchStatus, LIMITS, isCount, normaliseVenue, VENUE_TOO_LONG } from '../utils/validation';
 import { calculateAndSetMVP } from './matchFeatures.controller';
 import { advanceTournamentWinner, recrownAfterVoidChange, tournamentSettingsOf, knockoutChangeFor, applyKnockoutChange, championOf, storeAwardsAtCompletion } from './tournaments.controller';
@@ -1141,8 +1142,8 @@ export async function setMatchTossHandler(req: Request, res: Response) {
       return res.status(409).json(leaseRefusal(verdict, userId));
     }
   }
-  // SC-42: a finished match is immutable — no toss changes.
-  if (isTerminalMatchStatus(match.status)) {
+  // SC-42: a finished match is immutable — no toss changes. Audit D3 v2 (review S5): unless its organiser is correcting it.
+  if (isTerminalMatchStatus(match.status) && !(await correctionEditor(match as never, userId))) {
     return res.status(409).json({ error: 'This match is finished and can no longer be changed' });
   }
   // Phase 3 B05-F3: the toss starts the match, so the F-02 gate applies — it
@@ -2035,6 +2036,7 @@ export async function getCommentary(req: Request, res: Response) {
       return res.status(500).json({ error: sanitizeError(error as never) });
     }
 
+    if (match.status === 'completed') { const was = await correctionEventsFor(String(id), userId); if (was) events = was as typeof events; } // audit D3 v2
     const enriched = await commentaryLines(match, events);
     return res.json({
       commentary: enriched,
@@ -2074,7 +2076,8 @@ export async function getTimeline(req: Request, res: Response) {
     if (mErr) return res.status(DB_UNAVAILABLE_STATUS).json(DB_UNAVAILABLE);
     if (!match) return res.status(404).json({ error: 'Match not found' });
     if (read.error) return res.status(500).json({ error: sanitizeError(read.error as never) });
-    const events = read.rows;
+    // Audit D3 v2: while an organiser corrects it, everyone else reads the balls as they stood
+    const events = (match.status === 'completed' ? await correctionEventsFor(String(id), req.userId) : null) ?? read.rows;
     const lines = await commentaryLines(match, events);
     const v = timelineVersion(events, lines);
     const int = (x: unknown) => (typeof x === 'string' && /^\d{1,7}$/.test(x) ? parseInt(x, 10) : null);
@@ -2097,6 +2100,8 @@ export async function getMatch(req: Request, res: Response) {
     const { id } = req.params;
     const timer = stepTimer();
     const { data: match, error } = await supabase.from('matches').select('*').eq('id', id).maybeSingle();
+    // Audit D3 v2: a finished match being corrected is shown reopened (live, no result yet) to its organisers only
+    if (match && match.status === 'completed' && (await correctionEditor(match as never, req.userId))) Object.assign(match, { status: 'live', winner_team_id: null, result_type: null, mvp_user_id: null, score_summary: (await recomputeSummary(String(id), { persist: false }).catch(() => null)) ?? match.score_summary });
     // N-R7-S7: a failed read is not a missing match.
     if (error) return res.status(DB_UNAVAILABLE_STATUS).json(DB_UNAVAILABLE);
     if (!match) return res.status(404).json({ error: 'Match not found' });
@@ -2647,8 +2652,8 @@ export async function addParticipants(req: Request, res: Response) {
       return res.status(403).json({ error: match.tournament_id ? 'Only a tournament organiser or the umpire can add participants' : 'Only the creator or umpire can add participants' });
     }
     // SC-98/SC-110: a finished match's lineup is frozen — no adding participants
-    // to a completed/abandoned/cancelled match.
-    if (isTerminalMatchStatus(match.status)) {
+    // to a completed/abandoned/cancelled match. Audit D3 v2 (review S5): unless its organiser is correcting it.
+    if (isTerminalMatchStatus(match.status) && !(await correctionEditor({ id: String(req.params.id), ...(match as { tournament_id?: string | null; status?: string | null }) } as never, userId))) {
       return res.status(409).json({ error: 'This match is already finished.' });
     }
     // F-02: a ranked singles match has exactly one player a side. Adding a third
@@ -3562,6 +3567,14 @@ export async function completeMatch(req: Request, res: Response) {
     if (!system && !(await canOfficiateMatch(match, userId)) && !(defaulted && !!match.tournament_id && (await canDefault(match, userId)))) {
       return res.status(403).json({ error: match.tournament_id ? 'Only a tournament organiser or the umpire can complete' : 'Only the creator or umpire can complete' });
     }
+    // Audit D3 v2: End match on a finished match whose correction is open (its organiser) finishes the correction. It is
+    // checked below as the live match it is being finished as (best-of, series, DLS, knockout…), from the corrected
+    // balls; nothing moves until every check has passed (the walk-back then, just before the result is written).
+    const correctionFinish = !system && match.status === 'completed' && !match.voided_at && (await correctionEditor(match as never, userId));
+    if (correctionFinish) {
+      if ((await bracketSlotsFilledBy(id)).played) return res.status(409).json({ error: 'A later match this result decided has been played, so it can’t be corrected now. Cancel the correction.', code: 'NEXT_ROUND_PLAYED' });
+      Object.assign(match, { status: 'live', winner_team_id: null, result_type: null });
+    }
     if (defaulted && !(await canDefault(match, userId))) {
       return res.status(403).json({ error: 'Only the referee, the umpire or the organiser can default a player.', code: 'NOT_REFEREE' });
     }
@@ -3770,7 +3783,7 @@ export async function completeMatch(req: Request, res: Response) {
       const was = correction.before.match;
       const newWinner = is_draw ? null : (winner_team_id ?? (winnerSide === 'A' ? match.team_a_id : winnerSide === 'B' ? match.team_b_id : null));
       correctionKo = await knockoutChangeFor(match.tournament_id as string,
-        new Map([[id, { status: 'completed', winner_team_id: newWinner, score_summary: match.score_summary ?? {} }]]),
+        new Map([[id, { status: 'completed', winner_team_id: newWinner, score_summary: { ...((match.score_summary as object) ?? {}), ...((canonical as object | null) ?? {}) } }]]), // audit D3 v2: the corrected score
         new Map([[id, { status: 'completed', winner_team_id: was.winner_team_id ?? null, score_summary: was.score_summary ?? {} }]]));
       if (correctionKo.refusal) return res.status(409).json({ error: `${correctionKo.refusal} Cancel the correction, or put the result back.`, code: 'KO_STARTED' });
     }
@@ -4244,6 +4257,10 @@ export async function completeMatch(req: Request, res: Response) {
       }
     }
 
+    // Audit D3 v2: every check passed — the correction's walk-back now (claimed once: a second End finds it taken)
+    if (correctionFinish && !(await walkBackForCorrection(id, match as Record<string, any>))) {
+      return res.status(409).json({ error: 'This correction is being finished already.', code: 'CORRECTION_BUSY' });
+    }
     // ── SC-126: compute ELO + stat deltas in JS (E1-verified math, UNCHANGED),
     // then persist the core (profiles + rating_history + status) in ONE atomic
     // transaction via finalize_match (migration 051). ELO runs only for ranked
@@ -5079,6 +5096,18 @@ export async function voidMatch(req: Request, res: Response) {
     // Work out what completion materialised BEFORE setting the flag, so the
     // numbers are computed against the match as it still stands.
     const deltas = await recordDeltas(id);
+    // Audit D3 v2: a result being corrected (the row still finished, its balls edited in place) — the correction is
+    // dropped just before the void (every refusal above has passed): the balls and score as they stood, the correction closed (cancelled), then the void as usual.
+    if (match.tournament_id && match.status === 'completed') {
+      const corr = await openCorrectionOf(id);
+      if (corr) {
+        const cur = (await allRows(() => supabase.from('match_events').select('*').eq('match_id', id), 'id')) as Array<Record<string, any>>;
+        for (const e of cur) await logThenDeleteEvent(e as { id: string; match_id: string }, userId, 'delete');
+        if (corr.before.events.length) { const { error: back } = await supabase.from('match_events').insert(corr.before.events); if (back) return res.status(500).json({ error: 'The match’s balls couldn’t be put back. Nothing was voided — try again.' }); }
+        await supabase.from('matches').update({ score_summary: corr.before.match.score_summary ?? {} }).eq('id', id);
+        await supabase.from('tournament_changes').update({ closed_at: new Date().toISOString(), outcome: 'cancelled' }).eq('id', corr.id);
+      }
+    }
     // N-R7-S57: then claim the void — a write that only lands while voided_at is
     // still empty — so of two officials voiding at once only one walks the records
     // back (both used to, and a rating moved twice).
@@ -5183,6 +5212,8 @@ async function tellCorrection(matchId: string, m: { team_a_id?: string | null; t
 export async function getCorrection(req: Request, res: Response) {
   if (!req.userId) return res.status(401).json({ error: 'Unauthorized' });
   const c = await openCorrectionOf(String(req.params.id));
+  // audit D3: only the organisers (and admins) see it "being corrected"; everyone else sees the match as it stood
+  if (c && !(await seesCorrection(String(c.tournament_id), req.userId))) return res.json({ correction: null });
   return res.json({ correction: c ? { id: c.id, reason: c.reason, by: c.actor_id, at: c.created_at, was: resultWords(c.before.match) } : null });
 }
 
@@ -5214,24 +5245,39 @@ export async function startCorrection(req: Request, res: Response) {
       before: { match, events, rating_history: rh ?? [] },
     }).select('id').single();
     if (insErr || !row) return res.status(503).json({ error: 'Correcting a result isn’t available yet.', code: 'CORRECTIONS_UNAVAILABLE' });
-    // the records it gave go back (as a void); its rating rows are in the snapshot and written afresh at the end
-    const deltas = await recordDeltas(id);
-    if (deltas.length > 0) await applyRecordDeltas(match.sport_id, deltas, -1);
-    await applyChessTcDeltas(id, -1);
-    if ((rh ?? []).length) await supabase.from('rating_history').delete().eq('match_id', id);
-    await supabase.from('matches').update({ status: 'live', winner_team_id: null, result_type: null, updated_at: new Date().toISOString() }).eq('id', id).eq('status', 'completed');
-    await reconcileWinCoins(id).catch(() => undefined);
-    for (const d of deltas) void revokeRecordBadgesSafe(d.user_id);
-    for (const sl of bracketSlots.slots) {
-      await supabase.from('matches').update(sl.col === 'a' ? { team_a_id: null, team_a_name: 'TBD' } : { team_b_id: null, team_b_name: 'TBD' }).eq('id', sl.id);
-    }
-    await recrownAfterVoidChange(id);
+    // Audit D3 v2 (AD-7 checked by Dipak, 2 Dec 2026): the match stays finished while it is corrected — its result,
+    // records, table and bracket stand for everyone until the corrected result is in (the walk-back happens then, in
+    // completeMatch). Its organisers may write to it meanwhile and are shown it reopened.
     const { data: me } = await supabase.from('users').select('name').eq('id', userId).maybeSingle();
     await tellCorrection(id, match, userId, 'Result being corrected', `${sideNames(match)}: ${(me as { name?: string } | null)?.name ?? 'The organiser'} is correcting the result (${resultWords(match)}) — “${reason}”.`);
     return res.json({ ok: true, correction: { id: (row as { id: string }).id, reason } });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }
+}
+
+/**
+ * Audit D3 v2 · finishing a correction: what reopening did before (P2C-6, AD-7) happens now, just before the usual
+ * completion — the records it gave go back (as a void), its rating rows go (they're in the snapshot, written afresh by
+ * the completion), the later round's slots it filled are cleared, the crown is checked; the row goes live for that moment.
+ */
+async function walkBackForCorrection(id: string, match: Record<string, any>): Promise<boolean> {
+  const deltas = await recordDeltas(id); // read while the result still stands
+  const slots = await bracketSlotsFilledBy(id);
+  const { data: claimed } = await supabase.from('matches').update({ status: 'live', winner_team_id: null, result_type: null, updated_at: new Date().toISOString() }).eq('id', id).eq('status', 'completed').select('id');
+  if (!claimed?.length) return false; // another End got here first
+  if (deltas.length > 0) await applyRecordDeltas(match.sport_id, deltas, -1);
+  await applyChessTcDeltas(id, -1);
+  // its rating rows are in the snapshot; the completion writes them afresh (archived, not deleted — no hard deletes)
+  await deleteMatching('rating_history', (q) => q.eq('match_id', id), null, 'result corrected (P2C-6): written afresh');
+  await deleteMatching('chess_rating_history', (q) => q.eq('match_id', id), null, 'result corrected (P2C-6): written afresh');
+  await reconcileWinCoins(id).catch(() => undefined);
+  for (const d of deltas) void revokeRecordBadgesSafe(d.user_id);
+  for (const sl of slots.slots) {
+    await supabase.from('matches').update(sl.col === 'a' ? { team_a_id: null, team_a_name: 'TBD' } : { team_b_id: null, team_b_name: 'TBD' }).eq('id', sl.id);
+  }
+  await recrownAfterVoidChange(id);
+  return true;
 }
 
 /** P2C-6 · the corrected match was completed again: the change is closed and logged, the knockout and the crown follow. */
@@ -5265,7 +5311,9 @@ export async function cancelCorrection(req: Request, res: Response) {
     if (!corr) return res.status(404).json({ error: 'This result isn’t being corrected.', code: 'NO_CORRECTION' });
     if (!(await isTournamentOrganiser(corr.tournament_id, userId)) && !(await isAdminUser(userId))) return res.status(403).json({ error: 'Only an organiser can cancel a correction.' });
     const { data: now } = await supabase.from('matches').select('id, status').eq('id', id).maybeSingle();
-    if (now?.status !== 'live') return res.status(409).json({ error: 'The corrected result is already in.', code: 'CORRECTION_DONE' });
+    // Audit D3 v2: the match stayed finished — only its balls go back; one reopened before (AD-7) is put back in full
+    const reopened = now?.status === 'live';
+    if (!reopened && now?.status !== 'completed') return res.status(409).json({ error: 'The corrected result is already in.', code: 'CORRECTION_DONE' });
     // the events as they stood (each removal logged first, as any removal is)
     const cur = (await allRows(() => supabase.from('match_events').select('*').eq('match_id', id), 'id')) as Array<Record<string, any>>;
     for (const e of cur) await logThenDeleteEvent(e as { id: string; match_id: string }, userId, 'delete');
@@ -5274,15 +5322,19 @@ export async function cancelCorrection(req: Request, res: Response) {
       if (error) return res.status(500).json({ error: sanitizeError(error) });
     }
     const was = corr.before.match;
-    await supabase.from('matches').update({ status: 'completed', winner_team_id: was.winner_team_id ?? null, result_type: was.result_type ?? null, score_summary: was.score_summary ?? {}, completed_at: was.completed_at ?? null, mvp_user_id: was.mvp_user_id ?? null }).eq('id', id);
-    if (corr.before.rating_history.length) await supabase.from('rating_history').insert(corr.before.rating_history);
-    const deltas = await recordDeltas(id);
-    if (deltas.length > 0) await applyRecordDeltas(was.sport_id, deltas, 1);
-    await applyChessTcDeltas(id, 1);
-    await reconcileWinCoins(id).catch(() => undefined);
+    if (reopened) {
+      await supabase.from('matches').update({ status: 'completed', winner_team_id: was.winner_team_id ?? null, result_type: was.result_type ?? null, score_summary: was.score_summary ?? {}, completed_at: was.completed_at ?? null, mvp_user_id: was.mvp_user_id ?? null }).eq('id', id);
+      if (corr.before.rating_history.length) await supabase.from('rating_history').insert(corr.before.rating_history);
+      const deltas = await recordDeltas(id);
+      if (deltas.length > 0) await applyRecordDeltas(was.sport_id, deltas, 1);
+      await applyChessTcDeltas(id, 1);
+      await reconcileWinCoins(id).catch(() => undefined);
+    } else {
+      // the summary as it stood (an edit may have touched it before it was frozen)
+      await supabase.from('matches').update({ score_summary: was.score_summary ?? {} }).eq('id', id);
+    }
     await supabase.from('tournament_changes').update({ closed_at: new Date().toISOString(), outcome: 'cancelled' }).eq('id', corr.id);
-    await advanceTournamentWinner(id);
-    await recrownAfterVoidChange(id);
+    if (reopened) { await advanceTournamentWinner(id); await recrownAfterVoidChange(id); }
     await tellCorrection(id, was, userId, 'Correction cancelled', `${sideNames(was)}: the result stays as it was (${resultWords(was)}).`);
     return res.json({ ok: true });
   } catch {
@@ -5424,8 +5476,8 @@ export async function claimScoringLease(req: Request, res: Response) {
       return res.status(403).json({ error: 'Only the scorer, umpire or organiser can score this match.' });
     }
     // Phase 3 B05-F25: a finished match has nothing left to score (a lease was
-    // handed out on a cancelled match).
-    if (isTerminalMatchStatus(match.status)) {
+    // handed out on a cancelled match). Audit D3 v2: unless its organiser is correcting it.
+    if (isTerminalMatchStatus(match.status) && !(await correctionEditor(match as never, userId))) {
       return res.status(409).json({ error: 'This match is finished and can no longer be scored.', code: 'MATCH_FINISHED' });
     }
     await dropLeaseOfFormerOfficial(match); // E-110
@@ -5459,7 +5511,7 @@ export async function heartbeatScoringLease(req: Request, res: Response) {
       const { data: match } = await supabase
         .from('matches').select('id, created_by, umpire_id, scorer_id, tournament_id, status').eq('id', id).maybeSingle();
       // N-R7-S45: a finished match has nothing left to keep warm — finished, not "someone else took over".
-      if (match && isTerminalMatchStatus(match.status)) {
+      if (match && isTerminalMatchStatus(match.status) && !(await correctionEditor(match as never, userId))) { // audit D3 v2
         return res.status(409).json({ error: 'This match is finished and can no longer be scored.', code: 'MATCH_FINISHED' });
       }
       if (match && !(await canOfficiateMatch(match, userId))) {
@@ -5530,7 +5582,7 @@ export async function takeOverScoringLease(req: Request, res: Response) {
     if (!(await canOfficiateMatch(match, userId))) {
       return res.status(403).json({ error: 'Only the scorer, umpire or organiser can take over.' });
     }
-    if (isTerminalMatchStatus(match.status)) {
+    if (isTerminalMatchStatus(match.status) && !(await correctionEditor(match as never, userId))) { // audit D3 v2
       return res.status(409).json({ error: 'This match is finished and can no longer be scored.', code: 'MATCH_FINISHED' });
     }
     await dropLeaseOfFormerOfficial(match); // E-110

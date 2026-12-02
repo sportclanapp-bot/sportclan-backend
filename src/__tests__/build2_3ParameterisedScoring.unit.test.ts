@@ -38,7 +38,7 @@ describe('BUILD 2.3 · server engines follow the rules', () => {
   });
   test('recompute and completion read the match’s rules', () => {
     const sc = fs.readFileSync(path.join(__dirname, '../controllers/scoring.controller.ts'), 'utf8');
-    expect(sc).toContain("select('sport_id, score_summary, format, overs, rules')");
+    expect(sc).toContain("select('sport_id, score_summary, format, overs, rules, status, tournament_id')");
     expect(sc).toContain('const cfg = setConfigOf(rules);' /* BUILD 3.49: rules = rulesOf(slug, match) */);
     expect(sc).toContain("carromOptsOf(rulesOf('carrom', match))"); // BUILD 3.72: target, queen, games to win
     const mc = fs.readFileSync(path.join(__dirname, '../controllers/matches.controller.ts'), 'utf8');

@@ -2,6 +2,7 @@
  * P2C-8 (Dipak, 1 Dec 2026: B) · GET /tournaments/:id/history?offset=&limit= — newest first, a page at a time
  * (no cap on how far back). Organisers see every change; everyone else the result and fixture changes.
  */
+import { seesCorrection } from '../utils/correctionMask'; // audit D3
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
 import { isTournamentOrganiser } from '../utils/tournamentAuth';
@@ -14,10 +15,11 @@ export async function getTournamentHistory(req: Request, res: Response) {
     const id = String(req.params.id);
     const offset = Math.max(0, Number(req.query.offset ?? 0) || 0);
     const limit = Math.max(1, Number(req.query.limit ?? 50) || 50);
-    const org = await isTournamentOrganiser(id, userId);
+    const org = await seesCorrection(id, userId); // the organisers — and admins, who may open / cancel a correction (D3 review nit)
     let qy = supabase.from('tournament_changes').select('id, kind, actor_id, match_id, reason, before, after, public, created_at, closed_at, outcome')
       .eq('tournament_id', id).order('created_at', { ascending: false }).order('id', { ascending: false }).range(offset, offset + limit);
-    if (!org) qy = qy.eq('public', true);
+    // audit D3: a result being corrected is the organisers' to see until the corrected one is in
+    if (!org) qy = qy.eq('public', true).or('kind.neq.result_correction,closed_at.not.is.null');
     const { data, error } = await qy;
     if (error) return res.json({ history: [], has_more: false, unavailable: true });
     const rows = (data ?? []) as Array<Record<string, any>>;

@@ -196,7 +196,8 @@ describe('F5 · a finished match says so with a code', () => {
 describe('F7 · events list: bad limit or since is not a 500', () => {
   const list = async (query: object) => { const r = res(); await actual.listEvents({ userId: SCORER, params: { matchId: MID }, query } as any, r); return r; };
   // Oct 2026 sweep: a page is a range (one extra row says whether there is more).
-  const limitOf = () => mockLog[0]?.find((c) => c.startsWith('range:'));
+  // audit D3: the events read comes after the open-correction check (tournament_changes)
+  const limitOf = () => mockLog.find((q) => q[0] === 'from:match_events')?.find((c) => c.startsWith('range:'));
   test('limit -5 → the default 500', async () => {
     expect((await list({ limit: '-5' })).statusCode).toBe(200);
     expect(limitOf()).toBe('range:[0,500]');

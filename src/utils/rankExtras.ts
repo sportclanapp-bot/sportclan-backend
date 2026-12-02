@@ -4,6 +4,7 @@
  * them) and the draw of lots the organiser recorded for each group ('' for a
  * one-table tournament). `extraFor(groupLabel)` hands rankTeams its part.
  */
+import { eventsAsStood } from './correctionMask'; // audit D3 v2
 import { supabase } from './supabase';
 import { allRows, selectAllIn } from './selectAll';
 import { fairPlayPoints, type CardEvent } from './fairPlay';
@@ -25,7 +26,7 @@ export async function rankExtrasFor(
 ): Promise<(group?: string | null) => RankExtra> {
   let fairPlay: Map<string, number> | undefined;
   if (usesFairPlay(t.tiebreaker_rules) && matches.length) {
-    const evs = await selectAllIn(matches.map((m) => m.id), (c, f, to) => supabase.from('match_events').select('id, match_id, payload').eq('event_type', 'card').in('match_id', c).order('id').range(f, to));
+    const evs = await eventsAsStood(await selectAllIn(matches.map((m) => m.id), (c, f, to) => supabase.from('match_events').select('id, match_id, payload').eq('event_type', 'card').in('match_id', c).order('id').range(f, to)), matches.map((m) => m.id), (e) => e.event_type === 'card'); // audit D3 v2
     fairPlay = fairPlayPoints((evs ?? []) as CardEvent[], new Map(matches.map((m) => [m.id, { A: m.team_a_id ?? null, B: m.team_b_id ?? null }])));
   }
   // Stage 12 · CH1: each entry's rating in the sport (a team's: its members' average) for

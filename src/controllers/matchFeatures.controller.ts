@@ -1,3 +1,4 @@
+import { correctionEditor } from '../utils/correctionMask'; // audit D3 v2
 import { inBackground } from '../utils/background';
 import { hubRefusal } from '../utils/hubReadOnly';
 import { selectAll } from '../utils/selectAll';
@@ -37,6 +38,8 @@ async function loadScorableMatch(
   id: string,
   userId: string,
   deviceId?: string | null,
+  /** Audit D3 v2 (review S4): only an event edit / delete may touch a finished match its organiser is correcting */
+  inCorrection = false,
 ): Promise<{ error?: { status: number; msg: string; code?: string } }> {
   const { data: match } = await supabase
     .from('matches')
@@ -57,7 +60,8 @@ async function loadScorableMatch(
   }
   // Terminal-status matches stay FROZEN (SC-42/85) — an edit can never change a
   // winner post-completion → no ELO double-apply. Keep exactly as-is.
-  if (isTerminalMatchStatus(match.status)) {
+  // Audit D3 v2: unless its organiser is correcting it (P2C-6)
+  if (isTerminalMatchStatus(match.status) && !(inCorrection && (await correctionEditor({ id, ...(match as { tournament_id?: string | null; status?: string | null }) }, userId)))) {
     return { error: { status: 409, msg: 'This match is finished and can no longer be modified', code: 'MATCH_FINISHED' } };
   }
   // SC-430: one scorer per match. Being ALLOWED to score is not the same as being
@@ -596,7 +600,7 @@ export async function editMatchEvent(req: Request, res: Response) {
     if (!event_id || !changes) return res.status(400).json({ error: 'event_id and changes required' });
 
     // Verify scorer/umpire/creator + reject finished matches (SC-42)
-    const gate = await loadScorableMatch(id, userId, deviceIdOf(req));
+    const gate = await loadScorableMatch(id, userId, deviceIdOf(req), true); // audit D3 v2: allowed while correcting
     if (gate.error) return res.status(gate.error.status).json({ error: gate.error.msg, ...(gate.error.code ? { code: gate.error.code } : {}) });
 
     // Get current event
@@ -664,7 +668,7 @@ export async function deleteMatchEvent(req: Request, res: Response) {
     const { id, eventId } = req.params;
 
     // Verify scorer/umpire/creator + reject finished matches (SC-42)
-    const gate = await loadScorableMatch(id, userId, deviceIdOf(req));
+    const gate = await loadScorableMatch(id, userId, deviceIdOf(req), true); // audit D3 v2: allowed while correcting
     if (gate.error) return res.status(gate.error.status).json({ error: gate.error.msg, ...(gate.error.code ? { code: gate.error.code } : {}) });
 
     // Get event for audit

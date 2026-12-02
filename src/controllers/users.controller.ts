@@ -1,3 +1,4 @@
+import { eventsAsStood } from '../utils/correctionMask'; // audit D3 v2
 import { ballBowled } from '../utils/tournamentLeaders'; // P2C-28
 import { inBackground } from '../utils/background';
 import { matchReminderBody } from '../utils/matchReminder';
@@ -1860,10 +1861,10 @@ export async function getSportProfile(req: Request, res: Response) {
       } else {
         // Fallback to match_events aggregation
         // Oct 2026: every match (it read the first 100), every event.
-        const events = await selectAllIn(matchIds, (c, f, to) => supabase
+        const events = await eventsAsStood(await selectAllIn(matchIds, (c, f, to) => supabase
           .from('match_events')
           .select('match_id, event_type, payload, created_by')
-          .in('match_id', c).order('id').range(f, to));
+          .in('match_id', c).order('id').range(f, to)), matchIds, () => true); // audit D3 v2
         // SC-371: attribute a ball to the BATSMAN who faced it, not to whoever
         // entered it. `created_by` is the scorer — usually the umpire or captain
         // — so a player who never scores a match got 0 runs while the scorer was
@@ -1928,7 +1929,7 @@ export async function getSportProfile(req: Request, res: Response) {
       // with a goal read 0 and the scorer would have got everyone's. It reads
       // the same per-player rollup as the scorecard now: the credited player_id.
       // Oct 2026: every match (it read the first 100) — only this player's events.
-      const events = await selectAllIn(matchIds, (c, f, to) => supabase.from('match_events').select('event_type, payload').in('match_id', c).eq('payload->>player_id', id).order('id').range(f, to));
+      const events = await eventsAsStood(await selectAllIn(matchIds, (c, f, to) => supabase.from('match_events').select('match_id, event_type, payload').in('match_id', c).eq('payload->>player_id', id).order('id').range(f, to)), matchIds, (e) => String(e.payload?.player_id ?? '') === id); // audit D3 v2
       const ev = (events ?? []) as { event_type: string; payload: any }[];
       const line = aggregateGoalPlayers(ev)[id];
       const cards = (kind: string) => ev.filter((e) => e.event_type === 'card' && e.payload?.player_id === id && e.payload?.kind === kind).length;
@@ -1942,7 +1943,7 @@ export async function getSportProfile(req: Request, res: Response) {
     } else if (slug === 'basketball' && matchIds.length > 0) {
       // F-53: the credited player's points (payload.value), not the scorer's.
       // Oct 2026: every match (it read the first 100) — only this player's events.
-      const events = await selectAllIn(matchIds, (c, f, to) => supabase.from('match_events').select('event_type, payload').in('match_id', c).eq('payload->>player_id', id).order('id').range(f, to));
+      const events = await eventsAsStood(await selectAllIn(matchIds, (c, f, to) => supabase.from('match_events').select('match_id, event_type, payload').in('match_id', c).eq('payload->>player_id', id).order('id').range(f, to)), matchIds, (e) => String(e.payload?.player_id ?? '') === id); // audit D3 v2
       const ev = (events ?? []) as { event_type: string; payload: any }[];
       sportStats = {
         total_points: aggregatePointPlayers(ev)[id]?.points ?? 0,

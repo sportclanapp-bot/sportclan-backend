@@ -5,6 +5,7 @@
  */
 import { supabase } from './supabase';
 import { sideTexts } from './matchNames';
+import { plural } from './plural';
 
 export type ChangeKind =
   | 'result_correction' | 'result_question' | 'match_voided' | 'match_restored' | 'fixture_changed' | 'running_late'
@@ -118,7 +119,7 @@ export function changeText(r: Row, n: Names): string {
       return `Awards changed: ${b.length ? b.join(', ') : 'none'} → ${a.length ? a.join(', ') : 'none'}`;
     }
     case 'fixtures_moved': return `${r.after?.count ?? 'Some'} match${r.after?.count === 1 ? '' : 'es'} moved${r.after?.from ? ` from ${r.after.from}` : ''}${r.after?.to ? ` to ${r.after.to}` : ''}${why}`;
-    case 'draw_remade': return `The draw was cleared to be made again: ${r.before?.count === 1 ? 'its 1 fixture was' : `its ${r.before?.count ?? 'old'} fixtures were`} removed`;
+    case 'draw_remade': return `The draw was cleared to be made again: ${typeof r.before?.count === 'number' ? `its ${plural(r.before.count, 'fixture')} ${r.before.count === 1 ? 'was' : 'were'}` : 'its fixtures were'} removed`;
     case 'tournament_postponed': return `Tournament postponed by ${r.after?.days ?? '?'} day${r.after?.days === 1 ? '' : 's'}${why}`;
     case 'handover':
       if (!r.closed_at) return 'Handover offered — waiting for an answer';

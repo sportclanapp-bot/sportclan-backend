@@ -14,6 +14,7 @@
  *   GET   /matches/:id/roster/:side              a side's members with names, for the match's officials (N-GF2-B2)
  * Any sport whose entries are teams. Soft deletes only (removed_at).
  */
+import { eventsAsStood } from '../utils/correctionMask'; // audit D3 v2
 import { Request, Response } from 'express';
 import { lineupToStartRefusal, orderToStartRefusal, shortLineupRefusal, shortSquadLine } from '../utils/walkoverRules';
 import { getSport } from '../utils/sportCache';
@@ -89,7 +90,7 @@ async function records(tid: string, t: T) {
   const knockoutFmt = t.format === 'knockout';
   const dm: DMatch[] = list.map((m) => ({ id: m.id, team_a_id: m.team_a_id, team_b_id: m.team_b_id, knockout: knockoutFmt || (m.group_label == null && (m.round ?? 0) >= 1 && t.format === 'groups_knockout'), played: m.status === 'completed' || m.status === 'abandoned' }));
   const played = dm.filter((m) => m.played).map((m) => m.id);
-  const cards = played.length ? await selectAllIn(played, (c, f, to) => supabase.from('match_events').select('id, match_id, payload').eq('event_type', 'card').in('match_id', c).order('id').range(f, to)) : [];
+  const cards = played.length ? await eventsAsStood(await selectAllIn(played, (c, f, to) => supabase.from('match_events').select('id, match_id, payload').eq('event_type', 'card').in('match_id', c).order('id').range(f, to)), played, (e) => e.event_type === 'card') : []; // audit D3 v2
   const enabled = !!settingsOf(t as { settings?: unknown }).discipline;
   return { enabled, recs: enabled ? disciplineRecords(settingsOf(t as { settings?: unknown }).discipline, dm, (cards ?? []) as DCard[]) : [], played: new Set(played), allRecs: disciplineRecords({ yellowsForBan: null, redBanMatches: 0 }, dm, (cards ?? []) as DCard[]) };
 }

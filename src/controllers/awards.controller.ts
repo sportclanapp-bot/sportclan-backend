@@ -5,6 +5,7 @@
  * each with its players, for the awards poster and a certificate per player.
  * Sport-neutral. A tournament made of events answers for every event.
  */
+import { eventsAsStood } from '../utils/correctionMask'; // audit D3 v2
 import { allRows } from '../utils/selectAll';
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
@@ -250,7 +251,7 @@ export async function getAwards(req: Request, res: Response) {
     if (!L) return res.status(404).json({ error: 'Tournament not found' });
     let fair: Map<string, number> | null = null;
     if (CARD_SPORTS.has(L.slug) && L.played.length) {
-      const evs = await selectAllIn(L.played.map((m) => m.id), (c, f, to) => supabase.from('match_events').select('id, match_id, payload').eq('event_type', 'card').in('match_id', c).order('id').range(f, to));
+      const evs = await eventsAsStood(await selectAllIn(L.played.map((m) => m.id), (c, f, to) => supabase.from('match_events').select('id, match_id, payload').eq('event_type', 'card').in('match_id', c).order('id').range(f, to)), L.played.map((m) => m.id), (e) => e.event_type === 'card'); // audit D3 v2
       fair = fairPlayPoints((evs ?? []) as CardEvent[], new Map(L.played.map((m) => [m.id, { A: m.team_a_id, B: m.team_b_id }])));
     }
     const playedTeams = [...new Set(L.played.flatMap((m) => [m.team_a_id, m.team_b_id]).filter((x): x is string => !!x))];

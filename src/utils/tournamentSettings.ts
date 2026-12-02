@@ -510,7 +510,8 @@ export type TournamentSettings = {
   /** P2C-5 · postponed (server's): the days moved so far, why, when — the banner shows until the new start. */
   postponed?: { days: number; reason?: string | null; at?: string };
   /** P2C-17 (Dipak, 1 Dec 2026: A) · where captains pay the entry fee: the organiser's UPI ID (and the name it shows). */
-  upi?: { vpa: string; payee?: string | null };
+  /** P2C-17 (Dipak: "a UPI ID and/or a QR image"; audit A4): an ID, a QR image (an uploaded picture's address), or both. */
+  upi?: { vpa?: string; payee?: string | null; qr?: string | null };
   /** P2C-19 (Dipak, 1 Dec 2026: A) · "Watch live": the tournament's stream link, and a match's own (written by its endpoint). */
   watch?: { url?: string | null; matches?: Record<string, string> };
   /** Stage 8 · F7: awards the organiser gives (any number): best player, best keeper… */
@@ -963,8 +964,11 @@ export function settingsRefusal(sport: string | null | undefined, format: string
   if (o.graceMinutes != null && o.graceMinutes !== 0 && !whole(o.graceMinutes, GRACE_MINUTES)) return refuse('The grace time must be a whole number of minutes.');
   if (o.tieFallback != null && o.tieFallback !== 'seed' && o.tieFallback !== 'boundaries' && o.tieFallback !== 'toss') return refuse('A tied knockout goes to the higher seed, more boundaries or a toss.');
   if (o.upi != null) { // P2C-17
-    const u = o.upi as { vpa?: unknown; payee?: unknown };
-    if (typeof u !== 'object' || Array.isArray(u) || !upiIdOk(u.vpa)) return refuse('A UPI ID looks like name@bank.');
+    const u = o.upi as { vpa?: unknown; payee?: unknown; qr?: unknown };
+    if (typeof u !== 'object' || Array.isArray(u)) return refuse('A UPI ID looks like name@bank.');
+    // audit A4: a UPI ID and/or a QR image — at least one; an ID given must be one
+    if (u.qr != null && !upiQrOk(u.qr)) return refuse('The UPI QR is a picture you upload.');
+    if ((u.vpa != null && u.vpa !== '') ? !upiIdOk(u.vpa) : !upiQrOk(u.qr)) return refuse('A UPI ID looks like name@bank.');
     if (u.payee != null && !(typeof u.payee === 'string' && u.payee.trim().length <= 60)) return refuse('The UPI name is up to 60 characters.');
   }
   if (o.playoffs != null) { // P2C-13
@@ -1096,7 +1100,8 @@ export function storedSettings(s: Record<string, any> | null | undefined, curren
   }
   // Gap 9: the tie fallback ('seed' is the default, so it isn't stored).
   if ('upi' in s) { // P2C-17
-    if (s.upi && upiIdOk(s.upi.vpa)) out.upi = { vpa: String(s.upi.vpa).trim(), ...(typeof s.upi.payee === 'string' && s.upi.payee.trim() ? { payee: s.upi.payee.trim() } : {}) };
+    const vpaOk = !!s.upi && upiIdOk(s.upi.vpa); const qrOk = !!s.upi && upiQrOk(s.upi.qr); // audit A4: an ID and/or a QR
+    if (s.upi && (vpaOk || qrOk)) out.upi = { ...(vpaOk ? { vpa: String(s.upi.vpa).trim() } : {}), ...(typeof s.upi.payee === 'string' && s.upi.payee.trim() ? { payee: s.upi.payee.trim() } : {}), ...(qrOk ? { qr: String(s.upi.qr).trim() } : {}) };
     else delete out.upi;
   }
   if ('playoffs' in s) { // P2C-13: the kind is the organiser's; `drawn` stays the server's
@@ -1260,8 +1265,12 @@ export function pointAdjustRefusal(points: unknown, reason: unknown): string | n
 export function upiIdOk(v: unknown): v is string {
   return typeof v === 'string' && /^[a-z0-9._-]{2,256}@[a-z][a-z0-9]{1,63}$/i.test(v.trim());
 }
+/** Audit A4 · a UPI QR image: an uploaded picture's https address (the server checks it is one of its own uploads). */
+export function upiQrOk(v: unknown): v is string {
+  return typeof v === 'string' && v.trim().length <= 500 && /^https:\/\/\S+$/i.test(v.trim());
+}
 /** P2C-17 · the UPI pay link a captain's phone opens (their own UPI app; no money passes through SportClan). */
-export function upiPayLink(u: { vpa: string; payee?: string | null }, rupees: number, note: string): string {
+export function upiPayLink(u: { vpa: string; payee?: string | null }, rupees: number, note: string): string { // a QR-only UPI has no link (the app checks vpa first)
   const q = (s: string) => encodeURIComponent(s);
   return `upi://pay?pa=${q(u.vpa.trim())}${u.payee ? `&pn=${q(u.payee)}` : ''}&am=${rupees.toFixed(2)}&cu=INR&tn=${q(note.slice(0, 50))}`;
 }

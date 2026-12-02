@@ -72,6 +72,13 @@ export function shortValue(v: unknown): string {
   return j.length > 60 ? `${j.slice(0, 59)}…` : j;
 }
 
+/** A4/D2 review: the UPI details in words, never as code ("ab@ybl · QR", "QR only", "none"). */
+function upiWords(v: unknown): string {
+  const u = (v && typeof v === 'object' ? v : null) as { vpa?: string | null; payee?: string | null; qr?: string | null } | null;
+  if (!u || (!u.vpa && !u.qr)) return 'none';
+  return [u.vpa ?? null, u.qr ? (u.vpa ? 'QR' : 'QR only') : null].filter(Boolean).join(' · ');
+}
+
 /** One line per change, in words (the server's, so every app version says the same). */
 export function changeText(r: Row, n: Names): string {
   const m = n.match(r.match_id);
@@ -103,7 +110,7 @@ export function changeText(r: Row, n: Names): string {
     case 'settings_changed': {
       // F-R1-18: before → after for each (older rows carry the keys only)
       const ch = Array.isArray(r.after?.changes) ? (r.after.changes as Array<{ key: string; before: unknown; after: unknown }>) : null;
-      if (ch?.length) return `${r.match_id && m ? `${vs}: ` : ''}Settings changed: ${ch.map((c) => `${settingLabel(c.key)} ${shortValue(c.before)} → ${shortValue(c.after)}`).join(' · ')}`;
+      if (ch?.length) return `${r.match_id && m ? `${vs}: ` : ''}Settings changed: ${ch.map((c) => (c.key === 'upi' ? `${settingLabel(c.key)} ${upiWords(c.before)} → ${upiWords(c.after)}` : `${settingLabel(c.key)} ${shortValue(c.before)} → ${shortValue(c.after)}`)).join(' · ')}`;
       return `Settings changed: ${(Array.isArray(r.after?.keys) ? (r.after.keys as string[]).map(settingLabel) : []).join(', ') || 'rules'}`;
     }
     case 'entry_added': return `${n.team(r.after?.team_id)} ${r.after?.how === 'applied' ? 'applied' : r.after?.how === 'waitlist' ? 'joined the waitlist' : r.after?.how === 'open' ? 'entered' : 'added'}`;

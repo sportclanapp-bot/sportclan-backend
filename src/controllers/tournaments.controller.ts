@@ -273,6 +273,8 @@ async function tournamentRowFrom(body: Record<string, any>, kind: 'single' | 'pa
   if (tLong) return bad({ error: `${tLong[0]} must be ${tLong[1]} characters or fewer` });
   const tBadUrl = firstDisallowedImageUrl({ banner_url, logo_url, sponsor_logo_url }, ['banner_url', 'logo_url', 'sponsor_logo_url']);
   if (tBadUrl) return bad({ error: `${tBadUrl} must be an uploaded image URL`, code: 'INVALID_IMAGE_URL' });
+  // Audit A4 (P2C-17: "a UPI ID and/or a QR image"): the QR is a picture uploaded to SportClan, like the logos
+  if (firstDisallowedImageUrl({ upi_qr: (body.settings as { upi?: { qr?: unknown } } | undefined)?.upi?.qr ?? null }, ['upi_qr'])) return bad({ error: 'The UPI QR must be a picture you upload.', code: 'INVALID_IMAGE_URL' });
   // Validate format (SC-37) — unknown enum previously 500'd on insert.
   if (!isValidTournamentFormat(format)) {
     return bad({ error: `Invalid format. Must be one of: ${TOURNAMENT_FORMATS.join(', ')}` });
@@ -2241,7 +2243,7 @@ export async function updateTournament(req: Request, res: Response) {
     // SC-95/96: same bounds on edit.
     const uLong = firstTooLong(req.body || {}, [['name', LIMITS.tournamentNameMax], ['description', LIMITS.descriptionMax]]);
     if (uLong) return res.status(400).json({ error: `${uLong[0]} must be ${uLong[1]} characters or fewer` });
-    const uBadUrl = firstDisallowedImageUrl(req.body || {}, ['banner_url', 'logo_url', 'sponsor_logo_url']);
+    const uBadUrl = firstDisallowedImageUrl({ ...(req.body || {}), upi_qr: (req.body?.settings as { upi?: { qr?: unknown } } | undefined)?.upi?.qr ?? null }, ['banner_url', 'logo_url', 'sponsor_logo_url', 'upi_qr']); // audit A4: the UPI QR too
     if (uBadUrl) return res.status(400).json({ error: `${uBadUrl} must be an uploaded image URL`, code: 'INVALID_IMAGE_URL' });
 
     // SC-102: validate allowlisted status/max_teams/format on the edit path

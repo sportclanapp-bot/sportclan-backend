@@ -29,4 +29,8 @@ describe('audit A7 · history lines', () => {
     expect(changeText(row('official_changed', { role: 'co-organiser', name: null }, { role: 'co-organiser', name: 'Sneha Patil' }), names)).toBe('co-organiser none → Sneha Patil');
     expect(changeText(row('official_changed', { role: 'co-organiser', name: 'Sneha Patil' }, { role: 'co-organiser', name: null }), names)).toBe('co-organiser Sneha Patil → none');
   });
+  it('A4/D2 review: the UPI details in words, not as code', () => {
+    expect(changeText(row('settings_changed', null, { changes: [{ key: 'upi', before: { vpa: 'ab@ybl' }, after: { vpa: 'ab@ybl', qr: 'https://pub-x.r2.dev/q.png' } }] }), names)).toBe('Settings changed: UPI ab@ybl → ab@ybl · QR');
+    expect(changeText(row('settings_changed', null, { changes: [{ key: 'upi', before: null, after: { qr: 'https://pub-x.r2.dev/q.png', payee: 'Ravi' } }] }), names)).toBe('Settings changed: UPI none → QR only');
+  });
 });

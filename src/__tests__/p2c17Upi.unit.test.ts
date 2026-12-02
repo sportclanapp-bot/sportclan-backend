@@ -20,3 +20,15 @@ test('settings: stored trimmed; a bad one refused; null takes it off', () => {
   expect((storedSettings({ upi: { vpa: ' ab@ybl ', payee: ' Ravi ' } } as never, { v: 1 } as never) as { upi?: unknown }).upi).toEqual({ vpa: 'ab@ybl', payee: 'Ravi' });
   expect((storedSettings({ upi: null } as never, { v: 1, upi: { vpa: 'ab@ybl' } } as never) as { upi?: unknown }).upi).toBeUndefined();
 });
+
+// Audit A4 (P2C-17: "a UPI ID and/or a QR image")
+test('audit A4: an ID and/or a QR — a QR alone, both, neither refused, a QR that isn’t a picture link refused', () => {
+  const QR = 'https://pub-x.r2.dev/qr.png';
+  expect(settingsRefusal('cricket', 'league', { upi: { qr: QR } })).toBeNull();
+  expect(settingsRefusal('cricket', 'league', { upi: { vpa: 'ab@ybl', qr: QR } })).toBeNull();
+  expect(settingsRefusal('cricket', 'league', { upi: { payee: 'Ravi' } })).not.toBeNull();
+  expect(settingsRefusal('cricket', 'league', { upi: { qr: 'not a link' } })).not.toBeNull();
+  expect(settingsRefusal('cricket', 'league', { upi: { vpa: 'bad', qr: QR } })).not.toBeNull();
+  expect((storedSettings({ upi: { qr: ` ${QR} `, payee: 'Ravi' } } as never, { v: 1 } as never) as { upi?: unknown }).upi).toEqual({ payee: 'Ravi', qr: QR });
+  expect((storedSettings({ upi: { vpa: 'ab@ybl', qr: QR } } as never, { v: 1 } as never) as { upi?: unknown }).upi).toEqual({ vpa: 'ab@ybl', qr: QR });
+});

@@ -26,7 +26,7 @@ import { getSport, normSportSlug } from '../utils/sportCache';
 import { tiedOnDlsTarget } from '../utils/matchResult';
 import { bestOfFor } from '../utils/matchLength';
 import { carromReplay, carromPieces, CARROM_MAX_PIECES, CARROM_QUEEN_MAX, pointCarromReplay, pointCoinValue, type PointCoin } from '../utils/carromCore';
-import { isKnockoutBracketMatch } from '../utils/knockout';
+import { isKnockoutBracketMatch, superOverDecides } from '../utils/knockout';
 import { gameEndSuperOver, superOverWinner, allOutBySide, allowedOnFreeHit, bowlerQuotaDone, extraPenaltyOf, freeHitNext, isBallOfOver, isDismissal, penaltyRunsOf, mainEvents, superOversOf, superOverNumber, cricketSeries, cricketGameEvents, cricketGameOf, sideTotals, wicketRuns, lineupFromPlay, outBatterOf, wicketShapeProblem, bowlerCredited } from '../utils/cricketRules';
 import { typedChessBoards, typedMatchPoints, typedPeriodPoints, typedPeriodSport, typedSeriesPoints, typedScoreSport, typedScoreText, typedTiePoints, type TypedSet } from '../utils/typedScore';
 import { FOUL_KINDS, canStartNextPeriodOf } from '../utils/basketballRules';
@@ -306,7 +306,8 @@ export async function validateScoringEvent(
     return refuse(400, { error: 'payload must be an object' });
   }
   // Cricket gap 9: a super over is played only when a knockout cricket match
-  // ended level — and the next one only when the last was level too.
+  // ended level — and the next one only when the last was level too. P2C-27: or a league / group match whose
+  // tournament sends a tie to a super over.
   const soNo = superOverNumber(payload);
   if (payload && 'super_over' in payload && !soNo) {
     return refuse(400, { error: 'A super over is numbered 1, 2, 3…', code: 'BAD_SUPER_OVER' });
@@ -320,11 +321,12 @@ export async function validateScoringEvent(
     const level = batted(ss.A) && batted(ss.B) && ((ss as { dls_applied?: unknown }).dls_applied
       ? tiedOnDlsTarget(ss as never, (match as { toss_choice?: string | null }).toss_choice ?? null)
       : Number(ss.A?.runs ?? 0) === Number(ss.B?.runs ?? 0));
-    const bracket = await isKnockoutBracketMatch(match as { tournament_id: string | null; round: number | null; group_label: string | null });
+    // P2C-27 (Dipak, 3 Dec 2026: A): a league / group match too, when its tournament sends a tied match to a super over
+    const bracket = !!(await superOverDecides(match as { tournament_id: string | null; round: number | null; group_label: string | null }));
     // Stage 15 follow-up: a tied game of a cricket series is decided by a super over too.
     const soSeries = slugSo === 'cricket' && !!tieSpecOf('cricket', rulesOf('cricket', match as never))?.series;
     if (slugSo !== 'cricket' || (!bracket && !soSeries) || !level) {
-      return refuse(409, { error: 'A super over decides only a knockout cricket match that ended level.', code: 'SUPER_OVER_NOT_ALLOWED' });
+      return refuse(409, { error: 'A super over decides only a cricket match that ended level in a knockout, a series, or a league set to play one.', code: 'SUPER_OVER_NOT_ALLOWED' });
     }
     const sos = ss.super_overs ?? [];
     const last = sos[sos.length - 1];

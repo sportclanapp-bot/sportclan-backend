@@ -2,7 +2,7 @@ import { listQuestions } from '../controllers/questions.controller'; // P2C-7
 import { getTournamentHistory } from '../controllers/history.controller'; // P2C-8
 import { moveMatches, postponeTournament } from '../controllers/reschedule.controller'; // P2C-5
 import { getHandover, startHandover, answerHandover, cancelHandover } from '../controllers/handover.controller'; // P2C-9
-import { bulkTeams } from '../controllers/bulkAdd.controller'; // P2C-1
+import { bulkTeams, bulkEntries } from '../controllers/bulkAdd.controller'; // P2C-1 · BD-1
 import { myFee, feeClaims, claimPaid, confirmPaid, rejectPaid } from '../controllers/fees.controller'; // P2C-17
 import { setWatchLink } from '../controllers/watch.controller'; // P2C-19
 import { redraw } from '../controllers/redraw.controller';
@@ -114,6 +114,7 @@ router.post('/:id/handover', authenticateToken, startHandover); // P2C-9
 router.post('/:id/handover/answer', authenticateToken, answerHandover); // P2C-9
 router.delete('/:id/handover', authenticateToken, cancelHandover); // P2C-9
 router.post('/:id/bulk-teams', authenticateToken, bulkTeams); // P2C-1
+router.post('/:id/bulk-entries', authenticateToken, bulkEntries); // BD-1: a singles / doubles event's players by pasting
 router.get('/:id/my-fee', authenticateToken, myFee); // P2C-17
 router.get('/:id/fee-claims', authenticateToken, feeClaims); // P2C-17
 router.post('/:id/entries/:entryId/paid', authenticateToken, claimPaid); // P2C-17

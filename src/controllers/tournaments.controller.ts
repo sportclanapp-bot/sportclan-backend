@@ -17,7 +17,8 @@ import { hideTestFor, excludeTest } from '../utils/testContent';
 import { syncTournamentChatMembers, syncAfterSuccess, canOpenTournamentChat } from '../utils/tournamentChat';
 import { isTeamManager } from '../utils/teamAuth';
 import { Request, Response } from 'express';
-import { targetUserHidden } from '../utils/blocks'; // E64-029
+import { targetUserHidden, isBlockedBetween } from '../utils/blocks'; // E64-029 · BD-4
+import { enteredPlayers, playersRefusal, makeEntryTeam, closePairInvites, loadTournament as loadPairTournament } from './pairEntries.controller'; // BD-4
 import { supabase } from '../utils/supabase';
 import { replacedMatchIds } from './matchReplace.controller';
 import { statusAfterFixtures, shouldGoLive, ymd, ymdIn } from '../utils/tournamentStatus';
@@ -1553,7 +1554,7 @@ export async function directAddTeam(req: Request, res: Response) {
 const LATE_FITTING = new Set<string>(); // one late team at a time per tournament (D1 review M3; the server runs one instance)
 
 export async function fitLateTeam(id: string, teamId: string, userId: string): Promise<{ status: number; body: Record<string, unknown> }> {
-  if (LATE_FITTING.has(id)) return { status: 409, body: { error: 'Another late team is being added — try again in a moment.', code: 'LATE_BUSY' } };
+  if (LATE_FITTING.has(id)) return { status: 409, body: { error: 'Another late entry is being added — try again in a moment.', code: 'LATE_BUSY' } }; // review SF-4: any entry
   LATE_FITTING.add(id);
   try { return await fitLateTeamInner(id, teamId, userId); } finally { LATE_FITTING.delete(id); }
 }
@@ -1562,23 +1563,25 @@ async function fitLateTeamInner(id: string, teamId: string, userId: string): Pro
   const { data: t } = await supabase.from('tournaments').select('*').eq('id', id).maybeSingle();
   if (!t) return { status: 404, body: { error: 'Tournament not found' } };
   const format = String((t as { format?: string | null }).format ?? '');
+  const who = t.entry_kind === 'doubles' ? 'pair' : t.entry_kind === 'singles' ? 'player' : 'team'; // BD-2: the words follow who enters
   const settings = settingsOf(t as { settings?: unknown });
-  if (!['league', 'round_robin', 'knockout', 'groups_knockout'].includes(format) || settings.doubleElim || t.entry_kind === 'singles' || t.entry_kind === 'doubles') {
-    // a double-elimination back draw, Swiss / box / ladder, or a player event: only a new draw can take it (D1 review M4)
-    return { status: 409, body: { error: 'This draw can’t take a late team in its place — make the draw again with it.', code: 'FIT_FORMAT' } };
+  if (!['league', 'round_robin', 'knockout', 'groups_knockout'].includes(format) || settings.doubleElim) {
+    // a double-elimination back draw, Swiss / box / ladder: only a new draw can take it (D1 review M4). BD-2 (AD-27): a
+    // singles / doubles event's late player or pair is fitted in as a team is (its line-ups filled once it is in)
+    return { status: 409, body: { error: `This draw can’t take a late ${who} in its place — make the draw again with ${who === 'team' ? 'it' : 'them'}.`, code: 'FIT_FORMAT' } };
   }
   const refusal = await entryRefusal(t as EntryTournament, teamId, { capCounts: ['approved'], deadline: false, overlap: false, replacement: true });
   if (refusal) return { status: refusal.status, body: refusal.body as Record<string, unknown> };
   const { data: existing } = await supabase.from('tournament_entries').select('id, status').eq('tournament_id', id).eq('team_id', teamId).maybeSingle();
-  if (existing && existing.status !== 'rejected' && existing.status !== 'withdrawn') return { status: 400, body: { error: 'Team already registered', code: 'ALREADY_ENTERED' } };
+  if (existing && existing.status !== 'rejected' && existing.status !== 'withdrawn') return { status: 400, body: { error: `${who === 'team' ? 'Team' : who === 'pair' ? 'Pair' : 'Player'} already registered`, code: 'ALREADY_ENTERED' } };
   const overlap = await rosterOverlapConflict(id, teamId);
   if (overlap) return { status: 409, body: { error: rosterOverlapWords(overlap.playerName, overlap.teamName), code: 'ROSTER_OVERLAP' } };
   const ms = (await allRows(() => supabase.from('matches')
     .select('id, round, match_no, group_label, team_a_id, team_b_id, team_a_name, team_b_name, status, winner_team_id, scheduled_at, ground_label, next_match_id, next_slot, voided_at, score_summary, bracket')
     .eq('tournament_id', id))) as Array<Record<string, any>>;
-  if (drawStarted(ms as never)) return { status: 409, body: { error: 'A match has started, so the draw is fixed. A team can only take a withdrawn team’s place now.', code: 'DRAW_STARTED' } };
+  if (drawStarted(ms as never)) return { status: 409, body: { error: `A match has started, so the draw is fixed. A ${who} can only take a withdrawn ${who}’s place now.`, code: 'DRAW_STARTED' } };
   const { data: team } = await supabase.from('teams').select('id, name').eq('id', teamId).maybeSingle();
-  const name = (team as { name?: string } | null)?.name ?? 'The late team';
+  const name = (team as { name?: string } | null)?.name ?? `The late ${who}`;
   const { data: ents } = await supabase.from('tournament_entries').select('team_id, group_label, seed').eq('tournament_id', id).eq('status', 'approved');
   const entries = ((ents ?? []) as Array<{ team_id: string | null; group_label: string | null; seed: number | null }>).filter((e) => e.team_id && e.team_id !== teamId);
   const nameOf = new Map<string, string>();
@@ -1641,7 +1644,7 @@ async function fitLateTeamInner(id: string, teamId: string, userId: string): Pro
     const size = new Map<string, number>();
     for (const e of entries) if (e.group_label) size.set(e.group_label, (size.get(e.group_label) ?? 0) + 1);
     group = [...size.entries()].sort((x, y) => x[1] - y[1] || x[0].localeCompare(y[0]))[0]?.[0] ?? null;
-    if (!group) return { status: 409, body: { error: 'There are no groups to put a late team in — make the draw again with it.', code: 'NO_GROUPS' } };
+    if (!group) return { status: 409, body: { error: `There are no groups to put a late ${who} in — make the draw again with ${who === 'team' ? 'it' : 'them'}.`, code: 'NO_GROUPS' } };
     opponents = entries.filter((e) => e.group_label === group).map((e) => e.team_id!);
     const groupRound = Math.min(...ms.filter((m) => m.group_label).map((m) => Number(m.round ?? 0)));
     rows = opponents.map((opp, i) => { const [a, b] = pair(opp, i); return { ...base, team_a_id: a, team_b_id: b, team_a_name: named(a!), team_b_name: named(b!), round: Number.isFinite(groupRound) ? groupRound : 0, group_label: group, match_no: maxNo + 1 + i, ...rulesStage('group') }; });
@@ -1654,7 +1657,7 @@ async function fitLateTeamInner(id: string, teamId: string, userId: string): Pro
     const firstRound = Math.min(...ms.filter((m) => !m.voided_at && m.bracket !== 'back').map((m) => Number(m.round ?? 1)));
     bye = ms.filter((m) => !m.voided_at && Number(m.round ?? 1) === firstRound && !!m.team_a_id !== !!m.team_b_id)
       .sort((x, y) => (seedOf.get(y.team_a_id ?? y.team_b_id) ?? 0) - (seedOf.get(x.team_a_id ?? x.team_b_id) ?? 0) || Number(y.match_no ?? 0) - Number(x.match_no ?? 0))[0] ?? null;
-    if (!bye) return { status: 409, body: { error: 'There’s no bye left in the draw for a late team — make the draw again with it.', code: 'NO_BYE' } };
+    if (!bye) return { status: 409, body: { error: `There’s no bye left in the draw for a late ${who} — make the draw again with ${who === 'team' ? 'it' : 'them'}.`, code: 'NO_BYE' } };
     opponents = [(bye.team_a_id ?? bye.team_b_id) as string];
     // its match always gets a free slot (the bye row itself out of the busy list), ending — with the rest — before
     // the next-round match it feeds (D1 review M1)
@@ -1665,7 +1668,7 @@ async function fitLateTeamInner(id: string, teamId: string, userId: string): Pro
     const nxt = bye.next_match_id ? ms.find((m) => m.id === bye!.next_match_id) : null;
     const rest = Number(cfg.restMin ?? 0);
     if (!sched.ok || !at || (nxt?.scheduled_at && Date.parse(at) + (cfg.durationMin + rest) * 60_000 > Date.parse(nxt.scheduled_at))) {
-      return { status: 409, body: { error: 'There’s no free time for its match before the next round — make the draw again with it.', code: 'LATE_NO_ROOM' } };
+      return { status: 409, body: { error: `There’s no free time for ${who === 'team' ? 'its' : 'their'} match before the next round — make the draw again with ${who === 'team' ? 'it' : 'them'}.`, code: 'LATE_NO_ROOM' } };
     }
     byeSlot = { scheduled_at: at, ground_label: (one[0] as Record<string, any>).ground_label ?? null };
   } else {
@@ -1673,12 +1676,12 @@ async function fitLateTeamInner(id: string, teamId: string, userId: string): Pro
   }
   if (rows.length) {
     const sched = applyScheduleToRows(rows, cfg, fallbackIso);
-    if (!sched.ok) return { status: 409, body: { error: cfg.bounded ? 'There’s no free time left in the tournament’s days for its matches — add days, or make the draw again with it.' : 'Its matches couldn’t be timed — make the draw again with it.', code: 'LATE_NO_ROOM' } };
+    if (!sched.ok) return { status: 409, body: { error: cfg.bounded ? `There’s no free time left in the tournament’s days for ${who === 'team' ? 'its matches' : 'their matches'} — add days, or make the draw again with ${who === 'team' ? 'it' : 'them'}.` : `${who === 'team' ? 'Its matches' : 'Their matches'} couldn’t be timed — make the draw again with ${who === 'team' ? 'it' : 'them'}.`, code: 'LATE_NO_ROOM' } };
     if (how === 'group') {
       const koFirst = ms.filter((m) => !m.group_label && m.scheduled_at && !m.voided_at).map((m) => Date.parse(m.scheduled_at)).sort((a, b) => a - b)[0];
       const rest = Number(cfg.restMin ?? 0);
       if (koFirst != null && rows.some((r) => Date.parse(r.scheduled_at) + (cfg.durationMin + rest) * 60_000 > koFirst)) {
-        return { status: 409, body: { error: 'There’s no free time before the knockout for its group matches — make the draw again with it.', code: 'NO_ROOM_BEFORE_KO' } };
+        return { status: 409, body: { error: `There’s no free time before the knockout for ${who === 'team' ? 'its' : 'their'} group matches — make the draw again with ${who === 'team' ? 'it' : 'them'}.`, code: 'NO_ROOM_BEFORE_KO' } };
       }
     } else {
       // matchdays by time: each new match joins the existing round it is played in (or after the last) — should-fix 7
@@ -1695,7 +1698,7 @@ async function fitLateTeamInner(id: string, teamId: string, userId: string): Pro
     : await supabase.from('tournament_entries').insert({ tournament_id: id, team_id: teamId, ...entryRow }).select('*').single();
   if (isEntryCapError(eErr)) return { status: 400, body: ENTRY_CAP_BODY as Record<string, unknown> };
   if (eErr || !entry) return { status: 500, body: { error: sanitizeError(eErr as never) } };
-  const undoEntry = async () => { await supabase.from('tournament_entries').update({ status: existing ? existing.status : 'withdrawn' }).eq('id', (entry as { id: string }).id); };
+  const undoEntry = async () => { await supabase.from('tournament_entries').update({ status: existing ? existing.status : 'rejected' }) /* review: never in, so not a withdrawal */.eq('id', (entry as { id: string }).id); };
   if (bye) {
     const side = bye.team_a_id ? 'b' : 'a';
     // the bye taken only if still a bye (a second late team at once finds it gone)
@@ -1716,18 +1719,28 @@ async function fitLateTeamInner(id: string, teamId: string, userId: string): Pro
     const { error } = await supabase.from('matches').insert(rows.map((r) => ({ ...r, city_id: t.city_id ?? null }))).select('id'); // E64-002: the tournament's city
     if (error) { await undoEntry(); return { status: 500, body: { error: 'The new fixtures couldn’t be saved.' } }; }
   }
+  if (t.entry_kind === 'singles' || t.entry_kind === 'doubles') await fillEntryLineups(id); // BD-2: a player event's line-ups are its entries' players
   inBackground(awardTournamentBadges(teamId), 'awardTournamentBadges'); // SC-316
   inBackground(syncTournamentChatMembers(id), 'syncTournamentChatMembers'); // the late team in the tournament's chat (should-fix 3)
   if ((t as { parent_id?: string | null }).parent_id) await refreshParentOf(id);
   const fixtures = how === 'bye' ? 1 : rows.length;
   await logChange({ tournament_id: id, kind: 'late_team_fitted', actor_id: userId, match_id: bye?.id ?? null, after: { team_id: teamId, how, fixtures, group } });
   try {
-    const tellTeams = [teamId, ...opponents];
-    const mem = await selectAllIn<{ user_id: string }>(tellTeams, (c, f, to) => supabase.from('team_members').select('user_id').in('team_id', c).order('id').range(f, to));
-    const ids = [...new Set(mem.map((m) => m.user_id))].filter((u) => u !== userId);
+    // review: the late entry's own players hear it in their words ("You’re in"); the opponents, that it joins
+    const own = await selectAllIn<{ user_id: string }>([teamId], (c, f, to) => supabase.from('team_members').select('user_id').in('team_id', c).order('id').range(f, to));
+    const ownIds = [...new Set(own.map((m) => m.user_id))].filter((u) => u !== userId);
+    if (ownIds.length) {
+      await notifyUsers(ownIds, {
+        type: 'tournament_updated', title: 'You’re in',
+        body: how === 'bye' ? `${(t as { name?: string }).name ?? 'The tournament'}: you take a bye’s place — a first-round match.` : `${(t as { name?: string }).name ?? 'The tournament'}: you’re fitted in${group ? ` to group ${group}` : ''} — ${fixtures} match${fixtures === 1 ? '' : 'es'} to play.`,
+        data: { tournamentId: id },
+      }, { actorId: userId });
+    }
+    const mem = await selectAllIn<{ user_id: string }>(opponents, (c, f, to) => supabase.from('team_members').select('user_id').in('team_id', c).order('id').range(f, to));
+    const ids = [...new Set(mem.map((m) => m.user_id))].filter((u) => u !== userId && !ownIds.includes(u));
     if (ids.length) {
       await notifyUsers(ids, {
-        type: 'tournament_updated', title: 'A late team joins',
+        type: 'tournament_updated', title: t.entry_kind === 'doubles' ? 'A late pair joins' : t.entry_kind === 'singles' ? 'A late player joins' : 'A late team joins', // BD-2
         body: how === 'bye' ? `${(t as { name?: string }).name ?? 'Your tournament'}: ${name} takes a bye’s place — a new first-round match.` : `${(t as { name?: string }).name ?? 'Your tournament'}: ${name} joins${group ? ` group ${group}` : ''} — ${plural(fixtures, 'new match', 'new matches')}.`,
         data: { tournamentId: id },
       }, { actorId: userId });
@@ -1758,21 +1771,50 @@ export async function replaceWithdrawnTeam(req: Request, res: Response) {
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
   try {
     const { id, entryId } = req.params;
-    const { team_id } = req.body || {};
-    if (!team_id || !isUuid(team_id)) return res.status(400).json({ error: 'Pick the team that takes the place.', code: 'TEAM_REQUIRED' });
+    let team_id: string | undefined = (req.body || {}).team_id;
     const { data: tournament } = await supabase.from('tournaments').select(ENTRY_TOURNAMENT_COLS).eq('id', id).maybeSingle();
     if (!tournament) return res.status(404).json({ error: 'Tournament not found' });
-    if (!(await isTournamentOrganiser(String(id), userId))) return res.status(403).json({ error: 'Only an organiser can replace a team.' });
+    if (!(await isTournamentOrganiser(String(id), userId))) return res.status(403).json({ error: `Only an organiser can replace a ${(tournament as { entry_kind?: string | null }).entry_kind === 'doubles' ? 'pair' : (tournament as { entry_kind?: string | null }).entry_kind === 'singles' ? 'player' : 'team'}.` });
+    // BD-4 (badminton, AD-29): a singles / doubles event's place goes to an entry waiting for this event ({ entry_id }), or
+    // to players picked ({ user_ids }: the same players as a waiting entry → that entry; else a new hidden entry team is
+    // made once every check has passed). The rest is P2C-21 as for a team.
+    const kind = (tournament as { entry_kind?: string | null }).entry_kind;
+    const playerEvent = kind === 'singles' || kind === 'doubles';
+    const who = kind === 'doubles' ? 'pair' : kind === 'singles' ? 'player' : 'team'; // review SF-4: the words follow who enters
+    let newPlayers: string[] | null = null;
+    if (playerEvent && !team_id) {
+      const fromEntry = (req.body || {}).entry_id;
+      const ids = Array.isArray((req.body || {}).user_ids) ? ((req.body.user_ids as unknown[]).filter((x): x is string => typeof x === 'string' && isUuid(x))) : [];
+      let waiting: { team_id: string; status: string } | null = null;
+      if (typeof fromEntry === 'string' && isUuid(fromEntry)) {
+        const { data: w } = await supabase.from('tournament_entries').select('team_id, status').eq('id', fromEntry).eq('tournament_id', id).maybeSingle();
+        waiting = (w as { team_id: string; status: string } | null) ?? null;
+        if (!waiting || (waiting.status !== 'waitlisted' && waiting.status !== 'pending')) return res.status(400).json({ error: 'Pick an entry that is waiting for this event.', code: 'NOT_WAITING' });
+      } else if (ids.length) {
+        // the number of players (one / two different) is the entry rules' own check (playersRefusal, below)
+        const inEvent = await enteredPlayers(String(id));
+        const e0 = inEvent.get(ids[0]!);
+        if (e0 && (e0.status === 'waitlisted' || e0.status === 'pending') && ids.every((x) => inEvent.get(x)?.entry_id === e0.entry_id)) {
+          const { count } = await supabase.from('team_members').select('user_id', { count: 'exact', head: true }).eq('team_id', e0.team_id);
+          if ((count ?? 0) === ids.length) waiting = { team_id: e0.team_id, status: e0.status };
+        }
+        if (!waiting) newPlayers = ids;
+      } else {
+        return res.status(400).json({ error: kind === 'doubles' ? 'Pick the pair that takes the place.' : 'Pick the player who takes the place.', code: 'PLAYERS_REQUIRED' });
+      }
+      if (waiting) team_id = waiting.team_id;
+    }
+    if (!newPlayers && (!team_id || !isUuid(team_id))) return res.status(400).json({ error: 'Pick the team that takes the place.', code: 'TEAM_REQUIRED' });
     const format = String((tournament as { format?: string | null }).format ?? '');
     if (!REPLACE_FORMATS.includes(format)) {
-      return res.status(409).json({ error: 'A replacement team takes a place in a league or a group.', code: 'REPLACE_FORMAT' });
+      return res.status(409).json({ error: `A replacement ${who} takes a place in a league or a group.`, code: 'REPLACE_FORMAT' });
     }
     const { data: out } = await supabase.from('tournament_entries').select('id, team_id, status, group_label, seed, team:teams!team_id(name)')
       .eq('id', entryId).eq('tournament_id', id).maybeSingle();
     if (!out) return res.status(404).json({ error: 'Entry not found' });
-    if (out.status !== 'withdrawn') return res.status(409).json({ error: 'Only a withdrawn team can be replaced.', code: 'NOT_WITHDRAWN' });
-    if (out.team_id === team_id) return res.status(400).json({ error: 'Pick another team.', code: 'SAME_TEAM' });
-    if (await isTeamDisbanded(team_id)) return res.status(410).json(TEAM_DISBANDED);
+    if (out.status !== 'withdrawn') return res.status(409).json({ error: `Only a withdrawn ${who} can be replaced.`, code: 'NOT_WITHDRAWN' });
+    if (!newPlayers && out.team_id === team_id) return res.status(400).json({ error: 'Pick another team.', code: 'SAME_TEAM' });
+    if (!newPlayers && await isTeamDisbanded(team_id!)) return res.status(410).json(TEAM_DISBANDED);
     if (format === 'groups_knockout') {
       const { data: ko1 } = await supabase.from('matches').select('id, team_a_id, team_b_id').eq('tournament_id', id).is('group_label', null).is('bracket', null).eq('round', 1);
       if ((ko1 ?? []).some((k) => k.team_a_id || k.team_b_id)) {
@@ -1783,14 +1825,31 @@ export async function replaceWithdrawnTeam(req: Request, res: Response) {
       .select('id, team_a_id, team_b_id, team_a_name, team_b_name, status, score_summary, round, group_label, voided_at')
       .eq('tournament_id', id).or(`team_a_id.eq.${out.team_id},team_b_id.eq.${out.team_id}`));
     const take = takeoverFixtures((ms ?? []) as any[], out.team_id as string, format);
-    if (take.length === 0) return res.status(409).json({ error: 'That team has no matches left to take over.', code: 'NOTHING_LEFT' });
+    if (take.length === 0) return res.status(409).json({ error: `That ${who} has no matches left to take over.`, code: 'NOTHING_LEFT' });
 
-    const refusal = await entryRefusal(tournament as EntryTournament, team_id, { capCounts: ['approved'], deadline: false, overlap: false, replacement: true });
+    let madeTeam: string | null = null; // BD-4: a hidden entry team made for picked players (taken back if a later check refuses)
+    const takeBack = async () => { if (madeTeam) await supabase.from('teams').update({ deleted_at: new Date().toISOString() }).eq('id', madeTeam); };
+    if (newPlayers) {
+      const { data: outMembers } = await supabase.from('team_members').select('user_id').eq('team_id', out.team_id as string);
+      const outIds = new Set(((outMembers ?? []) as Array<{ user_id: string }>).map((m) => m.user_id));
+      if (newPlayers.every((x) => outIds.has(x))) return res.status(400).json({ error: `Pick someone other than ${(Array.isArray(out.team) ? out.team[0]?.name : (out.team as { name?: string } | null)?.name) ?? 'the withdrawn entry'}.`, code: 'SAME_TEAM' });
+      for (const pid of newPlayers) {
+        if (pid !== userId && (await isBlockedBetween(userId, pid))) return res.status(403).json({ error: 'You can’t add this player.', code: 'BLOCKED' });
+      }
+      const pt = await loadPairTournament(String(id));
+      const bad = pt ? await playersRefusal(pt, newPlayers, { asOrganiser: true, replacement: true }) : { status: 404, body: { error: 'Tournament not found', code: 'NOT_FOUND' } };
+      if (bad) return res.status(bad.status).json(bad.body);
+      const made = await makeEntryTeam(tournament as { sport_id: string | null }, newPlayers, userId);
+      if (!made.team) return res.status(500).json({ error: made.error ?? 'Couldn’t make the entry.' });
+      madeTeam = made.team.id; team_id = made.team.id;
+    }
+    const refusal = await entryRefusal(tournament as EntryTournament, team_id!, { capCounts: ['approved'], deadline: false, overlap: false, replacement: true });
+    if (refusal) await takeBack();
     if (refusal) return res.status(refusal.status).json(refusal.body);
     const { data: existing } = await supabase.from('tournament_entries').select('id, status').eq('tournament_id', id).eq('team_id', team_id).maybeSingle();
-    if (existing && existing.status === 'approved') return res.status(400).json({ error: 'That team is already in the tournament.', code: 'ALREADY_ENTERED' });
-    const overlap = await rosterOverlapConflict(String(id), team_id);
-    if (overlap) return res.status(409).json({ error: rosterOverlapWords(overlap.playerName, overlap.teamName), code: 'ROSTER_OVERLAP', ...(overlap.playerId ? { user_id: overlap.playerId } : {}) });
+    if (existing && existing.status === 'approved') return res.status(400).json({ error: `That ${who} is already in the tournament.`, code: 'ALREADY_ENTERED' });
+    const overlap = await rosterOverlapConflict(String(id), team_id!);
+    if (overlap) { await takeBack(); return res.status(409).json({ error: rosterOverlapWords(overlap.playerName, overlap.teamName), code: 'ROSTER_OVERLAP', ...(overlap.playerId ? { user_id: overlap.playerId } : {}) }); }
 
     const { data: inTeam } = await supabase.from('teams').select('id, name').eq('id', team_id).maybeSingle();
     const inName = (inTeam as { name?: string } | null)?.name ?? 'Team';
@@ -1798,8 +1857,8 @@ export async function replaceWithdrawnTeam(req: Request, res: Response) {
     const { error: entryErr } = existing
       ? await supabase.from('tournament_entries').update(entryRow).eq('id', existing.id)
       : await supabase.from('tournament_entries').insert({ tournament_id: id, team_id, ...entryRow });
-    if (isEntryCapError(entryErr)) return res.status(400).json(ENTRY_CAP_BODY);
-    if (entryErr) return res.status(500).json({ error: sanitizeError(entryErr) });
+    if (isEntryCapError(entryErr)) { await takeBack(); return res.status(400).json(ENTRY_CAP_BODY); }
+    if (entryErr) { await takeBack(); return res.status(500).json({ error: sanitizeError(entryErr) }); }
 
     const now = new Date().toISOString();
     const stillOut = new Set<string>();
@@ -1815,6 +1874,17 @@ export async function replaceWithdrawnTeam(req: Request, res: Response) {
         status: 'scheduled', winner_team_id: null, score_summary: {}, result_type: null, updated_at: now,
       }).eq('id', m.id).eq(`team_${side}_id`, out.team_id as string);
     }
+    // review MUST-1 (BD-4): in a singles / doubles event the line-up is the entry's players — the withdrawn entry's
+    // players come off each match taken over, and the new entry's are filled in
+    if (playerEvent) {
+      for (const m of take) {
+        const side = m.team_a_id === out.team_id ? 'A' : 'B';
+        await deleteMatching('match_participants', (qq) => qq.eq('match_id', m.id).eq('team_side', side), userId, 'a replacement took the withdrawn entry’s place');
+      }
+      await fillEntryLineups(String(id));
+      const { data: inMembers } = await supabase.from('team_members').select('user_id').eq('team_id', team_id!);
+      await closePairInvites(String(id), ((inMembers ?? []) as Array<{ user_id: string }>).map((x) => x.user_id));
+    }
     // A fixture against a team that has also withdrawn goes to the replacement by walkover, as a withdrawal gives it.
     for (const other of stillOut) await walkoverOnWithdraw(String(id), other);
 
@@ -1828,9 +1898,9 @@ export async function replaceWithdrawnTeam(req: Request, res: Response) {
       const outName = (Array.isArray(out.team) ? out.team[0]?.name : (out.team as { name?: string } | null)?.name) ?? 'the withdrawn team';
       const { data: members } = await supabase.from('team_members').select('user_id').eq('team_id', team_id);
       await notifyUsers(((members ?? []) as Array<{ user_id: string }>).map((x) => x.user_id), {
-        type: 'tournament_updated', title: 'Your team is in',
+        type: 'tournament_updated', title: playerEvent ? 'You’re in' : 'Your team is in', // BD-4: a player / pair
         body: `${inName} takes ${outName}’s place in ${(tournament as { name?: string }).name ?? 'the tournament'}: ${take.length} match${take.length === 1 ? '' : 'es'} to play.`,
-        data: { tournamentId: id, teamId: team_id },
+        data: { tournamentId: id, teamId: team_id! },
       }, { actorId: userId });
     } catch { /* best effort */ }
     return res.json({ ok: true, fixtures: take.length, team_id, replaced: out.team_id });
@@ -3390,6 +3460,8 @@ export async function getBracket(req: Request, res: Response) {
           // R1 run F-R1-13 (RL-078): a cricket innings as written ("73/4 (10)") and the match's result line, for the
           // results export (score_a stays the runs, for the bracket card and older apps)
           ...(slug === 'cricket' && !noScore && !seriesTie ? cricketScoreTexts(ss) : {}),
+          // BD-3 (badminton, AD-28): a game sport's games as played, A–B ("21–15, 19–21, 21–18"), for the results export
+          ...(slug !== 'cricket' && !noScore && !seriesTie && gamesText(ss) ? { games_text: gamesText(ss) } : {}),
           ...(typeof ss.result === 'string' && ss.result.trim() ? { result_line: ss.result.trim() } : {}),
           winner_team_id: m.winner_team_id,
           status: m.status,
@@ -6491,6 +6563,15 @@ export async function nextBoxRound(req: Request, res: Response) {
     if (ids.length) void notifyUsers(ids, { type: 'box_moved', title: `${was == null ? 'In' : up ? 'Up' : 'Down'} to ${boxLabel(e.group_label)} · ${t.name ?? 'the box league'}`, body: `Round ${round + 1}: you play in ${boxLabel(e.group_label)}.`, data: { tournamentId: String(id) } });
   }
   return res.json({ round: round + 1, matchesCreated: rows.length, boxes: boxesOf(order, bx.size).length });
+}
+
+/** BD-3 · a game sport's games, A–B, from the score summary's per-side game scores ("21–15, 19–21"); null when none. */
+export function gamesText(ss: { A?: { sets?: unknown }; B?: { sets?: unknown } } | null | undefined): string | null {
+  const a = Array.isArray(ss?.A?.sets) ? (ss!.A!.sets as unknown[]) : null;
+  const b = Array.isArray(ss?.B?.sets) ? (ss!.B!.sets as unknown[]) : null;
+  if (!a || !b || a.length === 0 || a.length !== b.length) return null;
+  if (![...a, ...b].every((x) => Number.isFinite(Number(x)))) return null;
+  return a.map((x, i) => `${Number(x)}–${Number(b[i])}`).join(', ');
 }
 
 /** R1 run F-R1-13 · "73/4 (10)" / "41/7 (5.2)" for each innings that has runs (balls → overs). */

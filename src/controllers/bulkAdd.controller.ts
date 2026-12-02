@@ -3,6 +3,8 @@
  *   POST /tournaments/:id/bulk-teams { text, apply }  — one team a line: "name, short name, captain phone"
  *   POST /teams/:id/bulk-players     { text, apply }  — one player a line: "name, phone"
  * apply=false answers a preview (each line OK or its error); apply=true adds the OK lines. Phones are matched to
+ *   POST /tournaments/:id/bulk-entries { text, apply } — BD-1 (badminton, 2 Dec 2026): a singles event, one player a line
+ *     "name, phone"; a doubles event, one pair a line "name, phone, partner name, partner phone"
  * existing accounts — nobody is added without one: a line whose phone isn't on SportClan comes back "not on
  * SportClan yet" (the app offers the tournament's / team's join link to share). A team is the captain's own team of
  * that name in the sport when they have one, else made for them (they're its captain); each is entered through the
@@ -20,6 +22,9 @@ import { cleanTeamName, generateJoinCode } from './teams.controller';
 import { normalizeShortName } from '../utils/validation';
 import { selectAllIn } from '../utils/selectAll';
 import { isUuid } from '../utils/uuid';
+import { isBlockedBetween } from '../utils/blocks';
+import { addPlayersEntry, loadTournament, playersRefusal, entryTeamName, enteredPlayers } from './pairEntries.controller';
+import { ENTER_AN_EVENT } from '../utils/tournamentEvents';
 
 /** "98765 43210", "+91 98765-43210", "919876543210" → "+919876543210"; anything else null. */
 export function normalizePhone(s: string): string | null {
@@ -36,7 +41,7 @@ export function pasteLines(text: unknown): Array<{ n: number; raw: string; field
     .filter((l) => l.raw.length > 0);
 }
 
-type Line = { n: number; raw: string; status: string; error?: string; team_name?: string; short_name?: string | null; captain?: { id: string; name: string } | null; player?: { id: string; name: string } | null; phone?: string | null; team_id?: string | null };
+type Line = { n: number; raw: string; status: string; error?: string; team_name?: string; players?: Array<{ id: string; name: string }>; entry_id?: string; short_name?: string | null; captain?: { id: string; name: string } | null; player?: { id: string; name: string } | null; phone?: string | null; team_id?: string | null };
 async function usersByPhone(phones: string[]): Promise<Map<string, { id: string; name: string }>> {
   const rows = (await selectAllIn(phones, (c, f, to) => supabase.from('users').select('id, name, phone').in('phone', c).is('deleted_at', null).order('id').range(f, to))) as Array<{ id: string; name: string | null; phone: string }>;
   return new Map(rows.map((r) => [r.phone, { id: r.id, name: r.name ?? 'Player' }]));
@@ -173,6 +178,82 @@ export async function bulkPlayers(req: Request, res: Response) {
     const addedIds = out.filter((l) => l.status === 'added').map((l) => l.player!.id);
     if (addedIds.length) try { await notifyUsers(addedIds, { type: 'team_member_added', title: 'Added to a team', body: `You’re in ${team.name ?? 'a team'}.`, data: { teamId } }, { actorId: userId }); } catch { /* best effort */ }
     return res.json({ lines: out, added, code: team.join_code ?? null });
+  } catch {
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+}
+
+/**
+ * BD-1 (badminton, 2 Dec 2026; P2C-1 A + P2C-2 A for player events) · a singles or doubles event's entries by pasting.
+ * Each line is checked as the organiser's one-at-a-time add checks it (playersRefusal: one entry per event, the
+ * event limit across events, mixed = a man and a woman, age / rating category, full, blocks) and, on apply, goes
+ * through that same add (addPlayersEntry: approved, the players told). Phones are matched to accounts; a line with a
+ * phone that isn't on SportClan is listed "not on SportClan yet" and nothing of it is added. No cap on lines.
+ */
+export async function bulkEntries(req: Request, res: Response) {
+  const userId = req.userId;
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+  try {
+    const id = String(req.params.id);
+    const t = await loadTournament(id);
+    if (!t) return res.status(404).json({ error: 'Tournament not found' });
+    if (!(await isTournamentOrganiser(id, userId))) return res.status(403).json({ error: 'Only an organiser can add players.' });
+    if (t.is_parent) return res.status(409).json(ENTER_AN_EVENT); // review: a tournament with events — paste into an event
+    if (t.entry_kind !== 'singles' && t.entry_kind !== 'doubles') return res.status(409).json({ error: 'This tournament is entered by teams — paste a list of teams.', code: 'ENTER_AS_TEAM' });
+    const pair = t.entry_kind === 'doubles';
+    const lines = pasteLines(req.body?.text);
+    if (!lines.length) return res.status(400).json({ error: pair ? 'Paste one pair a line: name, phone, partner’s name, partner’s phone.' : 'Paste one player a line: name, phone.', code: 'NOTHING_PASTED' });
+    const { data: codeRow } = await supabase.from('tournaments').select('entry_code').eq('id', id).maybeSingle();
+    const code = (codeRow as { entry_code?: string | null } | null)?.entry_code ?? null;
+    const phones = lines.flatMap((l) => [l.fields[1], pair ? l.fields[3] : undefined]).map((f) => normalizePhone(f ?? '')).filter((p): p is string => !!p);
+    const found = await usersByPhone([...new Set(phones)]);
+    const { count: approvedNow } = await supabase.from('tournament_entries').select('id', { count: 'exact', head: true }).eq('tournament_id', id).eq('status', 'approved');
+    let room = t.max_teams ? t.max_teams - (approvedNow ?? 0) : Number.POSITIVE_INFINITY;
+    const inEvent = await enteredPlayers(id);
+    const out: Line[] = []; const seen = new Set<string>();
+    for (const l of lines) {
+      const names = pair ? [l.fields[0] ?? '', l.fields[2] ?? ''] : [l.fields[0] ?? ''];
+      const typed = names.map((n) => n.trim()).filter(Boolean).join(' / ') || undefined;
+      const ph = (pair ? [l.fields[1], l.fields[3]] : [l.fields[1]]).map((f) => normalizePhone(f ?? ''));
+      // review: a pair's line pasted into a singles event isn't half-entered
+      if (!pair && l.fields.slice(2).some((f) => f)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'One player a line in a singles event: name, phone.', team_name: typed }); continue; }
+      if (!ph[0]) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'The phone number is missing or isn’t one.', team_name: typed }); continue; }
+      if (pair && !ph[1]) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'The partner’s phone number is missing or isn’t one.', team_name: typed }); continue; }
+      if (pair && ph[0] === ph[1]) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'A pair is two different players.', team_name: typed }); continue; }
+      const twice = (ph as string[]).find((p) => seen.has(p));
+      if (twice) { out.push({ n: l.n, raw: l.raw, status: 'error', error: twice === ph[0] ? 'This player is in the list twice.' : 'The partner is in the list twice.', team_name: typed }); continue; }
+      (ph as string[]).forEach((p) => seen.add(p));
+      const users = (ph as string[]).map((p) => found.get(p) ?? null);
+      if (users.some((u) => !u)) {
+        const missing = users.map((u, i) => (u ? null : names[i]?.trim() || (ph[i] as string))).filter(Boolean) as string[];
+        out.push({ n: l.n, raw: l.raw, status: 'not_on_sportclan', team_name: missing.join(' and '), phone: ph.find((p, i) => !users[i]) ?? null });
+        continue;
+      }
+      const ids = users.map((u) => u!.id);
+      const label = entryTeamName(users.map((u) => u!.name));
+      const players = users.map((u) => ({ id: u!.id, name: u!.name }));
+      let blocked = false;
+      for (const pid of ids) if (pid !== userId && (await isBlockedBetween(userId, pid))) { blocked = true; break; }
+      if (blocked) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'You can’t add this player.', team_name: label, players }); continue; }
+      // review SF-5: the event read once for the whole list; the event's size is counted here (room)
+      const bad = await playersRefusal(t, ids, { asOrganiser: true, entered: inEvent, allowFull: true });
+      // the same player / pair already in is no error (pasting the list again adds nothing twice); a pair with one player
+      // already in another entry is (playersRefusal names who)
+      const inIt = ids.map((pid) => inEvent.get(pid)?.entry_id ?? null);
+      if (inIt[0] && inIt.every((e) => e === inIt[0])) { out.push({ n: l.n, raw: l.raw, status: 'already_entered', team_name: label, players }); continue; }
+      if (bad) { out.push({ n: l.n, raw: l.raw, status: 'error', error: bad.body.error, team_name: label, players }); continue; }
+      if (room <= 0) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'This event is full.', team_name: label, players }); continue; }
+      room--;
+      out.push({ n: l.n, raw: l.raw, status: 'add', team_name: label, players });
+    }
+    if (!req.body?.apply) return res.json({ lines: out, code });
+    let added = 0;
+    for (const l of out.filter((x) => x.status === 'add')) {
+      const r = await invokeController<{ entry?: { id?: string }; error?: string }>(addPlayersEntry, { userId, params: { id }, body: { user_ids: l.players!.map((p) => p.id) } });
+      if (r.status !== 200) { l.status = 'refused'; l.error = (r.body as { error?: string })?.error ?? 'Not added.'; continue; }
+      l.status = 'added'; l.entry_id = (r.body as { entry?: { id?: string } }).entry?.id; added++;
+    }
+    return res.json({ lines: out, added, code });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }

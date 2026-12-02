@@ -37,7 +37,7 @@ import { LIMITS } from '../utils/validation';
 import { eventLimitRefusal } from '../utils/eventLimits';
 import { isEntryCapError } from '../utils/entryCap';
 
-type T = {
+export type T = {
   id: string; name: string | null; status: string; sport_id: string | null; max_teams: number | null;
   registration_deadline: string | null; fixtures_generated: boolean | null; created_by: string | null;
   settings: unknown; start_date: string | null; is_parent: boolean | null; parent_id: string | null; entry_kind: string | null;
@@ -49,7 +49,7 @@ type Refusal = { status: number; body: { error: string; code: string; user_id?: 
 const no = (status: number, code: string, error: string, user_id?: string): Refusal => ({ status, body: { error, code, ...(user_id ? { user_id } : {}) } });
 const nameOf = (p: { name?: string | null; username?: string | null } | null | undefined) => (p?.name || p?.username || 'A player').trim();
 
-async function loadTournament(id: string): Promise<T | null> {
+export async function loadTournament(id: string): Promise<T | null> {
   if (!isUuid(id)) return null;
   const { data } = await supabase.from('tournaments').select(T_COLS).eq('id', id).maybeSingle();
   return (data as T | null) ?? null;
@@ -62,7 +62,7 @@ async function people(ids: string[]): Promise<Map<string, Person>> {
 }
 
 /** The players already in a live (pending / approved) entry of this event: user → entry. */
-async function enteredPlayers(tournamentId: string): Promise<Map<string, { entry_id: string; team_id: string; status: string }>> {
+export async function enteredPlayers(tournamentId: string): Promise<Map<string, { entry_id: string; team_id: string; status: string }>> {
   // Oct 2026: every entry and player (an event has no size cap).
   const entries = await allRows(() => supabase
     .from('tournament_entries').select('id, team_id, status').eq('tournament_id', tournamentId).in('status', ['pending', 'approved', 'waitlisted']));
@@ -87,8 +87,9 @@ const needed = (kind: string | null | undefined) => (kind === 'doubles' ? 2 : 1)
  * it, and (gap 3) within the tournament's limit of events per player.
  *  `except`: an entry being changed (its own players aren't "already entered").
  */
-async function playersRefusal(
-  t: T, userIds: string[], opts: { asOrganiser: boolean; except?: string | null; capCounts?: Array<'pending' | 'approved'>; partial?: boolean; allowFull?: boolean },
+export async function playersRefusal(
+  t: T, userIds: string[], opts: { asOrganiser: boolean; except?: string | null; capCounts?: Array<'pending' | 'approved'>; partial?: boolean; allowFull?: boolean; replacement?: boolean; late?: boolean;
+    /** review SF-5: the event's entered players, already read (a pasted list checks many lines against one read) */ entered?: Map<string, { entry_id: string; team_id: string; status: string }> },
 ): Promise<Refusal | null> {
   if (t.is_parent) return { status: 409, body: ENTER_AN_EVENT };
   if (!opts.asOrganiser && settingsOf(t).consolation) return { status: 409, body: CONSOLATION_ONLY }; // Stage 9 · T8
@@ -102,19 +103,21 @@ async function playersRefusal(
   }
   if (!opts.asOrganiser && t.registration_deadline && new Date(t.registration_deadline) < new Date()) return no(400, 'REGISTRATION_CLOSED', 'Registration closed');
   // Stage 9 · T16: a ladder or box league takes newcomers after it's set (the bottom rung / box).
-  if (t.fixtures_generated && (t as { format?: string | null }).format !== 'ladder' && (t as { format?: string | null }).format !== 'box' && !swissTakesLateEntries(t as never)) return no(409, 'REGISTRATION_CLOSED', 'Registration is closed — the draw has already been made.'); // Stage 12 · CH2: a Swiss takes late entries
+  // BD-4: a replacement takes a withdrawn entry's place after the draw (P2C-21), and the count doesn't change.
+  // BD-2: a late entry is checked with the draw aside (it is fitted in, or the draw made again, after)
+  if (!opts.replacement && !opts.late && t.fixtures_generated && (t as { format?: string | null }).format !== 'ladder' && (t as { format?: string | null }).format !== 'box' && !swissTakesLateEntries(t as never)) return no(409, 'REGISTRATION_CLOSED', 'Registration is closed — the draw has already been made.'); // Stage 12 · CH2: a Swiss takes late entries
   const ppl = await people(userIds);
   for (const id of userIds) {
     const p = ppl.get(id);
     if (!p || p.deleted_at) return no(404, 'USER_NOT_FOUND', 'That player wasn’t found.', id);
   }
-  const entered = await enteredPlayers(t.id);
+  const entered = opts.entered ?? await enteredPlayers(t.id);
   for (const id of userIds) {
     const e = entered.get(id);
     if (e && e.entry_id !== opts.except) return no(409, 'ALREADY_ENTERED', `${nameOf(ppl.get(id))} is already entered in this event.`, id);
   }
   // Stage 9 · T13: a full event with a waitlist takes the entry onto it.
-  if (t.max_teams && !opts.except && !opts.allowFull) {
+  if (t.max_teams && !opts.except && !opts.allowFull && !opts.replacement) {
     const { count } = await supabase.from('tournament_entries').select('id', { count: 'exact', head: true })
       .eq('tournament_id', t.id).in('status', opts.capCounts ?? (opts.asOrganiser ? ['approved'] : ['pending', 'approved']));
     if ((count ?? 0) >= t.max_teams) return no(400, 'TOURNAMENT_FULL', 'This event is full.');
@@ -166,7 +169,8 @@ async function isFull(t: T): Promise<boolean> {
   return (count ?? 0) >= t.max_teams;
 }
 
-async function makeEntry(t: T, userIds: string[], status: 'pending' | 'approved' | 'waitlisted', createdBy: string, declared = false): Promise<{ entry?: Record<string, unknown>; error?: string }> {
+/** The hidden entry team of these players (the first its captain, a partner its co-captain) — no entry yet (BD-4 uses it on its own). */
+export async function makeEntryTeam(t: Pick<T, 'sport_id'>, userIds: string[], createdBy: string): Promise<{ team?: { id: string; name: string }; error?: string }> {
   const ppl = await people(userIds);
   const { data: team, error: teamErr } = await supabase.from('teams').insert({
     sport_id: t.sport_id, name: entryTeamName(userIds.map((id) => nameOf(ppl.get(id)))), created_by: createdBy,
@@ -176,22 +180,34 @@ async function makeEntry(t: T, userIds: string[], status: 'pending' | 'approved'
   const { error: memErr } = await supabase.from('team_members').insert(
     userIds.map((id, i) => ({ team_id: team.id, user_id: id, role: i === 0 ? 'captain' : 'vice_captain' })),
   );
-  if (memErr) { await supabase.from('teams').delete().eq('id', team.id); return { error: sanitizeError(memErr) }; }
+  if (memErr) { await supabase.from('teams').update({ deleted_at: new Date().toISOString() }).eq('id', team.id); return { error: sanitizeError(memErr) }; } // review: no hard deletes
+  return { team: team as { id: string; name: string } };
+}
+
+async function makeEntry(t: T, userIds: string[], status: 'pending' | 'approved' | 'waitlisted', createdBy: string, declared = false): Promise<{ entry?: Record<string, unknown>; error?: string }> {
+  const madeTeam = await makeEntryTeam(t, userIds, createdBy);
+  if (!madeTeam.team) return { error: madeTeam.error };
+  const team = madeTeam.team;
   const { data: entry, error } = await supabase.from('tournament_entries')
     .insert({ tournament_id: t.id, team_id: team.id, status, ...(declared ? { amateur_declared_at: new Date().toISOString() } : {}) }).select('*').single();
   if (error || !entry) {
-    await supabase.from('teams').delete().eq('id', team.id);
+    await supabase.from('teams').update({ deleted_at: new Date().toISOString() }).eq('id', team.id); // review: no hard deletes
     const dup = (error as { code?: string } | null)?.code === '23505';
     if (isEntryCapError(error)) return { error: 'This event is full.' }; // F120: filled meanwhile
     return { error: dup ? 'Already entered.' : sanitizeError(error) || 'Couldn’t make the entry.' };
   }
-  await supabase.from('tournament_pair_invites')
-    .update({ status: 'cancelled', responded_at: new Date().toISOString() })
-    .eq('tournament_id', t.id).in('status', ['open', 'pending']).in('inviter_id', userIds);
-  await supabase.from('tournament_pair_invites')
-    .update({ status: 'cancelled', responded_at: new Date().toISOString() })
-    .eq('tournament_id', t.id).eq('status', 'pending').in('invitee_id', userIds).is('entry_id', null);
+  await closePairInvites(t.id, userIds);
   return { entry: { ...entry, team } };
+}
+
+/** The players are in: their other open / pending partner invites for this event are closed (review SF-3: every path that enters them). */
+export async function closePairInvites(tournamentId: string, userIds: string[]): Promise<void> {
+  await supabase.from('tournament_pair_invites')
+    .update({ status: 'cancelled', responded_at: new Date().toISOString() })
+    .eq('tournament_id', tournamentId).in('status', ['open', 'pending']).in('inviter_id', userIds);
+  await supabase.from('tournament_pair_invites')
+    .update({ status: 'cancelled', responded_at: new Date().toISOString() })
+    .eq('tournament_id', tournamentId).eq('status', 'pending').in('invitee_id', userIds).is('entry_id', null);
 }
 
 /** The organiser hears of a new entry (as a team's entry request does). E64-009: and every co-organiser. */
@@ -450,8 +466,10 @@ export async function getPairs(req: Request, res: Response) {
       return x ? { id: x.id, name: nameOf(x), username: x.username, profile_picture_url: x.profile_picture_url, gender: x.gender } : null;
     };
     const blocked = await blockedUserIds(userId);
+    const organiser = await isTournamentOrganiser(t.id, userId); // review SF-6: the Replace search hides who is already in
     return res.json({
       entry_kind: t.entry_kind,
+      ...(organiser ? { entered_user_ids: [...entered.keys()] } : {}),
       my_entry: mine ? { entry_id: mine.entry_id, status: mine.status, team_id: mine.team_id, partner } : null,
       sent: invites.filter((i) => i.inviter_id === userId && i.status === 'pending').map((i) => ({ id: i.id, invitee: card(i.invitee_id), entry_id: i.entry_id, note: i.note, created_at: i.created_at })),
       received: invites.filter((i) => i.invitee_id === userId && i.status === 'pending' && u.has(i.inviter_id) && !blocked.has(i.inviter_id))

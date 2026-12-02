@@ -11,7 +11,7 @@ import { isUuid } from '../utils/uuid';
 import { isTournamentOrganiser } from '../utils/tournamentAuth';
 import { supabase } from '../utils/supabase';
 import { redraw } from './redraw.controller';
-import { directAddTeam, entryCheck, generateFixtures } from './tournaments.controller';
+import { directAddTeam, entryCheck, fitLateTeam, generateFixtures } from './tournaments.controller';
 
 // POST /tournaments/:id/late-entry { team_id }
 export async function lateEntry(req: Request, res: Response) {
@@ -31,6 +31,11 @@ export async function lateEntry(req: Request, res: Response) {
     const verdict = check.body?.teams?.[0];
     if (check.status !== 200 || !verdict) return res.status(check.status === 200 ? 500 : check.status).json(check.body ?? { error: 'Couldn’t check the team.' });
     if (!verdict.ok) return res.status(409).json({ error: verdict.reason ?? 'This team can’t be added.', code: verdict.code ?? 'CANT_ENTER' });
+    // AD-18 changed (Dipak, 2 Dec 2026): fitted in without remaking the draw, unless the organiser chose to make it again
+    if ((req.body ?? {}).mode !== 'redraw') {
+      const fit = await fitLateTeam(id, teamId, userId);
+      return res.status(fit.status).json(fit.body);
+    }
     // clear the draw (refused once a match has started — then nothing changed)
     const cleared = await invokeController(redraw, { userId, params: { id } });
     if (cleared.status !== 200) return res.status(cleared.status).json(cleared.body);

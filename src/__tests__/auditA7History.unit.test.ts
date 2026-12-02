@@ -33,4 +33,10 @@ describe('audit A7 · history lines', () => {
     expect(changeText(row('settings_changed', null, { changes: [{ key: 'upi', before: { vpa: 'ab@ybl' }, after: { vpa: 'ab@ybl', qr: 'https://pub-x.r2.dev/q.png' } }] }), names)).toBe('Settings changed: UPI ab@ybl → ab@ybl · QR');
     expect(changeText(row('settings_changed', null, { changes: [{ key: 'upi', before: null, after: { qr: 'https://pub-x.r2.dev/q.png', payee: 'Ravi' } }] }), names)).toBe('Settings changed: UPI none → QR only');
   });
+  it('D1 (AD-18 changed): a late team fitted in — public, its new matches counted, the other fixtures kept', () => {
+    expect(changeText(row('late_team_fitted', null, { team_id: 't', how: 'league', fixtures: 4, group: null }), names)).toBe('A team joined late: 4 new matches added, the other fixtures as they were');
+    expect(changeText(row('late_team_fitted', null, { team_id: 't', how: 'group', fixtures: 1, group: 'B' }), names)).toBe('A team joined late in group B: 1 new match added, the other fixtures as they were');
+    expect(changeText(row('late_team_fitted', null, { team_id: 't', how: 'bye', fixtures: 1 }), names)).toBe('A team joined late, in a bye’s place (a new first-round match)');
+    expect(PUBLIC_KINDS.has('late_team_fitted')).toBe(true);
+  });
 });

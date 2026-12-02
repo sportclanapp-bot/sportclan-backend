@@ -83,7 +83,7 @@ import { lengthKey } from '../utils/matchLength';
 import { groundClashes, type GroundClash } from '../utils/groundClash';
 import { groupsDrawRefusal, planGroups } from '../utils/groupsPlan';
 import {
-  buildSchedule, timeToMinutes, keyOf, formatSlotIst,
+  buildSchedule, timeToMinutes, keyOf, formatSlotIst, absMinutesOf,
   type SchedulingConfig, type FixtureShape, type SlotAssign,
 } from '../utils/scheduleFixtures';
 import { isTournamentOrganiser, authorizeCarveout, logAdminAction, swissTakesLateEntries, swissDeskPeople } from '../utils/tournamentAuth';
@@ -1542,6 +1542,201 @@ export async function directAddTeam(req: Request, res: Response) {
  * Player stats stay with the players who played. Organisers only; not once a groups → knockout's knockout is drawn.
  * POST /tournaments/:id/entries/:entryId/replace { team_id }
  */
+/**
+ * AD-18 changed (Dipak, 2 Dec 2026) · a late team after the draw, before any match, is FITTED IN without remaking the
+ * draw where it can be: a league / round robin adds only its fixtures; a knockout gives it a bye's place (no bye → said
+ * so); groups put it in a group with the fewest teams and add only its fixtures (before the knockout). Its fixtures are
+ * timed into free slots around the existing ones (grounds, the teams' other matches and rest kept). "Make the draw
+ * again with it" stays the organiser's explicit choice (lateEntry mode 'redraw'). Logged in the History (public); the
+ * late team and its new opponents are told. The team is checked as Add team checks it (the draw aside).
+ */
+const LATE_FITTING = new Set<string>(); // one late team at a time per tournament (D1 review M3; the server runs one instance)
+
+export async function fitLateTeam(id: string, teamId: string, userId: string): Promise<{ status: number; body: Record<string, unknown> }> {
+  if (LATE_FITTING.has(id)) return { status: 409, body: { error: 'Another late team is being added — try again in a moment.', code: 'LATE_BUSY' } };
+  LATE_FITTING.add(id);
+  try { return await fitLateTeamInner(id, teamId, userId); } finally { LATE_FITTING.delete(id); }
+}
+
+async function fitLateTeamInner(id: string, teamId: string, userId: string): Promise<{ status: number; body: Record<string, unknown> }> {
+  const { data: t } = await supabase.from('tournaments').select('*').eq('id', id).maybeSingle();
+  if (!t) return { status: 404, body: { error: 'Tournament not found' } };
+  const format = String((t as { format?: string | null }).format ?? '');
+  const settings = settingsOf(t as { settings?: unknown });
+  if (!['league', 'round_robin', 'knockout', 'groups_knockout'].includes(format) || settings.doubleElim || t.entry_kind === 'singles' || t.entry_kind === 'doubles') {
+    // a double-elimination back draw, Swiss / box / ladder, or a player event: only a new draw can take it (D1 review M4)
+    return { status: 409, body: { error: 'This draw can’t take a late team in its place — make the draw again with it.', code: 'FIT_FORMAT' } };
+  }
+  const refusal = await entryRefusal(t as EntryTournament, teamId, { capCounts: ['approved'], deadline: false, overlap: false, replacement: true });
+  if (refusal) return { status: refusal.status, body: refusal.body as Record<string, unknown> };
+  const { data: existing } = await supabase.from('tournament_entries').select('id, status').eq('tournament_id', id).eq('team_id', teamId).maybeSingle();
+  if (existing && existing.status !== 'rejected' && existing.status !== 'withdrawn') return { status: 400, body: { error: 'Team already registered', code: 'ALREADY_ENTERED' } };
+  const overlap = await rosterOverlapConflict(id, teamId);
+  if (overlap) return { status: 409, body: { error: rosterOverlapWords(overlap.playerName, overlap.teamName), code: 'ROSTER_OVERLAP' } };
+  const ms = (await allRows(() => supabase.from('matches')
+    .select('id, round, match_no, group_label, team_a_id, team_b_id, team_a_name, team_b_name, status, winner_team_id, scheduled_at, ground_label, next_match_id, next_slot, voided_at, score_summary, bracket')
+    .eq('tournament_id', id))) as Array<Record<string, any>>;
+  if (drawStarted(ms as never)) return { status: 409, body: { error: 'A match has started, so the draw is fixed. A team can only take a withdrawn team’s place now.', code: 'DRAW_STARTED' } };
+  const { data: team } = await supabase.from('teams').select('id, name').eq('id', teamId).maybeSingle();
+  const name = (team as { name?: string } | null)?.name ?? 'The late team';
+  const { data: ents } = await supabase.from('tournament_entries').select('team_id, group_label, seed').eq('tournament_id', id).eq('status', 'approved');
+  const entries = ((ents ?? []) as Array<{ team_id: string | null; group_label: string | null; seed: number | null }>).filter((e) => e.team_id && e.team_id !== teamId);
+  const nameOf = new Map<string, string>();
+  for (const m of ms) { if (m.team_a_id) nameOf.set(m.team_a_id, m.team_a_name); if (m.team_b_id) nameOf.set(m.team_b_id, m.team_b_name); }
+  if (entries.some((e) => !nameOf.has(e.team_id!))) {
+    const ids = entries.map((e) => e.team_id!).filter((x) => !nameOf.has(x));
+    const rows = await selectAllIn<{ id: string; name: string }>(ids, (c, f, to) => supabase.from('teams').select('id, name').in('id', c).order('id').range(f, to));
+    for (const r of rows) nameOf.set(r.id, r.name);
+  }
+  // the schedule: free slots around the fixtures already timed — grounds taken, each team's matches and rest kept, never
+  // in the past, and (an event) the courts and players its sibling events hold
+  const slug = await sportSlugOf((t as { sport_id: string }).sport_id);
+  const startYmd = ((t as { start_date?: string | null }).start_date ?? ymd()) as string;
+  const cfg = buildTournamentScheduleConfig(t as never, startYmd, await loadDayWindows(id), slug);
+  const shared = await sharedScheduleFor(t as { id: string; parent_id?: string | null }, [teamId, ...entries.map((e) => e.team_id!)], startYmd, cfg.durationMin);
+  const busyGrounds: Array<{ ground: string; start: number; end: number }> = [...(shared?.busyGrounds ?? [])];
+  const playerBusy = new Map<string, Array<[number, number]>>(shared?.playerBusy ?? []);
+  const playersOf = new Map<string, string[]>();
+  for (const x of [teamId, ...entries.map((e) => e.team_id!)]) playersOf.set(x, [`team:${x}`, ...(shared?.playersOf.get(x) ?? [])]);
+  const nowMin = absMinutesOf(new Date(Date.now() + 15 * 60_000).toISOString(), startYmd); // not before a quarter of an hour from now
+  Object.assign(cfg, { busyGrounds, playersOf, playerBusy }); // filled below (busyOf) before any schedule is built
+  if (nowMin > 0) playerBusy.set(`team:${teamId}`, [[-1e9, nowMin]]);
+  const busyOf = (rows: Array<Record<string, any>>) => {
+    for (const m of rows) {
+      if (!m.scheduled_at || m.voided_at) continue;
+      const start = absMinutesOf(m.scheduled_at, startYmd); const end = start + cfg.durationMin;
+      if (m.ground_label) busyGrounds.push({ ground: m.ground_label, start, end });
+      for (const x of [m.team_a_id, m.team_b_id]) if (x) playerBusy.set(`team:${x}`, [...(playerBusy.get(`team:${x}`) ?? []), [start, end]]);
+    }
+  };
+  const rulesStage = (stage: Stage): Record<string, unknown> => {
+    const rules = fixtureRulesFor(slug, (t as { match_rules?: unknown }).match_rules ?? null, stage, (t as { entry_kind?: string }).entry_kind);
+    const legacy = legacyFromRules(slug, rules);
+    return { format: legacy.format, ...(slug === 'cricket' ? { overs: legacy.overs } : {}), rules };
+  };
+  const maxRound = Math.max(0, ...ms.map((m) => Number(m.round ?? 0)));
+  const maxNo = Math.max(0, ...ms.map((m) => Number(m.match_no ?? 0)));
+  // no day hours (an unbounded schedule): the new fixtures go after the ones already there (D1 review: the horizon)
+  if (!cfg.bounded) {
+    const lastAt = ms.map((m) => m.scheduled_at).filter(Boolean).sort().pop();
+    if (lastAt) cfg.startDateYmd = new Date(Date.parse(lastAt) + 330 * 60_000).toISOString().slice(0, 10);
+  }
+  const fallbackIso = new Date(`${cfg.startDateYmd}T00:00:00.000Z`).toISOString();
+  const base = { sport_id: (t as { sport_id: string }).sport_id, tournament_id: id, venue: (t as { venue?: string | null }).venue ?? null, city_id: t.city_id ?? null, status: 'scheduled', score_summary: {}, created_by: userId, is_ranked: true };
+  // home / away (or White) alternated, so the late team isn't always the same side (D1 review should-fix 8)
+  const pair = (opp: string, i: number) => (i % 2 === 0 ? [teamId, opp] : [opp, teamId]);
+  const named = (x: string) => (x === teamId ? name : nameOf.get(x) ?? null);
+  let rows: Array<Record<string, any>> = []; let how: 'league' | 'group' | 'bye' = 'league'; let group: string | null = null; let opponents: string[] = [];
+  if (format === 'league' || format === 'round_robin') {
+    opponents = entries.map((e) => e.team_id!);
+    const legs = format === 'league' ? 2 : 1;
+    let k = 0;
+    for (let leg = 0; leg < legs; leg++) for (const opp of opponents) {
+      const [a, b] = leg === 0 ? pair(opp, k) : pair(opp, k + 1);
+      rows.push({ ...base, team_a_id: a, team_b_id: b, team_a_name: named(a!), team_b_name: named(b!), round: maxRound + 1 + k, match_no: maxNo + 1 + k, ...rulesStage('group') });
+      k++;
+    }
+  } else if (format === 'groups_knockout') {
+    how = 'group';
+    const size = new Map<string, number>();
+    for (const e of entries) if (e.group_label) size.set(e.group_label, (size.get(e.group_label) ?? 0) + 1);
+    group = [...size.entries()].sort((x, y) => x[1] - y[1] || x[0].localeCompare(y[0]))[0]?.[0] ?? null;
+    if (!group) return { status: 409, body: { error: 'There are no groups to put a late team in — make the draw again with it.', code: 'NO_GROUPS' } };
+    opponents = entries.filter((e) => e.group_label === group).map((e) => e.team_id!);
+    const groupRound = Math.min(...ms.filter((m) => m.group_label).map((m) => Number(m.round ?? 0)));
+    rows = opponents.map((opp, i) => { const [a, b] = pair(opp, i); return { ...base, team_a_id: a, team_b_id: b, team_a_name: named(a!), team_b_name: named(b!), round: Number.isFinite(groupRound) ? groupRound : 0, group_label: group, match_no: maxNo + 1 + i, ...rulesStage('group') }; });
+  }
+  let bye: Record<string, any> | null = null; let byeSlot: { scheduled_at: string; ground_label: string | null } | null = null;
+  if (format === 'knockout') {
+    how = 'bye';
+    // the bye the weakest seed holding one has: the late team plays the lowest bye seed (D1 review should-fix 1)
+    const seedOf = new Map(entries.map((e) => [e.team_id!, Number(e.seed ?? 0)]));
+    const firstRound = Math.min(...ms.filter((m) => !m.voided_at && m.bracket !== 'back').map((m) => Number(m.round ?? 1)));
+    bye = ms.filter((m) => !m.voided_at && Number(m.round ?? 1) === firstRound && !!m.team_a_id !== !!m.team_b_id)
+      .sort((x, y) => (seedOf.get(y.team_a_id ?? y.team_b_id) ?? 0) - (seedOf.get(x.team_a_id ?? x.team_b_id) ?? 0) || Number(y.match_no ?? 0) - Number(x.match_no ?? 0))[0] ?? null;
+    if (!bye) return { status: 409, body: { error: 'There’s no bye left in the draw for a late team — make the draw again with it.', code: 'NO_BYE' } };
+    opponents = [(bye.team_a_id ?? bye.team_b_id) as string];
+    // its match always gets a free slot (the bye row itself out of the busy list), ending — with the rest — before
+    // the next-round match it feeds (D1 review M1)
+    busyOf(ms.filter((m) => m.id !== bye!.id));
+    const one = [{ round: 1, match_no: 1, team_a_id: teamId, team_b_id: opponents[0] }];
+    const sched = applyScheduleToRows(one, cfg, fallbackIso);
+    const at = (one[0] as Record<string, any>).scheduled_at as string | undefined;
+    const nxt = bye.next_match_id ? ms.find((m) => m.id === bye!.next_match_id) : null;
+    const rest = Number(cfg.restMin ?? 0);
+    if (!sched.ok || !at || (nxt?.scheduled_at && Date.parse(at) + (cfg.durationMin + rest) * 60_000 > Date.parse(nxt.scheduled_at))) {
+      return { status: 409, body: { error: 'There’s no free time for its match before the next round — make the draw again with it.', code: 'LATE_NO_ROOM' } };
+    }
+    byeSlot = { scheduled_at: at, ground_label: (one[0] as Record<string, any>).ground_label ?? null };
+  } else {
+    busyOf(ms);
+  }
+  if (rows.length) {
+    const sched = applyScheduleToRows(rows, cfg, fallbackIso);
+    if (!sched.ok) return { status: 409, body: { error: cfg.bounded ? 'There’s no free time left in the tournament’s days for its matches — add days, or make the draw again with it.' : 'Its matches couldn’t be timed — make the draw again with it.', code: 'LATE_NO_ROOM' } };
+    if (how === 'group') {
+      const koFirst = ms.filter((m) => !m.group_label && m.scheduled_at && !m.voided_at).map((m) => Date.parse(m.scheduled_at)).sort((a, b) => a - b)[0];
+      const rest = Number(cfg.restMin ?? 0);
+      if (koFirst != null && rows.some((r) => Date.parse(r.scheduled_at) + (cfg.durationMin + rest) * 60_000 > koFirst)) {
+        return { status: 409, body: { error: 'There’s no free time before the knockout for its group matches — make the draw again with it.', code: 'NO_ROOM_BEFORE_KO' } };
+      }
+    } else {
+      // matchdays by time: each new match joins the existing round it is played in (or after the last) — should-fix 7
+      const starts = new Map<number, number>();
+      for (const m of ms) if (m.scheduled_at && !m.voided_at) { const r = Number(m.round ?? 0); const at = Date.parse(m.scheduled_at); if (!starts.has(r) || at < starts.get(r)!) starts.set(r, at); }
+      const ordered = [...starts.entries()].sort((a, b) => a[1] - b[1]);
+      for (const r of rows) { const at = Date.parse(r.scheduled_at); const hit = ordered.filter(([, s]) => s <= at).pop(); if (hit) r.round = hit[0]; }
+    }
+  }
+  // the entry first (as Add team), then the draw's changes; a failed change takes the entry back (D1 review M2)
+  const entryRow = { status: 'approved', entered_at: new Date().toISOString(), ...(group ? { group_label: group } : {}) };
+  const { data: entry, error: eErr } = existing
+    ? await supabase.from('tournament_entries').update(entryRow).eq('id', existing.id).select('*').single()
+    : await supabase.from('tournament_entries').insert({ tournament_id: id, team_id: teamId, ...entryRow }).select('*').single();
+  if (isEntryCapError(eErr)) return { status: 400, body: ENTRY_CAP_BODY as Record<string, unknown> };
+  if (eErr || !entry) return { status: 500, body: { error: sanitizeError(eErr as never) } };
+  const undoEntry = async () => { await supabase.from('tournament_entries').update({ status: existing ? existing.status : 'withdrawn' }).eq('id', (entry as { id: string }).id); };
+  if (bye) {
+    const side = bye.team_a_id ? 'b' : 'a';
+    // the bye taken only if still a bye (a second late team at once finds it gone)
+    const { data: took } = await supabase.from('matches').update({ [`team_${side}_id`]: teamId, [`team_${side}_name`]: name, status: 'scheduled', winner_team_id: null, result_type: null, score_summary: {}, ...byeSlot })
+      .eq('id', bye.id).is(`team_${side}_id`, null).select('id');
+    if (!took?.length) { await undoEntry(); return { status: 409, body: { error: 'The draw changed meanwhile — try again.', code: 'LATE_BUSY' } }; }
+    // the bye's team had gone through: back out of the next round (no match has started), its line-up there too
+    if (bye.next_match_id && bye.winner_team_id) {
+      const col = bye.next_slot === 'A' ? 'team_a' : 'team_b';
+      await supabase.from('matches').update({ [`${col}_id`]: null, [`${col}_name`]: 'TBD' }).eq('id', bye.next_match_id).eq(`${col}_id`, bye.winner_team_id).eq('status', 'scheduled');
+      await deleteMatching('match_participants', (q) => q.eq('match_id', bye!.next_match_id).eq('team_side', bye!.next_slot === 'A' ? 'A' : 'B'), userId, 'a late team took a bye: the next round waits for its winner');
+      const nm = ms.find((m) => m.id === bye!.next_match_id);
+      const other = nm ? (bye.next_slot === 'A' ? nm.team_b_id : nm.team_a_id) : null;
+      if (other) opponents.push(other); // that match's other side is told its opponent is now to be decided
+    }
+  }
+  if (rows.length) {
+    const { error } = await supabase.from('matches').insert(rows.map((r) => ({ ...r, city_id: t.city_id ?? null }))).select('id'); // E64-002: the tournament's city
+    if (error) { await undoEntry(); return { status: 500, body: { error: 'The new fixtures couldn’t be saved.' } }; }
+  }
+  inBackground(awardTournamentBadges(teamId), 'awardTournamentBadges'); // SC-316
+  inBackground(syncTournamentChatMembers(id), 'syncTournamentChatMembers'); // the late team in the tournament's chat (should-fix 3)
+  if ((t as { parent_id?: string | null }).parent_id) await refreshParentOf(id);
+  const fixtures = how === 'bye' ? 1 : rows.length;
+  await logChange({ tournament_id: id, kind: 'late_team_fitted', actor_id: userId, match_id: bye?.id ?? null, after: { team_id: teamId, how, fixtures, group } });
+  try {
+    const tellTeams = [teamId, ...opponents];
+    const mem = await selectAllIn<{ user_id: string }>(tellTeams, (c, f, to) => supabase.from('team_members').select('user_id').in('team_id', c).order('id').range(f, to));
+    const ids = [...new Set(mem.map((m) => m.user_id))].filter((u) => u !== userId);
+    if (ids.length) {
+      await notifyUsers(ids, {
+        type: 'tournament_updated', title: 'A late team joins',
+        body: how === 'bye' ? `${(t as { name?: string }).name ?? 'Your tournament'}: ${name} takes a bye’s place — a new first-round match.` : `${(t as { name?: string }).name ?? 'Your tournament'}: ${name} joins${group ? ` group ${group}` : ''} — ${plural(fixtures, 'new match', 'new matches')}.`,
+        data: { tournamentId: id },
+      }, { actorId: userId });
+    }
+  } catch { /* best effort */ }
+  // drawn: an older app that sent no mode reads this as done (D1 review should-fix 9)
+  return { status: 200, body: { entry, fitted: { how, fixtures, group }, drawn: true } };
+}
+
 export const REPLACE_FORMATS = ['league', 'round_robin', 'groups_knockout'];
 
 /** The withdrawn team's fixtures a replacement takes over: table fixtures it never played on the field. */

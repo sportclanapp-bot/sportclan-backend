@@ -14,12 +14,14 @@ export type ChangeKind =
   // R1 phone run F-R1-18 (P2C-8: every change to entries, settings, officials and awards — organisers only)
   | 'entry_added' | 'entry_answered' | 'entry_fee' | 'official_changed' | 'awards_changed'
   // audit A7 (P2C-8 B): the draw made again replaces every fixture — a fixture change everyone sees
-  | 'draw_remade';
+  | 'draw_remade'
+  // AD-18 changed (Dipak, 2 Dec 2026): a late team fitted in without remaking the draw
+  | 'late_team_fitted';
 
 /** Result and fixture changes — everyone sees them (P2C-8 B). */
 export const PUBLIC_KINDS: ReadonlySet<ChangeKind> = new Set<ChangeKind>([
   'result_correction', 'match_voided', 'match_restored', 'fixture_changed', 'running_late', 'points_adjust',
-  'points_adjust_removed', 'team_replaced', 'team_withdrawn', 'fixtures_moved', 'tournament_postponed', 'draw_remade',
+  'points_adjust_removed', 'team_replaced', 'team_withdrawn', 'fixtures_moved', 'tournament_postponed', 'draw_remade', 'late_team_fitted',
 ]);
 
 export async function logChange(row: {
@@ -127,6 +129,7 @@ export function changeText(r: Row, n: Names): string {
     }
     case 'fixtures_moved': return `${r.after?.count ?? 'Some'} match${r.after?.count === 1 ? '' : 'es'} moved${r.after?.from ? ` from ${r.after.from}` : ''}${r.after?.to ? ` to ${r.after.to}` : ''}${why}`;
     case 'draw_remade': return `The draw was cleared to be made again: ${typeof r.before?.count === 'number' ? `its ${plural(r.before.count, 'fixture')} ${r.before.count === 1 ? 'was' : 'were'}` : 'its fixtures were'} removed`;
+    case 'late_team_fitted': return r.after?.how === 'bye' ? `${n.team(r.after?.team_id)} joined late, in a bye’s place (a new first-round match)` : `${n.team(r.after?.team_id)} joined late${r.after?.group ? ` in group ${r.after.group}` : ''}: ${plural(Number(r.after?.fixtures ?? 0), 'new match', 'new matches')} added, the other fixtures as they were`;
     case 'tournament_postponed': return `Tournament postponed by ${r.after?.days ?? '?'} day${r.after?.days === 1 ? '' : 's'}${why}`;
     case 'handover':
       if (!r.closed_at) return 'Handover offered — waiting for an answer';

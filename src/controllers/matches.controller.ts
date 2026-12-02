@@ -85,7 +85,7 @@ import { bestOfFor, formatForBestOf, isAcceptableMatchLength } from '../utils/ma
 import { armageddonWinner, chessTiebreakText } from '../utils/chessRules';
 import { applyChessTcDeltas, recordChessTc } from '../utils/chessTcRatings';
 import { DOUBLES_PLAYERS, DOUBLES_SPORTS, doublesLineupProblem, rulesFromLegacy, legacyFromRules, normalizeRules, rulesOf, rulesRefusal, type MatchRules, conductWords, tieSpecOf } from '../utils/matchRules';
-import { boardWhite, tieTossOf, tieTossText, tieTrumpResultLines, tieTrumpText } from '../utils/tieCore';
+import { boardWhite, playsTie, tieTossOf, tieTossText, tieTrumpResultLines, tieTrumpText } from '../utils/tieCore';
 import { timelineBoardIndex } from '../utils/chessTimelineBoard'; // N-R7-S114
 import { hasTrump, trumpsFor } from '../utils/tieTrumps';
 import { CRICKET_OVERS } from '../utils/cricketRules';
@@ -3607,7 +3607,8 @@ export async function completeMatch(req: Request, res: Response) {
     // N-R7-S108 (Step 2, SPP1-CRM-056): in a team tie a retirement is the player's in the rubber in
     // play — that rubber goes to the other side and the tie goes on (ICF). Recorded as a 'retire' note
     // in the rubber; only if that gives the other side the tie does the tie end, as a normal win.
-    if (retired && !system && match.status === 'live' && !match.voided_at && (match.rules as { tie?: unknown } | null)?.tie) {
+    // F-B-3: a standard order (rules.rubbers) is a tie too — playsTie.
+    if (retired && !system && match.status === 'live' && !match.voided_at && playsTie(match.rules)) {
       const before = await canonicalP as { tie?: { decided?: unknown } } | null; // the summary already being built above
       const rSide: 'A' | 'B' | null = retiredSideIn ?? (retiredTeamId && retiredTeamId === match.team_a_id ? 'A' : retiredTeamId && retiredTeamId === match.team_b_id ? 'B' : null);
       if (before?.tie && !before.tie.decided && rSide) {

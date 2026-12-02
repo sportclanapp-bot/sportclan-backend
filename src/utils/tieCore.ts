@@ -98,6 +98,16 @@ export const TIE_SPORTS = ['badminton', 'tennis', 'tabletennis', 'pickleball', '
 export const TIE_LABEL_MAX = 30;
 /** Stage 15 · BB6: the team sports whose knockout tie can be a best-of-N series. */
 export const SERIES_SPORTS = ['cricket', 'football', 'volleyball', 'basketball', 'hockey'] as const; // Stage 15 follow-up: cricket too (each game a full match, on its own pad)
+/**
+ * Badminton Phase 2 · F-B-3 (pair row BM-M44, 2 Dec 2026): does a match play a team tie — its own list of matches
+ * (rules.tie) or a badminton / table tennis standard order (rules.rubbers: S1 D1 S2…, the Corbillon…)? A retirement
+ * gives only the rubber in play in either (N-R7-S108); the standard order used to end the whole tie.
+ */
+export function playsTie(rules: unknown): boolean {
+  const r = rules as { tie?: unknown; rubbers?: unknown } | null | undefined;
+  return !!r?.tie || (typeof r?.rubbers === 'number' && r.rubbers > 0);
+}
+
 /** Stage 15 · BB6 · a best-of-N series: games G1…GN, first to a majority (the organiser's N, odd, no top). */
 export function seriesSpec(n: number): TieSpec {
   return { rubbers: Array.from({ length: n }, (_, i) => ({ key: `G${i + 1}`, label: `Game ${i + 1}`, players: 1 as const })), win: 'first', series: true };

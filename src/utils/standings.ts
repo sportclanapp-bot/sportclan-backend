@@ -560,7 +560,9 @@ type Criterion = 'points' | 'wins' | 'score_diff' | 'score_scored' | 'head_to_he
   // Stage 10 · TT4: counted only in the matches between the tied teams.
   | 'h2h_score_diff' | 'h2h_score_scored' | 'h2h_score_ratio' | 'h2h_points_diff' | 'h2h_points_ratio'
   // Stage 11 follow-up · USA Pickleball 15.B.4: point difference against the next-placed team.
-  | 'points_diff_vs_next';
+  | 'points_diff_vs_next'
+  // BD-12 (Dipak, 3 Dec 2026: A) · BWF GCR 16.2: head-to-head only when exactly two are level.
+  | 'h2h_two';
 const BETWEEN: Record<'h2h_score_diff' | 'h2h_score_scored' | 'h2h_score_ratio' | 'h2h_points_diff' | 'h2h_points_ratio', (s: TeamStat) => number> = {
   h2h_score_diff: (s) => s.diff,
   h2h_score_scored: (s) => s.scored,
@@ -604,7 +606,7 @@ const isChessCriterion = (c: Criterion): c is ChessCriterion => CHESS_CRITERIA.h
 // FF-L3-N1: net run rate (score_rate) is not here — it orders by the exact
 // fractions (nrrRankKeys), never by a number read off a row, so no generic path
 // can fall back to the rounded figure.
-const GLOBAL_CRITERION: Record<Exclude<Criterion, 'head_to_head' | 'fair_play' | 'points_diff_vs_next' | 'score_rate' | ChessCriterion | keyof typeof BETWEEN>, (s: TeamStat) => number> = {
+const GLOBAL_CRITERION: Record<Exclude<Criterion, 'head_to_head' | 'h2h_two' | 'fair_play' | 'points_diff_vs_next' | 'score_rate' | ChessCriterion | keyof typeof BETWEEN>, (s: TeamStat) => number> = {
   points: (s) => s.points,
   wins: (s) => s.won,
   score_diff: (s) => s.diff,
@@ -669,6 +671,7 @@ function mapRule(token: string): Criterion | null {
   const t = String(token).toLowerCase().trim();
   if (t === 'points' || t === 'pts') return 'points';
   if (t === 'head_to_head' || t === 'h2h' || t === 'head2head' || t === 'headtohead') return 'head_to_head';
+  if (t === 'h2h_two' || t === 'head_to_head_two' || t === 'h2h_if_two') return 'h2h_two'; // BD-12
   // SC-376: 'nrr' means the RATE, not the run difference. It used to map to
   // score_diff, which is why cricket ranked on `scored - conceded` while the
   // table displayed NRR.
@@ -803,7 +806,10 @@ export function rankTeamsDetailed(
       }
       return new Map(ids.map((id) => [id, 0]));
     }
-    if (crit === 'head_to_head') {
+    // BD-12 (Dipak, 3 Dec 2026: A) · BWF GCR 16.2.2 / 16.2.3.1 / 16.2.4.1: the match between them decides two level;
+    // three or more aren't separated here (the steps after it go first; a pair they leave comes back to it).
+    if (crit === 'h2h_two' && ids.length !== 2) return new Map(ids.map((id) => [id, 0]));
+    if (crit === 'head_to_head' || crit === 'h2h_two') {
       const h2h = computeStats(ids, matches, new Set(ids), pts);
       return new Map(ids.map((id) => [id, h2h.get(id)?.points ?? 0]));
     }
@@ -1013,7 +1019,7 @@ export function bestPlacedAcrossGroups(
       const k = rateKeys.get(id);
       return k == null || k < 0 ? null : k;
     }
-    if (c === 'head_to_head' || isChessCriterion(c) || isBetween(c) || c === 'points_diff_vs_next') return null; // TT4: teams from different groups never met · CH1: nor the chess ones
+    if (c === 'head_to_head' || c === 'h2h_two' || isChessCriterion(c) || isBetween(c) || c === 'points_diff_vs_next') return null; // TT4: teams from different groups never met · CH1: nor the chess ones
     if (c === 'score_ratio') return GLOBAL_CRITERION.score_ratio(stats.get(id) ?? ({} as TeamStat));
     if (c === 'points_ratio') return GLOBAL_CRITERION.points_ratio(stats.get(id) ?? ({ rallyFor: 0, rallyAgainst: 0 } as TeamStat)); // Stage 14 · VB5: a ratio is already per game
     if (c === 'win_ratio' || c === 'avg_points_capped') return GLOBAL_CRITERION[c](stats.get(id) ?? ({} as TeamStat)); // Stage 15 · BB5: already per game

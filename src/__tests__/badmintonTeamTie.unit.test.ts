@@ -107,6 +107,6 @@ test('the table: ties won, then rubbers, games and points (BWF team)', () => {
   expect(tiebreakLabel('badminton', 'games_diff')).toBe('Games difference');
   expect(tiebreaksFor('badminton')).toContain('games_diff');
   expect(tiebreaksFor('cricket')).not.toContain('games_diff');
-  expect(tiebreakPresetsFor('badminton', true).find((p) => p.key === 'bwf_team')!.order).toEqual(['head_to_head', 'score_diff', 'games_diff', 'points_diff']);
+  expect(tiebreakPresetsFor('badminton', true).find((p) => p.key === 'bwf_team')!.order).toEqual(['h2h_two', 'score_diff', 'games_diff', 'points_diff']); // BD-12: GCR 16.3
   expect(tiebreakPresetsFor('badminton').find((p) => p.key === 'bwf_team')).toBeUndefined();
 });

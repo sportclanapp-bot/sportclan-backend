@@ -6,6 +6,7 @@
 import { supabase } from './supabase';
 import { sideTexts } from './matchNames';
 import { plural } from './plural';
+import { tiebreakLabel, tiebreakToken } from './tournamentSettings';
 
 export type ChangeKind =
   | 'result_correction' | 'result_question' | 'match_voided' | 'match_restored' | 'fixture_changed' | 'running_late'
@@ -38,7 +39,11 @@ export async function logChange(row: {
 }
 
 type Row = { kind: string; reason: string | null; before: any; after: any; closed_at: string | null; outcome: string | null; match_id: string | null };
-type Names = { match: (id: string | null) => { team_a_name?: string | null; team_b_name?: string | null } | null; team: (id: string | null | undefined) => string };
+type Names = {
+  match: (id: string | null) => { team_a_name?: string | null; team_b_name?: string | null } | null; team: (id: string | null | undefined) => string;
+  /** BD-12 review: the tournament's sport, so a tie-break order reads in its words ("Game difference", "Goal difference"). */
+  sport?: string | null;
+};
 
 const IST = (iso: unknown) => {
   const t = Date.parse(String(iso ?? ''));
@@ -76,6 +81,11 @@ export function shortValue(v: unknown): string {
 
 /** P2C-27: a tied league match in words — "a tie" (nothing stored) or "a super over". */
 const tiedWords = (v: unknown) => (v === 'super_over' ? 'a super over' : 'a tie');
+/** BD-12 review: a tie-break order in words ("Head-to-head (when two are level), Game difference, …"), never as codes. */
+function tiebreakWords(v: unknown, sport: string | null | undefined): string {
+  if (!Array.isArray(v) || v.length === 0) return 'the standard';
+  return v.map((x) => { const t = tiebreakToken(x); return t ? tiebreakLabel(sport, t) : String(x); }).join(', ');
+}
 /** A4/D2 review: the UPI details in words, never as code ("ab@ybl · QR", "QR only", "none"). */
 function upiWords(v: unknown): string {
   const u = (v && typeof v === 'object' ? v : null) as { vpa?: string | null; payee?: string | null; qr?: string | null } | null;
@@ -114,7 +124,7 @@ export function changeText(r: Row, n: Names): string {
     case 'settings_changed': {
       // F-R1-18: before → after for each (older rows carry the keys only)
       const ch = Array.isArray(r.after?.changes) ? (r.after.changes as Array<{ key: string; before: unknown; after: unknown }>) : null;
-      if (ch?.length) return `${r.match_id && m ? `${vs}: ` : ''}Settings changed: ${ch.map((c) => (c.key === 'upi' ? `${settingLabel(c.key)} ${upiWords(c.before)} → ${upiWords(c.after)}` : c.key === 'tiedMatch' ? `${settingLabel(c.key)} ${tiedWords(c.before)} → ${tiedWords(c.after)}` : `${settingLabel(c.key)} ${shortValue(c.before)} → ${shortValue(c.after)}`)).join(' · ')}`;
+      if (ch?.length) return `${r.match_id && m ? `${vs}: ` : ''}Settings changed: ${ch.map((c) => (c.key === 'upi' ? `${settingLabel(c.key)} ${upiWords(c.before)} → ${upiWords(c.after)}` : c.key === 'tiedMatch' ? `${settingLabel(c.key)} ${tiedWords(c.before)} → ${tiedWords(c.after)}` : c.key === 'tiebreaker_rules' ? `${settingLabel(c.key)} ${tiebreakWords(c.before, n.sport)} → ${tiebreakWords(c.after, n.sport)}` : `${settingLabel(c.key)} ${shortValue(c.before)} → ${shortValue(c.after)}`)).join(' · ')}`;
       return `Settings changed: ${(Array.isArray(r.after?.keys) ? (r.after.keys as string[]).map(settingLabel) : []).join(', ') || 'rules'}`;
     }
     case 'entry_added': return `${n.team(r.after?.team_id)} ${r.after?.how === 'applied' ? 'applied' : r.after?.how === 'waitlist' ? 'joined the waitlist' : r.after?.how === 'open' ? 'entered' : 'added'}`;

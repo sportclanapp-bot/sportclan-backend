@@ -2,6 +2,7 @@
  * Badminton gap 10 (Oct 2026) · BWF's group order: matches won (the points) →
  * head-to-head → games difference → points difference (rally points won minus
  * lost, from every game's score), as a tie-break and a badminton preset.
+ * BD-12 (3 Dec 2026): the preset now follows GCR 16.2 — head-to-head only when two are level.
  */
 import { computeStats, rankTeams, rallyPointsOf } from '../utils/standings';
 import { tiebreakPresetsFor, tiebreaksFor, tiebreakLabel, tiebreakRefusal, storedTiebreaks } from '../utils/tournamentSettings';
@@ -26,7 +27,8 @@ test('rally points from each game; a walkover has none', () => {
 
 test('the BWF order: level on matches, H2H a circle, games level → points difference decides', () => {
   const bwf = tiebreakPresetsFor('badminton').find((p) => p.key === 'bwf')!;
-  expect(bwf).toEqual({ key: 'bwf', label: 'BWF (head-to-head, games, points)', order: ['head_to_head', 'score_diff', 'points_diff'] });
+  // BD-12 (Dipak, 3 Dec 2026: A): GCR 16.2 — head-to-head only once two are level (see badmintonBD12Gcr162).
+  expect(bwf).toEqual({ key: 'bwf', label: 'BWF (two level: their match; three or more: games, points)', order: ['h2h_two', 'score_diff', 'points_diff'] });
   expect(rankTeams(['A', 'B', 'C'], MS as never, bwf.order)).toEqual(['A', 'C', 'B']);
 });
 

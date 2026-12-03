@@ -32,13 +32,16 @@ export async function getTournamentHistory(req: Request, res: Response) {
       tids.length ? supabase.from('teams').select('id, name').in('id', tids) : Promise.resolve({ data: [] }),
       uids.length ? supabase.from('users').select('id, name').in('id', uids) : Promise.resolve({ data: [] }),
     ]);
+    // BD-12 review: a tie-break change reads in the sport's words — its sport read only when the page has one.
+    const tbChange = page.some((r) => r.kind === 'settings_changed' && Array.isArray(r.after?.changes) && r.after.changes.some((c: { key?: string }) => c?.key === 'tiebreaker_rules'));
+    const sport = tbChange ? (((await supabase.from('tournaments').select('sport:sport_id (slug)').eq('id', id).maybeSingle()).data as { sport?: { slug?: string | null } | null } | null)?.sport?.slug ?? null) : null;
     const mBy = new Map(((ms.data ?? []) as Array<Record<string, any>>).map((m) => [m.id, m]));
     const tBy = new Map(((ts.data ?? []) as Array<{ id: string; name: string | null }>).map((t) => [t.id, t.name ?? 'A team']));
     const uBy = new Map(((us.data ?? []) as Array<{ id: string; name: string | null }>).map((u) => [u.id, u.name ?? 'Someone']));
     const history = page.map((r) => ({
       id: r.id, kind: r.kind, at: r.created_at, public: !!r.public, match_id: r.match_id ?? null,
       by: r.actor_id ? uBy.get(r.actor_id) ?? 'Someone' : null,
-      text: changeText(r as never, { match: (mid) => (mid ? mBy.get(mid) ?? null : null), team: (tid) => (tid ? tBy.get(tid) ?? 'A team' : 'A team') }),
+      text: changeText(r as never, { match: (mid) => (mid ? mBy.get(mid) ?? null : null), team: (tid) => (tid ? tBy.get(tid) ?? 'A team' : 'A team'), sport }),
     }));
     return res.json({ history, has_more: rows.length > limit, offset, organiser: org });
   } catch {

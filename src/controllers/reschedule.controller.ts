@@ -20,6 +20,8 @@ import { writeSettings } from '../utils/settingsKeys';
 import { logChange } from '../utils/tournamentChanges';
 import { isUuid } from '../utils/uuid';
 import type { TournamentSettings } from '../utils/tournamentSettings';
+import { sportTerms } from '../utils/sportTerms';
+import { getSport, normSportSlug } from '../utils/sportCache';
 
 const IST_MS = 330 * 60_000;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -55,6 +57,11 @@ async function tellMoved(moved: M[], actorId: string, title: string, body: strin
   } catch { /* best effort */ }
 }
 
+/** F-B-7 (badminton BM-103): a day with nothing to move, in the sport's words ("…(and court)." — it said "ground" everywhere). */
+export function nothingToMoveWords(sport: string | null | undefined): string {
+  return `No match still to play on that day (and ${sportTerms(sport).area.toLowerCase()}).`;
+}
+
 export async function moveMatches(req: Request, res: Response) {
   const userId = req.userId;
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
@@ -69,7 +76,11 @@ export async function moveMatches(req: Request, res: Response) {
     const f = await family(id);
     if (!(await isTournamentOrganiser(f.root, userId))) return res.status(403).json({ error: 'Only an organiser can move matches.' });
     const moving = f.ms.filter((m) => toPlay(m) && !m.called_at && istDay(m.scheduled_at!) === from_date && (!grounds.length || grounds.includes(String(m.ground_label ?? '').trim().toLowerCase())));
-    if (!moving.length) return res.status(409).json({ error: 'No match still to play on that day (and ground).', code: 'NOTHING_TO_MOVE' });
+    if (!moving.length) {
+      const { data: root } = await supabase.from('tournaments').select('sport_id').eq('id', f.root).maybeSingle();
+      const slug = normSportSlug((await getSport((root as { sport_id?: string } | null)?.sport_id ?? null))?.slug ?? '');
+      return res.status(409).json({ error: nothingToMoveWords(slug), code: 'NOTHING_TO_MOVE' });
+    }
     const first = istInstant(String(to_date), String(first_start));
     if (!Number.isFinite(first)) return res.status(400).json({ error: 'That date and time don’t exist.', code: 'BAD_DATE' });
     const plan = planMove(moving as Array<{ id: string; scheduled_at: string }>, first);

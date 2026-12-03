@@ -19,3 +19,15 @@ test('the first at the new start, the rest the same gaps after it, in order', ()
   expect(p.map((x) => x.at)).toEqual(['2026-12-10T02:30:00.000Z', '2026-12-10T02:30:00.000Z', '2026-12-10T04:40:00.000Z']);
   expect(planMove([], 0)).toEqual([]);
 });
+
+// F-B-7 (badminton BM-103, 3 Dec 2026): the refusal for a day with nothing to move said "(and ground)" in every sport.
+import { nothingToMoveWords } from '../controllers/reschedule.controller';
+import fs from 'fs';
+import path from 'path';
+test('nothing to move: in the sport’s words (badminton courts; cricket keeps grounds)', () => {
+  expect(nothingToMoveWords('badminton')).toBe('No match still to play on that day (and court).');
+  expect(nothingToMoveWords('cricket')).toBe('No match still to play on that day (and ground).');
+  expect(nothingToMoveWords('football')).toBe('No match still to play on that day (and pitch).');
+  const src = fs.readFileSync(path.join(__dirname, '../controllers/reschedule.controller.ts'), 'utf8');
+  expect(src).toContain("return res.status(409).json({ error: nothingToMoveWords(slug), code: 'NOTHING_TO_MOVE' });");
+});

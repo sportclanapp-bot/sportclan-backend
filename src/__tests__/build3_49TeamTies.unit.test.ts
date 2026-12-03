@@ -46,6 +46,6 @@ test('the push names the rubber when one ends', () => {
 test('completion refuses a named winner the score contradicts (every best-of sport)', () => {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const src: string = require('fs').readFileSync(require('path').join(__dirname, '../controllers/matches.controller.ts'), 'utf8');
-  expect(src).toContain('if (bo && bo.scored && bo.decided && winnerSide && bo.leader && winnerSide !== bo.leader) {');
+  expect(src).toContain('if (bo && bo.scored && bo.decided && winnerSide && bo.leader && winnerSide !== bo.leader && !deskSent) {'); // F-B-10: a desk result goes on to the held clash
   expect(src).toContain("code: 'WINNER_NOT_LEADER',");
 });

@@ -3693,7 +3693,11 @@ export async function completeMatch(req: Request, res: Response) {
       // BUILD 3.49 (found checking team ties): a decided best-of match went to
       // whichever side the request named — a tie B won 2–1 in rubbers completed
       // as A's win. The named winner must be the side the score says won.
-      if (bo && bo.scored && bo.decided && winnerSide && bo.leader && winnerSide !== bo.leader) {
+      // F-B-10 (badminton BM-047): a VENUE DESK result against the play is not refused here — it goes on to the desk
+      // check below, which holds it for Results to decide (AD-22), as in cricket. Refused here, the desk only showed
+      // "The score says … won" with a Try again that could never work, and nothing was held for the organiser.
+      const deskSent = !system && !walkover && req.body?.desk === true;
+      if (bo && bo.scored && bo.decided && winnerSide && bo.leader && winnerSide !== bo.leader && !deskSent) {
         // E64 final (L3 FB-S3): a registered team's name (none is stored on its match), read only when refusing.
         const leaderName = (await matchSideTexts(match as never))[bo.leader];
         return res.status(409).json({

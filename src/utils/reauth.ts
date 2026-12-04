@@ -22,15 +22,30 @@ export const REAUTH_PASSWORD_FAILS = 10;
 export const REAUTH_LOCK_SECONDS = 15 * 60;
 const failKey = (userId: string) => `rapw:${userId}`;
 
+// An email sign-up holds a placeholder number ('+0…') that can't get a text.
+const hasRealPhone = (u: { phone?: string | null }) => !!u.phone && isValidIndianPhone(canonicalisePhone(u.phone) ?? u.phone);
+/** The ways an account can confirm it's you: its password, a code to its real number. */
+const methodsOf = (u: { phone?: string | null; password_hash?: string | null }): Array<'password' | 'code'> =>
+  [...(u.password_hash ? ['password' as const] : []), ...(hasRealPhone(u) ? ['code' as const] : [])];
+
+/**
+ * PR-NU-1 (Phase 3 personas, 4 Dec 2026): the account's own Confirm-it's-you methods, for /users/me, so the app can
+ * ask for the password / code BEFORE the first Delete account / Change phone (it learnt them only from a refusal, and
+ * the person confirmed twice). Empty = nothing to check with (the server lets the action through, as below).
+ */
+export async function reauthMethods(userId: string): Promise<Array<'password' | 'code'>> {
+  const { data: user } = await supabase.from('users').select('phone, password_hash').eq('id', userId).maybeSingle();
+  return methodsOf((user ?? {}) as { phone?: string | null; password_hash?: string | null });
+}
+
 export type ReauthRefusal = { status: number; body: { error: string; code: string; methods?: string[] } };
 
 export async function reauthRefusal(req: Request, userId: string): Promise<ReauthRefusal | null> {
   const { current_password: password, reauth_code: code } = (req.body || {}) as { current_password?: unknown; reauth_code?: unknown };
   const { data: user } = await supabase.from('users').select('phone, password_hash').eq('id', userId).maybeSingle();
   const u = (user ?? {}) as { phone?: string | null; password_hash?: string | null };
-  // An email sign-up holds a placeholder number ('+0…') that can't get a text.
-  const realPhone = !!u.phone && isValidIndianPhone(canonicalisePhone(u.phone) ?? u.phone);
-  const methods = [...(u.password_hash ? ['password'] : []), ...(realPhone ? ['code'] : [])];
+  const realPhone = hasRealPhone(u);
+  const methods = methodsOf(u);
   // Nothing to check with (a Google sign-up with no password and no number yet):
   // allowed, so such an account can still add its first number. Written down as
   // a judgement call in BATCH1_FOR_DIPAK.md.

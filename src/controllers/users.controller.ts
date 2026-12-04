@@ -1,4 +1,5 @@
 import { eventsAsStood } from '../utils/correctionMask'; // audit D3 v2
+import { reauthMethods } from '../utils/reauth';
 import { ballBowled } from '../utils/tournamentLeaders'; // P2C-28
 import { inBackground } from '../utils/background';
 import { matchReminderBody } from '../utils/matchReminder';
@@ -210,6 +211,7 @@ export async function getMe(req: Request, res: Response) {
     [followers_count, following_count],
     is_admin,
     officiated_count,
+    reauth_methods,
   ] = await Promise.all([
     supabase
       .from('users')
@@ -237,6 +239,8 @@ export async function getMe(req: Request, res: Response) {
     // umpires see how many matches they have officiated.
     isAdminUser(userId),
     officiatedCount(userId),
+    // PR-NU-1: how this account confirms it's you (password / code), so Delete account asks up front. Own row only.
+    safe(reauthMethods(userId), null as Array<'password' | 'code'> | null),
   ]);
   timer.mark('reads');
   if (error) return res.status(500).json({ error: error.message });
@@ -251,6 +255,7 @@ export async function getMe(req: Request, res: Response) {
   // fetching /me IS activity — also refresh last_active_at as a foreground ping so
   // presence stays warm even between explicit heartbeats). Best-effort.
   (data as any).is_online = true;
+  if (reauth_methods) (data as any).reauth_methods = reauth_methods; // PR-NU-1 (left out when it couldn't be read)
   // Item 3 (25 Nov 2026): opening the app switches "Available to play" back on if the app switched it off.
   (data as any).is_available = (await withRestoredAvailability(userId, data as { is_available?: unknown })).is_available;
   void supabase.from('users').update({ last_active_at: new Date().toISOString() }).eq('id', userId);

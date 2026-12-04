@@ -559,14 +559,17 @@ type Criterion = 'points' | 'wins' | 'score_diff' | 'score_scored' | 'head_to_he
   | 'buchholz_cut1' | 'buchholz_median' | 'wins_black' | 'games_black' | 'progressive' | 'aro' | 'koya'
   // Stage 10 · TT4: counted only in the matches between the tied teams.
   | 'h2h_score_diff' | 'h2h_score_scored' | 'h2h_score_ratio' | 'h2h_points_diff' | 'h2h_points_ratio'
+  // F-T-1 (table tennis, 4 Dec 2026) · ITTF 3.7.5.4: in a team event, games won ÷ lost between the tied (across every rubber).
+  | 'h2h_games_ratio'
   // Stage 11 follow-up · USA Pickleball 15.B.4: point difference against the next-placed team.
   | 'points_diff_vs_next'
   // BD-12 (Dipak, 3 Dec 2026: A) · BWF GCR 16.2: head-to-head only when exactly two are level.
   | 'h2h_two';
-const BETWEEN: Record<'h2h_score_diff' | 'h2h_score_scored' | 'h2h_score_ratio' | 'h2h_points_diff' | 'h2h_points_ratio', (s: TeamStat) => number> = {
+const BETWEEN: Record<'h2h_score_diff' | 'h2h_score_scored' | 'h2h_score_ratio' | 'h2h_games_ratio' | 'h2h_points_diff' | 'h2h_points_ratio', (s: TeamStat) => number> = {
   h2h_score_diff: (s) => s.diff,
   h2h_score_scored: (s) => s.scored,
   h2h_score_ratio: (s) => (s.conceded > 0 ? s.scored / s.conceded : s.scored > 0 ? 1e9 : 0),
+  h2h_games_ratio: (s) => (s.gamesAgainst > 0 ? s.gamesFor / s.gamesAgainst : s.gamesFor > 0 ? 1e9 : 0), // F-T-1
   h2h_points_diff: (s) => s.rallyDiff,
   h2h_points_ratio: (s) => (s.rallyAgainst > 0 ? s.rallyFor / s.rallyAgainst : s.rallyFor > 0 ? 1e9 : 0),
 };
@@ -708,6 +711,7 @@ function mapRule(token: string): Criterion | null {
   if (t === 'h2h_score_ratio' || t === 'h2h_game_ratio' || t === 'h2h_set_ratio') return 'h2h_score_ratio';
   if (t === 'h2h_points_diff') return 'h2h_points_diff';
   if (t === 'h2h_points_ratio') return 'h2h_points_ratio';
+  if (t === 'h2h_games_ratio') return 'h2h_games_ratio'; // F-T-1
   if (t === 'points_diff_vs_next' || t === 'point_difference_vs_next') return 'points_diff_vs_next'; // Stage 11 follow-up
   return null; // 'team_id' and unknowns handled by the terminator
 }

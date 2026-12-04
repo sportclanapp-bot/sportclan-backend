@@ -175,6 +175,8 @@ export type TiebreakToken =
   // games and points ratios among the tied, UEFA's head-to-head goals); after
   // a team is separated the rest are ranked again among themselves, then lots.
   | 'h2h_score_diff' | 'h2h_score_scored' | 'h2h_score_ratio' | 'h2h_points_diff' | 'h2h_points_ratio'
+  // F-T-1 (table tennis, 4 Dec 2026) · ITTF 3.7.5.4: a team event's games won ÷ lost between the tied (every rubber's).
+  | 'h2h_games_ratio'
   // Stage 11 follow-up · USA Pickleball 15.B.4: point difference against the next-placed team.
   | 'points_diff_vs_next'
   // Stage 12 · CH1 · FIDE C.07 (2026), chess: Buchholz Cut-1 and Median-1, wins with Black,
@@ -212,6 +214,7 @@ const ALIASES: Record<string, TiebreakToken> = {
   h2h_score_diff: 'h2h_score_diff', h2h_goal_difference: 'h2h_score_diff', h2h_score_scored: 'h2h_score_scored', h2h_goals_for: 'h2h_score_scored',
   h2h_score_ratio: 'h2h_score_ratio', h2h_game_ratio: 'h2h_score_ratio', h2h_set_ratio: 'h2h_score_ratio',
   h2h_points_diff: 'h2h_points_diff', h2h_points_ratio: 'h2h_points_ratio',
+  h2h_games_ratio: 'h2h_games_ratio', // F-T-1
   points_diff_vs_next: 'points_diff_vs_next', point_difference_vs_next: 'points_diff_vs_next',
   // Stage 12 · CH1 / CH9 · FIDE's codes too.
   bh: 'buchholz', buchholz_cut1: 'buchholz_cut1', bh_c1: 'buchholz_cut1', 'bh-c1': 'buchholz_cut1', buchholz_cut_1: 'buchholz_cut1',
@@ -236,7 +239,7 @@ export function tiebreakToken(x: unknown): TiebreakToken | null {
 /** The tie-breaks this sport can use (run rate is cricket's; Buchholz and Sonneborn-Berger chess's). */
 export function tiebreaksFor(sport: string | null | undefined): TiebreakToken[] {
   const key = sportKeyOf(sport);
-  const all: TiebreakToken[] = ['match_points', 'head_to_head', 'h2h_two', 'h2h_score_diff', 'h2h_score_scored', 'h2h_score_ratio', 'h2h_points_diff', 'h2h_points_ratio', 'wins', 'played', 'nrr', 'score_diff', 'score_scored', 'score_ratio', 'games_diff', 'points_diff', 'points_ratio', 'points_diff_vs_next', 'points_won', 'points_pct', 'win_ratio', 'avg_points_capped', 'fair_play', 'buchholz', 'buchholz_cut1', 'buchholz_median', 'sonneborn_berger', 'koya', 'progressive', 'wins_black', 'games_black', 'aro'];
+  const all: TiebreakToken[] = ['match_points', 'head_to_head', 'h2h_two', 'h2h_score_diff', 'h2h_score_scored', 'h2h_score_ratio', 'h2h_games_ratio', 'h2h_points_diff', 'h2h_points_ratio', 'wins', 'played', 'nrr', 'score_diff', 'score_scored', 'score_ratio', 'games_diff', 'points_diff', 'points_ratio', 'points_diff_vs_next', 'points_won', 'points_pct', 'win_ratio', 'avg_points_capped', 'fair_play', 'buchholz', 'buchholz_cut1', 'buchholz_median', 'sonneborn_berger', 'koya', 'progressive', 'wins_black', 'games_black', 'aro'];
   const rally = key === 'badminton' || key === 'tabletennis' || key === 'volleyball' || key === 'pickleball';
   // Stage 9 · T4: every sport scored in sets of games or points — tennis's games, the rally sports' points.
   // Stage 13 · CR8: carrom's games too (ICF's "net score": the points over every game).
@@ -247,7 +250,7 @@ export function tiebreaksFor(sport: string | null | undefined): TiebreakToken[] 
       : t === 'avg_points_capped' ? key === 'basketball' // Stage 15 · BB5: 3x3's
       : t === 'h2h_two' ? key === 'badminton' // BD-12: BWF's
       : t === 'played' ? key === 'tennis'
-        : t === 'games_diff' ? key === 'badminton' || key === 'tabletennis' : t === 'fair_play' ? key === 'football' || key === 'hockey' : true));
+        : t === 'games_diff' || t === 'h2h_games_ratio' ? key === 'badminton' || key === 'tabletennis' : t === 'fair_play' ? key === 'football' || key === 'hockey' : true));
 }
 
 /** How a tie-break reads for this sport ("Goal difference", "Set ratio"). */
@@ -283,6 +286,7 @@ export function tiebreakLabel(sport: string | null | undefined, t: TiebreakToken
     case 'h2h_score_diff': return `${unit} difference between them`;
     case 'h2h_score_scored': return `${unit}s ${unit === 'Set' || unit === 'Game' || unit === 'Rubber' ? 'won' : 'scored'} between them`;
     case 'h2h_score_ratio': return `${unit} ratio between them`;
+    case 'h2h_games_ratio': return 'Games ratio between them'; // F-T-1
     case 'h2h_points_diff': return key === 'tennis' ? 'Game difference between them' : 'Points difference between them';
     case 'h2h_points_ratio': return key === 'tennis' ? 'Game ratio between them' : 'Points ratio between them';
     // Stage 11 follow-up · USA Pickleball 15.B.4.
@@ -348,7 +352,10 @@ export function tiebreakPresetsFor(sport: string | null | undefined, tie = false
       out.push({ key: 'fivb_full', label: 'FIVB full (wins, match points, set ratio, points ratio)', order: ['wins', 'match_points', 'score_ratio', 'points_ratio', 'head_to_head'] });
       break;
     // Stage 10 · TT4: ITTF — among the tied only: matches, games ratio, points ratio, then lots.
-    case 'tabletennis': out.push({ key: 'ittf', label: 'ITTF (among the tied: matches, games, points)', order: ['head_to_head', 'h2h_score_ratio', 'h2h_points_ratio'] }, RATIOS_PRESET); break; // Stage 14 · VB5
+    // F-T-1 (4 Dec 2026) · ITTF 3.7.5.4: a team event goes matches, then rubbers, games and points between the tied.
+    case 'tabletennis': out.push(tie
+      ? { key: 'ittf', label: 'ITTF (among the tied: matches, rubbers, games, points)', order: ['head_to_head', 'h2h_score_ratio', 'h2h_games_ratio', 'h2h_points_ratio'] }
+      : { key: 'ittf', label: 'ITTF (among the tied: matches, games, points)', order: ['head_to_head', 'h2h_score_ratio', 'h2h_points_ratio'] }, RATIOS_PRESET); break; // Stage 14 · VB5
     // Badminton gap 10 → BD-12 (Dipak, 3 Dec 2026: A): BWF GCR 16.2 exactly — matches won (the points); two level → their
     // match; three or more → games difference, then points difference, their match once two are left, then lots.
     case 'badminton':

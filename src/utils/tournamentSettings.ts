@@ -907,11 +907,15 @@ export const WALKOVER_NUMBER_SPORTS = new Set(['football', 'hockey', 'basketball
 export const walkoverScoreOffered = (sport: string | null | undefined): boolean => sportKeyOf(sport) !== 'cricket';
 export const WALKOVER_MAX = Number.MAX_SAFE_INTEGER; // Stage 13 · CR3: no top
 
-/** The usual walkover for a new tournament: basketball 20–0 (FIBA), table tennis / volleyball / chess a straight win (ITTF 3–0, FIVB 3–0, a forfeit 1–0). Football keeps its match rules (3–0 / 5–0). */
+/**
+ * The usual walkover for a new tournament: basketball 20–0 (FIBA), table tennis / volleyball / chess a straight win (ITTF 3–0, FIVB 3–0, a forfeit 1–0).
+ * TN-6 (Dipak, 4 Dec 2026: A): tennis too — the sets a win needs (2–0 in a best of 3), no games counted; the organiser can change or clear it.
+ * Football keeps its match rules (3–0 / 5–0).
+ */
 export function walkoverPresetFor(sport: string | null | undefined): number | 'straight' | null {
   switch (sportKeyOf(sport)) {
     case 'basketball': return 20;
-    case 'tabletennis': case 'volleyball': case 'chess': return 'straight';
+    case 'tabletennis': case 'volleyball': case 'chess': case 'tennis': return 'straight';
     default: return null;
   }
 }

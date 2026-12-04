@@ -1362,11 +1362,18 @@ const SIDE_LIMITS: Record<string, [number, number]> = {
  * Match Detail headers ("7-a-side"). Parts the match doesn't set are left out.
  */
 /**
- * N-SPP1-TTN-3 (launch test plan): table tennis's expedite rule can come in until both players
- * have this many points — 9 in a game to 11, 19 in a game to 21 (it was 9 whatever the target).
+ * TD-2 (Dipak, 4 Dec 2026 · ITTF Law 2.15.2): the expedite rule can't come in once at least this
+ * many points have been scored in the game, both sides together — 18 in a game to 11 (so 10-8 is
+ * too late, as 9-9). A game to 21 isn't in the Laws: the same scale, 38 (AD-42). Before TD-2 it
+ * was "until both have target − 2" (N-SPP1-TTN-3).
  */
 export function expediteCutoff(target: number | null | undefined): number {
-  return Math.max(1, (target ?? 11) - 2);
+  return 2 * Math.max(1, (target ?? 11) - 2);
+}
+
+/** TD-2: is it too late for the expedite rule at a − b in a game to `target`? (pad and server) */
+export function expediteTooLate(target: number | null | undefined, a: number, b: number): boolean {
+  return a + b >= expediteCutoff(target);
 }
 
 export function timedRulesLabel(sport: string | null | undefined, rules: MatchRules): string | null {

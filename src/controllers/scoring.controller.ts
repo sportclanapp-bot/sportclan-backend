@@ -31,7 +31,7 @@ import { gameEndSuperOver, superOverWinner, allOutBySide, allowedOnFreeHit, bowl
 import { typedChessBoards, typedMatchPoints, typedPeriodPoints, typedPeriodSport, typedSeriesPoints, typedScoreSport, typedScoreText, typedTiePoints, type TypedSet } from '../utils/typedScore';
 import { FOUL_KINDS, canStartNextPeriodOf } from '../utils/basketballRules';
 import { gameShootout, shootoutKicksOf, shootoutProblem } from '../utils/shootoutRules'; // Stage 15 follow-up
-import { BASKETBALL_STAT_KEYS, goalHowFor, DOUBLES_PLAYERS, RALLY_TIMED, carromOptsOf, conductLadder, doublesLineupProblem, gamesWinner, ladderStepDef, rulesOf, setConfigOf, standardRules, tennisOptsOf, tieSpecOf, winsToWin, type MatchRules, expediteCutoff, chessPhysicalClock, chessSpeedOf } from '../utils/matchRules';
+import { BASKETBALL_STAT_KEYS, goalHowFor, DOUBLES_PLAYERS, RALLY_TIMED, carromOptsOf, conductLadder, doublesLineupProblem, gamesWinner, ladderStepDef, rulesOf, setConfigOf, standardRules, tennisOptsOf, tieSpecOf, winsToWin, type MatchRules, expediteCutoff, expediteTooLate, chessPhysicalClock, chessSpeedOf } from '../utils/matchRules';
 import { boardPointsFor, boardWhite, splitTie, tieNeed, unitsFor, unitsOf, type RubberResult, type TieRubber, type TieSpec } from '../utils/tieCore';
 import { trumpsFor } from '../utils/tieTrumps';
 import { sideOutReplay } from '../utils/pickleballCore';
@@ -770,16 +770,32 @@ export async function validateScoringEvent(
       return refuse(400, { error: 'The correction is a whole number of seconds.', code: 'BAD_NOTE' });
     }
   }
+  // TD-1 (review #4): table tennis — one time-out a side in a match (ITTF 3.4.4.2; in a team tie, in each rubber): a
+  // second is refused, so a stale phone or a replay can't restart the pad's minute or add a timeline line.
+  if (event_type === 'timeout' && match.sport_id && !opts.batch) {
+    const slug = normSportSlug((await getSport(match.sport_id))?.slug);
+    if (slug === 'tabletennis') {
+      const sideOfP = (p: any): 'A' | 'B' => (p?.team_side === 'B' ? 'B' : 'A');
+      const side = sideOfP(payload);
+      const evs = ((await matchEventsAll(match.id, 'event_type, payload')) ?? []) as Array<{ event_type: string; payload: any }>;
+      const rules = rulesOf('tabletennis', match);
+      const spec = tieSpecOf('tabletennis', rules);
+      const from = spec ? (rollupTieSpec('tabletennis', rules, spec, evs, sideOfP).ends.at(-1) ?? -1) + 1 : 0; // the rubber in play
+      if (evs.slice(from).some((e) => e.event_type === 'timeout' && sideOfP(e.payload) === side)) {
+        return refuse(409, { error: 'Each side has one time-out in a match.', code: 'TIMEOUT_USED' });
+      }
+    }
+  }
   // BUILD 3.53: table tennis's expedite rule — table tennis only, and never
-  // once both players have 9 points in the game (ITTF 2.15.1).
+  // once 18 points have been scored in the game (TD-2, ITTF 2.15.2).
   if (event_type === 'note' && payload && payload.kind === 'expedite') {
     const slug = match.sport_id ? normSportSlug((await getSport(match.sport_id))?.slug) : '';
     if (slug !== 'tabletennis') return refuse(400, { error: 'The expedite rule is for table tennis.', code: 'BAD_NOTE' });
     const ss = (match.score_summary ?? {}) as { A?: { points?: number }; B?: { points?: number } };
-    // N-SPP1-TTN-3: by the game's target (19 in a game to 21), not 9 whatever it is.
-    const cut = expediteCutoff(rulesOf('tabletennis', match).target);
-    if (Number(ss.A?.points ?? 0) >= cut && Number(ss.B?.points ?? 0) >= cut) {
-      return refuse(409, { error: `The expedite rule can’t come in once both players have ${plural(cut, 'point')}.`, code: 'EXPEDITE_TOO_LATE' });
+    // TD-2: by the game's target — 18 points in a game to 11, 38 in a game to 21 (both sides together).
+    const target = rulesOf('tabletennis', match).target;
+    if (expediteTooLate(target, Number(ss.A?.points ?? 0), Number(ss.B?.points ?? 0))) {
+      return refuse(409, { error: `The expedite rule can’t come in once ${plural(expediteCutoff(target), 'point')} have been scored in the game.`, code: 'EXPEDITE_TOO_LATE' });
     }
   }
 

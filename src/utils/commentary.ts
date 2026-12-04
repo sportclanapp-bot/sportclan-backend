@@ -207,7 +207,7 @@ function sportLine(eventType: string, p: Record<string, any>, ctx: CommentaryCon
   if (eventType === 'note' && p.kind === 'warmup') return '⏱ Warm-up';
   if (eventType === 'note' && p.kind === 'medical_timeout') return `🩺 Medical time-out — ${team}`;
   // BUILD 3.42: a volleyball timeout names the side (it read "Timeout called by team").
-  if (eventType === 'timeout') return ctx.sport === 'basketball' ? `⏸ Time-out — ${team}` : `⏸ Timeout — ${team}`; // Stage 15 · BB1: FIBA's word
+  if (eventType === 'timeout') return ctx.sport === 'basketball' || ctx.sport === 'tabletennis' ? `⏸ Time-out — ${team}` : `⏸ Timeout — ${team}`; // Stage 15 · BB1: FIBA's word (TD-1: ITTF's too)
   // BUILD 3.35: a basketball foul names who (it read "Foul by Team A"). Stage 15 · BB2: and its kind.
   if (ctx.sport === 'basketball' && eventType === 'foul') {
     const k = FOUL_KINDS.find((x) => x.key === p.kind);

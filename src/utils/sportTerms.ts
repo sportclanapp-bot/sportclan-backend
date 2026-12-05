@@ -102,7 +102,7 @@ const TERMS: Record<string, SportTerms> = {
     'e.g. City Indoor Stadium', 'e.g. Goa Beach Volleyball Cup 2026', 'e.g. Court 1, Court 2', 'Referee delegate', null),
   badminton: t({ icon: '🏸' }, 'Court', 'Umpire', [{ key: 'service_judge', label: 'Service judge' }, { key: 'line_judge', label: 'Line judge' }, { key: 'reserve_umpire', label: 'Reserve umpire' }],
     'e.g. City Indoor Stadium', 'e.g. Pune Badminton Open 2026', 'e.g. Court 1, Court 2'),
-  tennis: t({ icon: '🎾' }, 'Court', 'Umpire', [{ key: 'line_judge', label: 'Line judge' }],
+  tennis: t({ icon: '🎾', assistant: 'Line judge' /* F-TN-8: as the match sheet; tennis has no assistant umpire */ }, 'Court', 'Umpire', [{ key: 'line_judge', label: 'Line judge' }],
     'e.g. PYC Tennis Courts', 'e.g. Pune Tennis Open 2026', 'e.g. Centre court, Court 2'),
   tabletennis: t({ icon: '🏓' }, 'Table', 'Umpire', [{ key: 'assistant_umpire', label: 'Assistant umpire' }],
     'e.g. Community Hall', 'e.g. Thane TT Championship 2026', 'e.g. Table 1, Table 2'),

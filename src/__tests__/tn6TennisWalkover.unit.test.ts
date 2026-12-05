@@ -10,8 +10,8 @@ import { computeStats } from '../utils/standings';
 
 const settings = { v: 1, walkoverScore: 'straight' as const };
 
-test('the preset: tennis a straight win (accepted); badminton and pickleball none', () => {
-  expect([walkoverPresetFor('tennis'), walkoverPresetFor('badminton'), walkoverPresetFor('pickleball')]).toEqual(['straight', null, null]);
+test('the preset: tennis a straight win (accepted); badminton none (pickleball straight since PB-7)', () => {
+  expect([walkoverPresetFor('tennis'), walkoverPresetFor('badminton'), walkoverPresetFor('pickleball')]).toEqual(['straight', null, 'straight']);
   expect(walkoverRefusal('tennis', 'straight')).toBeNull();
   expect(walkoverRefusal('tennis', 6)?.error).toBe('A walkover here is a straight win or no score.');
 });

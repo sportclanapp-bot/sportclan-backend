@@ -43,7 +43,8 @@ test('the official forfeit figures, the tournament’s own first', () => {
   expect(awardForfeitScore('volleyball', { ...standardRules('volleyball'), bestOf: 3 })).toBe(2);
   expect(awardForfeitScore('chess', standardRules('chess'))).toBe(1);
   expect(awardForfeitScore('hockey', standardRules('hockey'), { walkoverScore: 3 })).toBe(3);
-  for (const s of ['cricket', 'tennis', 'badminton', 'table-tennis', 'pickleball', 'carrom']) expect(awardForfeitScore(s, standardRules(s))).toBeNull();
+  for (const s of ['cricket', 'tennis', 'badminton', 'table-tennis', 'carrom']) expect(awardForfeitScore(s, standardRules(s))).toBeNull();
+  expect(awardForfeitScore('pickleball', standardRules('pickleball'))).toBe(2); // PB-7: USA Pickleball 2026 Rule 22.K (11–0, 11–0)
   expect(awardForfeitScore('tennis', standardRules('tennis'), { walkoverScore: 'straight' })).toBe(2);
 });
 

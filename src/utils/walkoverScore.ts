@@ -39,11 +39,12 @@ export function walkoverScoreFor(sport: string | null | undefined, rules: MatchR
  * Q29 (Dipak, 21 Nov 2026: A) · N-R3C2-7: an AWARDED match with no score typed takes the sport's
  * official forfeit score — the tournament's walkover score first (walkoverScoreFor), else the
  * rulebook's: football 3–0 (its rules), hockey 5–0 (FIH), basketball 20–0 (FIBA Art. 20),
- * volleyball straight sets at 25–0 (FIVB 6.4), chess 1–0 (FIDE). Cricket, tennis, badminton,
- * table tennis, pickleball and carrom have no official forfeit score: null, the organiser types one.
+ * volleyball straight sets at 25–0 (FIVB 6.4), chess 1–0 (FIDE), pickleball every game at its target to 0
+ * (USA Pickleball 2026 Rule 22.K: 11–0, 11–0 — PB-7). Cricket, tennis, badminton, table tennis and carrom
+ * have no official forfeit score: null, the organiser types one.
  * Returned as the settings withWalkoverScore reads.
  */
-const OFFICIAL_FORFEIT: Record<string, number | 'straight'> = { hockey: 5, basketball: 20, volleyball: 'straight' };
+const OFFICIAL_FORFEIT: Record<string, number | 'straight'> = { hockey: 5, basketball: 20, volleyball: 'straight', pickleball: 'straight' }; // PB-7: USA Pickleball 2026 Rule 22.K
 
 export function awardForfeitSettings(sport: string | null | undefined, rules: MatchRules, tournamentSettings?: unknown): Record<string, unknown> | null {
   const base = tournamentSettings && typeof tournamentSettings === 'object' ? (tournamentSettings as Record<string, unknown>) : {};
@@ -90,8 +91,9 @@ export function withWalkoverScore(
   // N-Q070 (launch test plan): a volleyball walkover in straight sets is each set to nil (FIVB: 25–0;
   // the beach 21–0, as VOLLEYBALL_FOR_DIPAK.md), so it counts in the points ratio like a played match.
   const straight = !!tournamentSettings && typeof tournamentSettings === 'object' && (tournamentSettings as { walkoverScore?: unknown }).walkoverScore === 'straight';
-  if (straight && lengthKey(sport) === 'volleyball' && !tieSpecOf(sport, rules)) {
-    const to = rules.target ?? 25;
+  // PB-7 (pickleball, 5 Dec 2026): USA Pickleball 2026 Rule 22.K — a forfeited match is every game at its target to 0 (11–0, 11–0).
+  if (straight && (lengthKey(sport) === 'volleyball' || lengthKey(sport) === 'pickleball') && !tieSpecOf(sport, rules)) {
+    const to = rules.target ?? (lengthKey(sport) === 'pickleball' ? 11 : 25);
     ss[winnerSide] = { ...ss[winnerSide], sets: Array.from({ length: goals }, () => to) };
     ss[loser] = { ...ss[loser], sets: Array.from({ length: goals }, () => 0) };
     ss.walkover_sets = true;

@@ -915,7 +915,7 @@ export const WALKOVER_MAX = Number.MAX_SAFE_INTEGER; // Stage 13 · CR3: no top
 export function walkoverPresetFor(sport: string | null | undefined): number | 'straight' | null {
   switch (sportKeyOf(sport)) {
     case 'basketball': return 20;
-    case 'tabletennis': case 'volleyball': case 'chess': case 'tennis': return 'straight';
+    case 'tabletennis': case 'volleyball': case 'chess': case 'tennis': case 'pickleball': return 'straight'; // PB-7 A (pickleball, 5 Dec 2026)
     default: return null;
   }
 }

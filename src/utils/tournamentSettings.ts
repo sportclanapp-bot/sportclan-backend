@@ -690,7 +690,16 @@ export type Category = {
    */
   bornFrom?: string | null;
   bornTo?: string | null;
+  /**
+   * PB-10 A (Dipak, 4 Dec 2026) · the event's skill level in the players' own
+   * words ("3.5", "4.0+", "Beginner"): players choose their own level; nothing
+   * checks it (SportClan's rating is on another scale). Free text, trimmed.
+   */
+  skillLabel?: string | null;
 };
+
+/** PB-10: a skill label is short text (a text length, not a count). */
+export const SKILL_LABEL_MAX = 40;
 
 /** Stage 12 · CH10: a 'YYYY-MM-DD' that is a real date. */
 export const isIsoDate = (x: unknown): x is string => {
@@ -735,7 +744,7 @@ export function categoryRefusal(c: unknown, sport?: string | null): Refusal | nu
   if (c === undefined || c === null) return null;
   if (typeof c !== 'object' || Array.isArray(c)) return refuse('A category must be an object.');
   const o = c as Record<string, unknown>;
-  const unknown = Object.keys(o).find((k) => !['gender', 'underAge', 'minAge', 'maxRating', 'minRating', 'ageBasis', 'pairAgeMin', 'amateurOnly', 'bornFrom', 'bornTo', 'minWomen'].includes(k));
+  const unknown = Object.keys(o).find((k) => !['gender', 'underAge', 'minAge', 'maxRating', 'minRating', 'ageBasis', 'pairAgeMin', 'amateurOnly', 'bornFrom', 'bornTo', 'minWomen', 'skillLabel'].includes(k));
   if (unknown) return refuse(`“${unknown}” isn’t part of a category.`);
   if (o.ageBasis != null && o.ageBasis !== 'year') return refuse('Ages are on the start date, or by birth year.');
   if (o.gender != null && !['men', 'women', 'mixed'].includes(o.gender as string)) return refuse('A category is men’s, women’s, mixed or open.');
@@ -755,6 +764,8 @@ export function categoryRefusal(c: unknown, sport?: string | null): Refusal | nu
   if (o.bornFrom != null && !isIsoDate(o.bornFrom)) return refuse('“Born on or after” is a date (YYYY-MM-DD).');
   if (o.bornTo != null && !isIsoDate(o.bornTo)) return refuse('“Born on or before” is a date (YYYY-MM-DD).');
   if (o.bornFrom != null && o.bornTo != null && (o.bornFrom as string) > (o.bornTo as string)) return refuse('“Born on or after” can’t be later than “born on or before”.');
+  // PB-10: the skill label — text, up to SKILL_LABEL_MAX characters once trimmed (blank = none).
+  if (o.skillLabel != null && (typeof o.skillLabel !== 'string' || o.skillLabel.trim().length > SKILL_LABEL_MAX)) return refuse(`A skill level is a short label (up to ${SKILL_LABEL_MAX} characters), such as 3.5 or Beginner.`);
   return null;
 }
 
@@ -766,6 +777,7 @@ export function storedCategory(c: Record<string, any> | null | undefined): Categ
   if (c.amateurOnly === true) out.amateurOnly = true; // Stage 9 · T12
   if (c.bornFrom) out.bornFrom = c.bornFrom; // Stage 12 · CH10
   if (c.bornTo) out.bornTo = c.bornTo;
+  if (typeof c.skillLabel === 'string' && c.skillLabel.trim()) out.skillLabel = c.skillLabel.trim().replace(/\s+/g, ' '); // PB-10
   // 7.11: by birth year — only meaningful with an age limit (Stage 9 · T12: or a pair's combined age).
   if (c.ageBasis === 'year' && (out.underAge != null || out.minAge != null || out.pairAgeMin != null)) out.ageBasis = 'year';
   return Object.keys(out).length ? out : null;
@@ -776,6 +788,7 @@ export function categoryLabel(c: Category | null | undefined, sport?: string | n
   if (!c) return null;
   const parts: string[] = [];
   if (c.gender) parts.push(c.gender === 'men' ? 'Men’s' : c.gender === 'women' ? 'Women’s' : 'Mixed');
+  if (c.skillLabel) parts.push(`Skill level ${c.skillLabel}`); // PB-10: self-declared
   // Stage 12 · CH10: a birth date decides when set ("Under 9 · born on or after 1 Jan 2017").
   if (c.underAge != null) parts.push(`Under ${c.underAge}${c.ageBasis === 'year' && !c.bornFrom ? ' (by birth year)' : ''}`);
   if (c.minAge != null) parts.push(`${c.minAge} and over${c.ageBasis === 'year' && !c.bornTo ? ' (by birth year)' : ''}`);

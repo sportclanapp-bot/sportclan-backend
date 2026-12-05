@@ -1507,11 +1507,16 @@ export function rollupTieSpec(
   };
   const split = splitTie(events, spec, (evs, r) => {
     const x = read(evs, r);
+    // F-TN-1 (tennis Phase 2, 5 Dec 2026): a tennis rubber that ended inside a set (retired, time called) keeps that
+    // set's games, as a match does (N-R7-S11) — they were played. A rubber won in full has none in play (0–0).
+    const left = slug === 'tennis' ? x.games : { A: 0, B: 0 };
+    const units = { A: unitsOf(x.sets.A) + left.A, B: unitsOf(x.sets.B) + left.B };
+    const gamesWon = { A: unitsFor(slug, x.sets.A, x.sets.B) + left.A, B: unitsFor(slug, x.sets.B, x.sets.A) + left.B }; // F165: games won beside the points
     // N-R7-S108: a player who retires hands the rubber in play to the other side; the tie goes on.
     const ret = evs.find((e) => e.event_type === 'note' && e.payload?.kind === 'retire');
-    if (ret) { const rs = sideOf(ret.payload); return { winner: rs === 'A' ? 'B' : 'A', retired: rs, sets: x.sets, units: { A: unitsOf(x.sets.A), B: unitsOf(x.sets.B) }, games: { A: unitsFor(slug, x.sets.A, x.sets.B), B: unitsFor(slug, x.sets.B, x.sets.A) } }; }
+    if (ret) { const rs = sideOf(ret.payload); return { winner: rs === 'A' ? 'B' : 'A', retired: rs, sets: x.sets, units, games: gamesWon }; }
     if (slug === 'tennis') tbsByKey.set(r.key, lastTbs); // the last read of a rubber is the one that ended it
-    return { winner: x.winner, sets: x.sets, units: { A: unitsOf(x.sets.A), B: unitsOf(x.sets.B) }, games: { A: unitsFor(slug, x.sets.A, x.sets.B), B: unitsFor(slug, x.sets.B, x.sets.A) } }; // F165: games won beside the points
+    return { winner: x.winner, sets: x.sets, units, games: gamesWon };
   });
   const o = split.outcome;
   const cur = o.finished ? null : read(split.currentEvents, spec.rubbers[split.current] ?? spec.rubbers[0]!);

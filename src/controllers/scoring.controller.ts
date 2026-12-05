@@ -1532,7 +1532,10 @@ export function rollupTieSpec(
     // F-TN-1 (tennis Phase 2, 5 Dec 2026): a tennis rubber that ended inside a set (retired, time called) keeps that
     // set's games, as a match does (N-R7-S11) — they were played. A rubber won in full has none in play (0–0).
     const left = slug === 'tennis' ? x.games : { A: 0, B: 0 };
-    const units = { A: unitsOf(x.sets.A) + left.A, B: unitsOf(x.sets.B) + left.B };
+    // F-PB-4 (pickleball Phase 2, 5 Dec 2026): a pickleball rubber that ended inside a game (retired) keeps that game's points
+    // in its units, as a match does (they were played) — in play is 0–0 once a rubber is won in full. Not games won.
+    const inGame = slug === 'pickleball' ? x.points : { A: 0, B: 0 };
+    const units = { A: unitsOf(x.sets.A) + left.A + inGame.A, B: unitsOf(x.sets.B) + left.B + inGame.B };
     const gamesWon = { A: unitsFor(slug, x.sets.A, x.sets.B) + left.A, B: unitsFor(slug, x.sets.B, x.sets.A) + left.B }; // F165: games won beside the points
     // N-R7-S108: a player who retires hands the rubber in play to the other side; the tie goes on.
     const ret = evs.find((e) => e.event_type === 'note' && e.payload?.kind === 'retire');

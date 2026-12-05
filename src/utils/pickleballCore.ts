@@ -58,11 +58,23 @@ export interface SideOutState {
    * side. Absent on an older state = A in odd games, B in even ones (as before).
    */
   first?: PbSide;
+  /** PB-5 A (pickleball session, 5 Dec 2026): standard time-outs each side has taken in the game in play (USAP 21.A). */
+  to?: { A: number; B: number };
   /** N-SPP1-PKB-1: who won the last point of the game in play. */
   lastPoint?: PbSide | null;
 }
 
 const other = (s: PbSide): PbSide => (s === 'A' ? 'B' : 'A');
+
+/**
+ * PB-5 A (pickleball session, 5 Dec 2026) · USA Pickleball 2026 Rule 21.A: "Two standard time-outs are
+ * allowed per singles player or doubles team for each 11-point and 15-point game and three time-outs for a
+ * 21-point game"; 21.A.5: one minute each. A game to another number: three from 21 up, else two.
+ */
+export function pbTimeoutsPerGame(target: number): number {
+  return target >= 21 ? 3 : 2;
+}
+export const PB_TIMEOUT_SECONDS = 60;
 
 /** Who serves first in game n: A, then alternating game by game. */
 function firstServer(game: number): PbSide {
@@ -167,6 +179,14 @@ export function sideOutForfeitGame(s: SideOutState, offender: PbSide, opts: Side
   return addPoint({ ...s, cur: { [to]: Math.max(opts.target, 0) - 1, [offender]: 0 } as { A: number; B: number } }, to, { ...opts, winBy2: false });
 }
 
+/** PB-5 A: a standard time-out for `side` — counted against its game's allowance; one past it (a stale phone, a replay) counts nothing. */
+export function sideOutTimeout(s: SideOutState, side: PbSide, opts: SideOutOpts): SideOutState {
+  if (s.winner || s.level) return s;
+  const to = s.to ?? { A: 0, B: 0 };
+  if (to[side] >= pbTimeoutsPerGame(opts.target)) return s;
+  return { ...s, to: { ...to, [side]: to[side] + 1 } };
+}
+
 /** The scorer's correction: the other side is serving. */
 export function sideOutSwap(s: SideOutState): SideOutState {
   if (s.winner) return s;
@@ -183,6 +203,7 @@ export function sideOutReplay(
   for (const e of events) {
     const p = (e.payload ?? {}) as { team_side?: unknown; kind?: unknown };
     if (e.event_type === 'serve_swap') s = sideOutSwap(s);
+    else if (e.event_type === 'timeout') s = sideOutTimeout(s, p.team_side === 'B' ? 'B' : 'A', opts); // PB-5 A
     else if (e.event_type === 'note' && p.kind === 'point_off') s = afterTime(sideOutPointOff(s, p.team_side === 'B' ? 'B' : 'A')); // Stage 11 · PB6 (N-R7-S51: after time, the side now ahead wins)
     else if (e.event_type === 'note' && p.kind === 'game_forfeit') s = afterTime(sideOutForfeitGame(s, p.team_side === 'B' ? 'B' : 'A', opts));
     else if (e.event_type === 'note' && p.kind === 'buzzer') s = sideOutCallTime(s, opts); // Stage 11 · PB9

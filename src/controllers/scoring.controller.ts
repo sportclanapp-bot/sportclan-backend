@@ -34,7 +34,7 @@ import { gameShootout, shootoutKicksOf, shootoutProblem } from '../utils/shootou
 import { BASKETBALL_STAT_KEYS, goalHowFor, DOUBLES_PLAYERS, RALLY_TIMED, carromOptsOf, conductLadder, doublesLineupProblem, gamesWinner, ladderStepDef, rulesOf, setConfigOf, standardRules, tennisOptsOf, tieSpecOf, winsToWin, type MatchRules, expediteCutoff, expediteTooLate, chessPhysicalClock, chessSpeedOf } from '../utils/matchRules';
 import { boardPointsFor, boardWhite, splitTie, tieNeed, unitsFor, unitsOf, type RubberResult, type TieRubber, type TieSpec } from '../utils/tieCore';
 import { trumpsFor } from '../utils/tieTrumps';
-import { sideOutReplay } from '../utils/pickleballCore';
+import { pbTimeoutsPerGame, sideOutReplay } from '../utils/pickleballCore';
 import { takesSideOutRally, tieHasTimedMatch } from '../utils/sideOutRally';
 import { CRICKET_EXTRA_TYPES, isKnownWicketType, ruleOffWicketRefusal } from '../utils/cricketEventTypes';
 import { chessPenaltySeconds, isValidChessReason } from '../utils/chessRules';
@@ -783,6 +783,28 @@ export async function validateScoringEvent(
       const from = spec ? (rollupTieSpec('tabletennis', rules, spec, evs, sideOfP).ends.at(-1) ?? -1) + 1 : 0; // the rubber in play
       if (evs.slice(from).some((e) => e.event_type === 'timeout' && sideOfP(e.payload) === side)) {
         return refuse(409, { error: 'Each side has one time-out in a match.', code: 'TIMEOUT_USED' });
+      }
+    }
+    // PB-5 A (pickleball, 5 Dec 2026): USA Pickleball 2026 Rule 21.A — two standard time-outs a side a game (three
+    // in a game to 21). One past the game's allowance is refused (a stale phone, a replay); a team tie's matches
+    // are counted by the pad's engine (which ignores one past it).
+    if (slug === 'pickleball') {
+      const rules = rulesOf('pickleball', match);
+      if (!tieSpecOf('pickleball', rules)) {
+        const sideOfP = (p: any): 'A' | 'B' => (p?.team_side === 'B' ? 'B' : 'A');
+        const side = sideOfP(payload);
+        const evs = ((await matchEventsAll(match.id, 'event_type, payload')) ?? []) as Array<{ event_type: string; payload: any }>;
+        const cfg = setConfigOf(rules);
+        const allowed = pbTimeoutsPerGame(cfg.target);
+        let used = 0;
+        if (rules.scoring === 'sideout') {
+          used = sideOutReplay(evs, { target: cfg.target, winBy2: cfg.winBy2, maxGames: cfg.maxSets, doubles: rules.players === DOUBLES_PLAYERS, ...(cfg.allGames ? { allGames: true } : {}) }).to?.[side] ?? 0;
+        } else {
+          const gamesDone = (xs: typeof evs) => rollupSets(cfg, xs, sideOfP).setScoresA.length;
+          const now = gamesDone(evs);
+          used = evs.reduce((n, e, i) => n + (e.event_type === 'timeout' && sideOfP(e.payload) === side && gamesDone(evs.slice(0, i)) === now ? 1 : 0), 0);
+        }
+        if (used >= allowed) return refuse(409, { error: `Each side has ${allowed} time-outs a game.`, code: 'TIMEOUT_USED' });
       }
     }
   }

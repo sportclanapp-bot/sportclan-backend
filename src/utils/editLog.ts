@@ -91,7 +91,7 @@ export function describeEvent(type: string | null | undefined, p: P | null | und
     case 'red_card': return `red card — ${who ? `${who}, ` : ''}${team}`;
     case 'card': return `${CARD[String(x.kind)] ?? 'card'} — ${who ? `${who}, ` : ''}${team}`;
     case 'sub': return `substitution (${team})`;
-    case 'timeout': return ctx.sport === 'tabletennis' ? `${team} time-out` : `${team} timeout`; // TD-1 review: ITTF's word (table tennis only)
+    case 'timeout': return ctx.sport === 'tabletennis' || ctx.sport === 'pickleball' ? `${team} time-out` : `${team} timeout`; // PB-5 A: USA Pickleball's word too // TD-1 review: ITTF's word (table tennis only)
     case 'period_change': return x.kind === 'halftime' ? 'half-time' : x.kind === 'extra_time' ? 'extra time' : x.kind === 'et_half' ? 'extra-time half-time' : 'end of period';
     // Chess
     case 'move': return `${x.side === 'B' ? 'Black' : 'White'} move`;

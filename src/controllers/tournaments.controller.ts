@@ -6599,8 +6599,22 @@ export function gamesText(ss: { A?: { sets?: unknown; points?: unknown }; B?: { 
   const rub = (ss as { rubbers?: unknown } | null | undefined)?.rubbers;
   if (Array.isArray(rub) && rub.length) return (rub as Array<{ label?: string; key?: string; A?: unknown; B?: unknown }>).map((r) => `${r.label ?? r.key ?? 'Rubber'} ${Number(r.A ?? 0)}–${Number(r.B ?? 0)}`).join(', ');
   const pa = Number(ss?.A?.points ?? 0), pb = Number(ss?.B?.points ?? 0);
-  const open = Number.isFinite(pa) && Number.isFinite(pb) && pa + pb > 0 ? `${pa}–${pb} (${ss?.retired ? 'ret.' : 'unfinished'})` : null;
-  const games = [...a.map((x, i) => `${Number(x)}–${Number(b[i])}`), ...(open ? [open] : [])];
+  // F-TN-7 (tennis phone kit TN-131): tennis keeps each set's tiebreak (`set_tiebreaks`, aligned with the sets) — a set
+  // "7–6(5)" (the loser's points), a match tiebreak "[10–7]" (stored as a 1–0 set) — and its unfinished set counts games.
+  const tbs = (ss as { set_tiebreaks?: unknown } | null | undefined)?.set_tiebreaks;
+  const tennis = Array.isArray(tbs) || (ss?.A as { games?: unknown } | undefined)?.games !== undefined;
+  const ga = Number((ss?.A as { games?: unknown } | undefined)?.games ?? 0), gb = Number((ss?.B as { games?: unknown } | undefined)?.games ?? 0);
+  const [oa, ob] = tennis ? [ga, gb] : [pa, pb];
+  const live = tennis ? ga + gb > 0 || pa + pb > 0 : pa + pb > 0;
+  const open = Number.isFinite(oa) && Number.isFinite(ob) && live ? `${oa}–${ob} (${ss?.retired ? 'ret.' : 'unfinished'})` : null;
+  const setText = (x: unknown, i: number): string => {
+    const sa = Number(x), sb = Number(b[i]);
+    const tb = Array.isArray(tbs) ? (tbs[i] as { A?: unknown; B?: unknown } | null | undefined) : null;
+    if (!tennis || !tb || !Number.isFinite(Number(tb.A)) || !Number.isFinite(Number(tb.B))) return `${sa}–${sb}`;
+    if (sa + sb === 1) return `[${Number(tb.A)}–${Number(tb.B)}]`;
+    return `${sa}–${sb}(${Math.min(Number(tb.A), Number(tb.B))})`;
+  };
+  const games = [...a.map(setText), ...(open ? [open] : [])];
   return games.length ? games.join(', ') : null;
 }
 

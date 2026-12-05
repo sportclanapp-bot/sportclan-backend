@@ -218,22 +218,22 @@ export function tennisDue(s: TennisScore, ballChange = false): { notice?: string
   const parts: string[] = [];
   let breakSeconds: number | undefined;
   const n = s.points.A + s.points.B;
-  if (s.tiebreak) {
+  const inSet = s.games.A + s.games.B;
+  const last = s.sets[s.sets.length - 1];
+  if (n === 0 && inSet === 0 && last) {
+    // A set just ended — F-TN-2: a match tiebreak in place of the deciding set too: a set break, changing ends if its games were odd.
+    parts.push((last.A + last.B) % 2 === 1 ? 'Set break · change ends' : 'Set break');
+    breakSeconds = 120;
+  } else if (s.tiebreak) {
     if (n > 0 && n % 6 === 0) parts.push('Change ends');
-  } else if (n === 0) {
-    const inSet = s.games.A + s.games.B;
-    const last = s.sets[s.sets.length - 1];
-    if (inSet === 0 && last) {
-      // A set just ended: a set break, changing ends if its games were odd.
-      parts.push((last.A + last.B) % 2 === 1 ? 'Set break · change ends' : 'Set break');
-      breakSeconds = 120;
-    } else if (inSet % 2 === 1) {
-      if (inSet === 1) parts.push('Change ends · no break');
-      else { parts.push('Change ends'); breakSeconds = 90; }
-    }
-    const g = tennisGamesPlayed(s);
-    if (ballChange && g > 0 && (g === 5 || (g > 5 && (g - 5) % 9 === 0))) parts.push('new balls');
+  } else if (n === 0 && inSet % 2 === 1) {
+    if (inSet === 1) parts.push('Change ends · no break');
+    else { parts.push('Change ends'); breakSeconds = 90; }
   }
+  // The 7/9 rule — F-TN-2 (ITF): a change due as a tiebreak starts waits for the start of the next set's second game.
+  const g = tennisGamesPlayed(s);
+  const due = (x: number) => x === 5 || (x > 5 && (x - 5) % 9 === 0);
+  if (ballChange && n === 0 && !s.tiebreak && g > 0 && (due(g) || (inSet === 1 && !!last?.tiebreak && due(g - 2)))) parts.push('new balls');
   if (!parts.length) return {};
   const notice = parts.join(' · ') + (breakSeconds ? ` · ${breakSeconds} seconds` : '');
   return { notice: notice.charAt(0).toUpperCase() + notice.slice(1), ...(breakSeconds ? { breakSeconds } : {}) };

@@ -51,6 +51,13 @@ export interface SideOutState {
   level?: boolean;
   /** N-SPP1-PKB-2 (launch test plan): rallies played in the game in play (a side out is one). */
   rallies?: number;
+  /**
+   * F-PB-2 (pickleball session, 5 Dec 2026; USA Pickleball 2026 Rule 21.F.2: the sides change initial
+   * service for the next game): the side that served first in the game in play. A SWAP SERVER before
+   * the game's first rally changes it (the toss went the other way); the next game opens with the other
+   * side. Absent on an older state = A in odd games, B in even ones (as before).
+   */
+  first?: PbSide;
   /** N-SPP1-PKB-1: who won the last point of the game in play. */
   lastPoint?: PbSide | null;
 }
@@ -92,7 +99,8 @@ function addPoint(s: SideOutState, side: PbSide, opts: SideOutOpts): SideOutStat
   const need = Math.floor(opts.maxGames / 2) + 1;
   if (opts.allGames ? won.A + won.B >= opts.maxGames : won[w] >= need) return { ...s, cur: { A: 0, B: 0 }, games, won, winner: won.A > won.B ? 'A' : 'B' };
   const game = s.game + 1;
-  return { cur: { A: 0, B: 0 }, games, won, game, server: firstServer(game), serverNum: opts.doubles ? 2 : 1, winner: null };
+  const first = other(s.first ?? firstServer(s.game)); // F-PB-2: Rule 21.F.2
+  return { cur: { A: 0, B: 0 }, games, won, game, server: first, first, serverNum: opts.doubles ? 2 : 1, winner: null };
 }
 
 export function sideOutRally(s: SideOutState, winner: PbSide, opts: SideOutOpts): SideOutState {
@@ -162,7 +170,8 @@ export function sideOutForfeitGame(s: SideOutState, offender: PbSide, opts: Side
 /** The scorer's correction: the other side is serving. */
 export function sideOutSwap(s: SideOutState): SideOutState {
   if (s.winner) return s;
-  return { ...s, server: other(s.server) };
+  // F-PB-2: before the game's first rally the swap says who serves first in this game (the next game opens with the other side).
+  return { ...s, server: other(s.server), ...(s.rallies ? {} : { first: other(s.server) }) };
 }
 
 /** Replay a match's events. */

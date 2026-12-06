@@ -47,6 +47,20 @@ export async function correctionEditor(match: { id: string; tournament_id?: stri
   return seesCorrection(match.tournament_id, userId);
 }
 
+/**
+ * PB-135 (pickleball R1-2, 6 Dec 2026): whether the open correction's match was scored on the pad — its snapshot holds
+ * balls (only the first is read). Then every ball undone leaves a 0–0 match to score again; a typed result (no balls)
+ * keeps its stored score. A failed read says no (the old score stands: the point is refused, nothing stored wrongly).
+ */
+export async function correctionHadBalls(matchId: string): Promise<boolean> {
+  try {
+    const { data, error } = await supabase.from('tournament_changes').select('first:before->events->0')
+      .eq('kind', 'result_correction').eq('match_id', matchId).is('closed_at', null).limit(1).maybeSingle();
+    if (error) return false;
+    return (data as { first?: unknown } | null)?.first != null;
+  } catch { return false; }
+}
+
 /** The balls as they stood, for a viewer who isn't an organiser, while the match is being corrected (else null). */
 export async function correctionEventsFor(matchId: string, viewerId: string | null | undefined): Promise<Array<Record<string, any>> | null> {
   try {

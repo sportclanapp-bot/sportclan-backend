@@ -16,7 +16,7 @@ import { scorePush, quarterPush, matchStartPush } from '../utils/scorePush';
 import { sanitizeError } from '../utils/response';
 import { normalizeClientKey } from '../utils/idempotency';
 import { notifyUsers } from '../utils/notify';
-import { correctionEditor, correctionEventsFor, isBeingCorrected } from '../utils/correctionMask'; // audit D3
+import { correctionEditor, correctionEventsFor, correctionHadBalls, isBeingCorrected } from '../utils/correctionMask'; // audit D3 · PB-135
 import { INT_MAX, PG_INT_MAX, isTerminalMatchStatus } from '../utils/validation';
 import { canOfficiateMatch, canDefault } from '../utils/tournamentAuth';
 import { isSportInactive } from '../utils/sports';
@@ -130,7 +130,9 @@ export async function authorizeScorer(matchId: string, userId: string, deviceId?
   }  // Audit D3 v2: its organiser correcting a finished match scores it as the live match it is being corrected into —
   // the checks (bowler quota, decided, super over…) read the score from the corrected balls, not the frozen one
   if (isTerminalMatchStatus(match.status) && !(match as { voided_at?: string | null }).voided_at && (await correctionEditor(match as never, userId))) {
-    const fresh = await recomputeSummary(matchId, { persist: false }).catch(() => null);
+    // PB-135: every ball undone → the empty log is the score (as an undo on a live match) when the match was scored on
+    // the pad; read only then. Before, the old finished score stood and the first corrected point was refused (decided).
+    const fresh = await recomputeSummary(matchId, { persist: false, emptyMeansZero: () => correctionHadBalls(matchId) }).catch(() => null);
     Object.assign(match, { status: 'live', winner_team_id: null, ...(fresh ? { score_summary: fresh } : {}) });
   }
 
@@ -1979,7 +1981,7 @@ export function aggregatePlayers(slug: string, events: { event_type: string; pay
  */
 export async function recomputeSummary(
   matchId: string,
-  opts: { persist?: boolean; emptyMeansZero?: boolean; force?: boolean } = {},
+  opts: { persist?: boolean; emptyMeansZero?: boolean | (() => Promise<boolean>); force?: boolean } = {}, // PB-135: or asked only when the log is empty
 ): Promise<Record<string, any> | null> {
   // The match and its events are independent reads — fetched together, and the
   // sport comes from the process cache: this runs on EVERY scoring event and at
@@ -2008,7 +2010,7 @@ export async function recomputeSummary(
   // the last one away (B06-F2): then the empty log IS the score, and keeping the
   // old summary left Home's live card on "Game 1 1-0" with nothing scored.
   const events = eventRows ?? [];
-  if (events.length === 0 && !opts.emptyMeansZero) return existing;
+  if (events.length === 0 && !(typeof opts.emptyMeansZero === 'function' ? await opts.emptyMeansZero() : opts.emptyMeansZero)) return existing;
 
   const A: Record<string, any> = { score: 0 };
   const B: Record<string, any> = { score: 0 };

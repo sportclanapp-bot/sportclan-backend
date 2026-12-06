@@ -1376,6 +1376,9 @@ function setWon(
   return null;
 }
 
+/** F-PB-4 / QUEUE 4b (AD-56): the rally tie sports whose rubber retired inside a game keeps that game's points in its units. */
+export const RALLY_TIE_SPORTS: ReadonlySet<string> = new Set(['badminton', 'tabletennis', 'pickleball']);
+
 /**
  * Replay rally/carrom score events into sets.
  *
@@ -1534,7 +1537,8 @@ export function rollupTieSpec(
     const left = slug === 'tennis' ? x.games : { A: 0, B: 0 };
     // F-PB-4 (pickleball Phase 2, 5 Dec 2026): a pickleball rubber that ended inside a game (retired) keeps that game's points
     // in its units, as a match does (they were played) — in play is 0–0 once a rubber is won in full. Not games won.
-    const inGame = slug === 'pickleball' ? x.points : { A: 0, B: 0 };
+    // QUEUE 4b (AD-56, Dipak 6 Dec 2026): every rally tie sport — badminton and table tennis too.
+    const inGame = RALLY_TIE_SPORTS.has(slug) ? x.points : { A: 0, B: 0 };
     const units = { A: unitsOf(x.sets.A) + left.A + inGame.A, B: unitsOf(x.sets.B) + left.B + inGame.B };
     const gamesWon = { A: unitsFor(slug, x.sets.A, x.sets.B) + left.A, B: unitsFor(slug, x.sets.B, x.sets.A) + left.B }; // F165: games won beside the points
     // N-R7-S108: a player who retires hands the rubber in play to the other side; the tie goes on.

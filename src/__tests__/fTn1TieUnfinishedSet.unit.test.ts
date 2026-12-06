@@ -55,11 +55,11 @@ test('a rubber played to its end is unchanged: its sets’ games only (6–4, 7�
   expect(t.results.map((r) => [r.key, r.winner, r.unitsA, r.unitsB])).toEqual([['MS', 'A', 13, 10]]);
 });
 
-test('other sports unchanged: a badminton rubber retired inside a game keeps its units as before (its game in play not added)', () => {
+test('a badminton rubber retired inside a game: its game in play counts in points, never as tennis games (QUEUE 4b, AD-56)', () => {
   const spec: TieSpec = { rubbers: [S('S1', 'Singles 1'), S('S2', 'Singles 2'), S('S3', 'Singles 3')], win: 'games' };
   const br = { ...standardRules('badminton'), bestOf: 3, tie: spec };
   const ten = (s: 'A' | 'B', n: number) => Array.from({ length: n }, () => pt(s));
   const t = rollupTieSpec('badminton', br, spec, [...ten('A', 21), ...ten('B', 13), ...ten('A', 10), retire('A')], side);
-  // pinned from the code before F-TN-1 (S2 retired with no game finished: 0–0)
-  expect(t.results.map((r) => [r.key, r.winner, r.unitsA, r.unitsB])).toEqual([['S1', 'A', 30, 13], ['S2', 'B', 0, 0]]);
+  // S1 15–0, 15–13; S2 retired at 1–0 inside game 1. Before QUEUE 4b (AD-56, Dipak 6 Dec 2026) the 1–0 was dropped (0–0).
+  expect(t.results.map((r) => [r.key, r.winner, r.unitsA, r.unitsB])).toEqual([['S1', 'A', 30, 13], ['S2', 'B', 1, 0]]);
 });

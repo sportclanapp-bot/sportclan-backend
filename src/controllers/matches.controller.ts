@@ -91,7 +91,7 @@ import { timelineBoardIndex } from '../utils/chessTimelineBoard'; // N-R7-S114
 import { hasTrump, trumpsFor } from '../utils/tieTrumps';
 import { CRICKET_OVERS } from '../utils/cricketRules';
 import { allOutBySide, cricketFormatOf, isOfferedOvers, cricketStage, chaseBalls, awardAllowed, isBallOfOver, isDismissal, penaltyRunsOf, validSuperOver, superOverWinner, superOverResultText, superOverPlayedText, tieFallbackText, boundariesOf, type SuperOverState, type TieFallback, typedScoreRefusal, typedScoreWinner, typedOversToBalls, type UnfinishedEnd } from '../utils/cricketRules';
-import { withRetirementSets, withWalkoverScore } from '../utils/walkoverScore';
+import { withPickleballRulebookGames, withRetirementSets, withWalkoverScore } from '../utils/walkoverScore';
 import { shootoutApplies, shootoutKicksOf, shootoutProblem, shootoutWinner, shootoutResultText } from '../utils/shootoutRules';
 
 // U-13: moved to utils/viewerCanPlay (F-24: availability answers use it too).
@@ -4528,7 +4528,11 @@ export async function completeMatch(req: Request, res: Response) {
           .from('match_events')
           .select('id', { count: 'exact', head: true })
           .eq('match_id', id);
-        if (!scoredEvents) Object.assign(ss, submittedSummary);
+        if (!scoredEvents) {
+          Object.assign(ss, submittedSummary);
+          // AD-58: a newly typed score replaces any rulebook record of an earlier result (recorded again below if it is one)
+          if (!('played_games' in submittedSummary)) { delete ss.played_games; delete ss.rulebook_games; }
+        }
       }
       // Audit #81/#87: a match between registered teams stores no names (they're
       // attached when read), so its result read "Team A won by walkover".
@@ -4662,6 +4666,8 @@ export async function completeMatch(req: Request, res: Response) {
       // result, and override the score-derived text ("… won by 0 runs") with the
       // forfeit label. winner_team_id is always present on a walkover → winnerSide
       // is set here.
+      // AD-58: only a retirement or a default carries a pickleball rulebook record (a corrected result drops it).
+      if (!(retired || defaulted)) { delete ss.played_games; delete ss.rulebook_games; }
       if (defaulted && derivedSide) {
         // Stage 9 · T9: the score at the default stays; the result says who was defaulted.
         const dSide: 'A' | 'B' = sideDefault ? defaultedSideIn! : defaultedTeamId === match.team_a_id ? 'A' : 'B';
@@ -4669,6 +4675,7 @@ export async function completeMatch(req: Request, res: Response) {
         ss.defaulted = { team_id: sideDefault ? null : defaultedTeamId, side: dSide, ...(walkover_reason ? { reason: String(walkover_reason).slice(0, 200) } : {}) };
         ss.result = `${derivedSide === 'A' ? aName : bName} won (${dName} ${conductWords(slug).outPast})`; // tennis defaulted; DQ / forfeit elsewhere
         resultForNotice = ss.result;
+        Object.assign(ss, withPickleballRulebookGames(slug, rulesOf(slug, match), ss, derivedSide, 'defaulted')); // AD-58: USA Pickleball 22.K (11–0, 11–0)
       } else if (retired && derivedSide) {
         // Badminton gap 6: the score at retirement stays; the result says who retired.
         const rSide: 'A' | 'B' = sideRetire ? retiredSideIn! : retiredTeamId === match.team_a_id ? 'A' : 'B';
@@ -4676,6 +4683,7 @@ export async function completeMatch(req: Request, res: Response) {
         ss.retired = { team_id: (rSide === 'A' ? match.team_a_id : match.team_b_id) ?? null, side: rSide, ...(walkover_reason ? { reason: String(walkover_reason).slice(0, 200) } : {}) };
         ss.result = `${derivedSide === 'A' ? aName : bName} won (${rName} retired)`;
         Object.assign(ss, withRetirementSets(slug, rulesOf(slug, match), ss, derivedSide)); // Q52 + Q65: volleyball 2–2 → 3–2 (FIVB)
+        Object.assign(ss, withPickleballRulebookGames(slug, rulesOf(slug, match), ss, derivedSide, 'retired')); // AD-58: USA Pickleball 23.A.4
         resultForNotice = ss.result;
       } else if (walkover && derivedSide) {
         ss.walkover = true;

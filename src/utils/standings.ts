@@ -110,6 +110,8 @@ export type PointsModel = {
   /** Stage 16 · HK1: a level match decided by a shoot-out / super over — winner's and loser's points (null = as a win / loss). */
   shootoutWin?: number | null;
   shootoutLoss?: number | null;
+  /** 4b-TT-1 (ITTF 3.7.5.1): the loser's points for a match it retired from or was defaulted in (null = as a loss). */
+  unfinishedLoss?: number | null;
 };
 export const DEFAULT_POINTS: PointsModel = { win: 3, draw: 1, loss: 0 };
 export const CHESS_POINTS: PointsModel = { win: 1, draw: 0.5, loss: 0 };
@@ -434,7 +436,22 @@ export function decidedByTieBreak(m: GMatch): boolean {
   return sos.length > 0 && !!sos[sos.length - 1]?.winner;
 }
 
+/**
+ * 4b-TT-1 (table tennis 4b re-audit, 6 Dec 2026): a match its loser didn't finish — retired, or defaulted during play
+ * (completeMatch marks the summary `retired` / `defaulted`; a team tie's retired rubber isn't the tie's). ITTF 3.7.5.1:
+ * "0 for a loss in an unplayed or unfinished match" — the template's `unfinishedLoss`, when it has one.
+ */
+function endedUnfinished(m: GMatch): boolean {
+  const ss: any = m.score_summary ?? {};
+  return !!ss.retired || !!ss.defaulted;
+}
+
 function resultPoints(m: GMatch, pts: PointsModel, winnerScore: number, loserScore: number): [number, number] {
+  const base = resultPointsAsPlayed(m, pts, winnerScore, loserScore);
+  return pts.unfinishedLoss != null && !isWalkover(m) && endedUnfinished(m) ? [base[0], pts.unfinishedLoss] : base;
+}
+
+function resultPointsAsPlayed(m: GMatch, pts: PointsModel, winnerScore: number, loserScore: number): [number, number] {
   // Stage 16 · HK1: the organiser's points for a tie-break win / loss (blank = as a win / loss, as before).
   if ((pts.shootoutWin != null || pts.shootoutLoss != null) && !isWalkover(m) && decidedByTieBreak(m)) {
     return [pts.shootoutWin ?? pts.win, pts.shootoutLoss ?? pts.loss];

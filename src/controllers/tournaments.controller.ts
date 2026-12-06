@@ -6589,7 +6589,7 @@ export async function nextBoxRound(req: Request, res: Response) {
 }
 
 /** BD-3 · a game sport's games, A–B, from the score summary's per-side game scores ("21–15, 19–21"); null when none. */
-export function gamesText(ss: { A?: { sets?: unknown; points?: unknown }; B?: { sets?: unknown; points?: unknown }; retired?: unknown; rubbers?: unknown } | null | undefined): string | null {
+export function gamesText(ss: { A?: { sets?: unknown; points?: unknown }; B?: { sets?: unknown; points?: unknown }; retired?: unknown; rubbers?: unknown; rulebook_games?: unknown } | null | undefined): string | null {
   const a = Array.isArray(ss?.A?.sets) ? (ss!.A!.sets as unknown[]) : null;
   const b = Array.isArray(ss?.B?.sets) ? (ss!.B!.sets as unknown[]) : null;
   if (!a || !b || a.length !== b.length) return null;
@@ -6615,7 +6615,9 @@ export function gamesText(ss: { A?: { sets?: unknown; points?: unknown }; B?: { 
     return `${sa}–${sb}(${Math.min(Number(tb.A), Number(tb.B))})`;
   };
   const games = [...a.map(setText), ...(open ? [open] : [])];
-  return games.length ? games.join(', ') : null;
+  // AD-58 (pickleball audit R1-1): a pickleball retirement / conduct forfeit recorded by the rulebook has no game in play — say how it ended
+  const how = !open && ss?.rulebook_games ? (ss.retired ? ' (ret.)' : ' (def.)') : '';
+  return games.length ? `${games.join(', ')}${how}` : null;
 }
 
 /** R1 run F-R1-13 · "73/4 (10)" / "41/7 (5.2)" for each innings that has runs (balls → overs). */

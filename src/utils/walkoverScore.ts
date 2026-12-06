@@ -10,7 +10,8 @@
  * the games / sets a win takes in the fixture's length (3–0 in a best of 5,
  * 2–0 in a best of 3) and 1–0 in chess.
  */
-import { tieSpecOf, walkoverGoalsOf, type MatchRules } from './matchRules';
+import { setConfigOf, tieSpecOf, walkoverGoalsOf, type MatchRules } from './matchRules';
+import { pbForfeitGames, pbRetirementGames, type PbGameRules } from './pickleballCore';
 import { tieNeed } from './tieCore';
 import { bestOfFor, lengthKey, winsNeeded } from './matchLength';
 
@@ -125,6 +126,51 @@ export function withRetirementSets(
   ss[winnerSide] = { ...(ss[winnerSide] ?? {}), score: need };
   if (ss.team_a_score != null || ss.team_b_score != null) { ss.team_a_score = winnerSide === 'A' ? need : lost; ss.team_b_score = winnerSide === 'B' ? need : lost; }
   ss.retirement_sets = { [winnerSide]: need - won };
+  return ss;
+}
+
+/**
+ * AD-58 (pickleball audit R1-1, 6 Dec 2026): a pickleball match that ends in a retirement or a conduct
+ * match forfeit (a default) is recorded the USA Pickleball 2026 way — a retirement by Rule 23.A.4 (games
+ * completed kept; the game in progress: the retiring side's actual score, the opponent a winning score;
+ * games not played target–0), a default by Rule 22.K (every game the opponent needs at target–0; the
+ * games played in this match are not kept). The game in progress is then recorded (points 0–0); games
+ * won follow the recorded games; the score as played is kept under `played_games`. Not a team tie (a
+ * rubber retired inside a tie is recorded by rollupTieSpec). The same summary in gives the same out
+ * (an already-recorded one is unchanged), so a correction that re-completes the match is safe.
+ * Easy to change: return `summary` here (the app reads whatever the server stores).
+ */
+export function withPickleballRulebookGames(
+  sport: string | null | undefined,
+  rules: MatchRules,
+  summary: Record<string, any>,
+  winnerSide: 'A' | 'B',
+  how: 'retired' | 'defaulted',
+): Record<string, any> {
+  if (lengthKey(sport) !== 'pickleball' || tieSpecOf(sport, rules) || summary.tie || Array.isArray(summary.rubbers)) return summary;
+  const cfg = setConfigOf(rules);
+  const r: PbGameRules = { target: cfg.target, winBy2: cfg.winBy2, maxGames: cfg.maxSets, ...(cfg.allGames ? { allGames: true } : {}) };
+  const num = (v: unknown) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0);
+  const setsOf = (k: 'A' | 'B') => (Array.isArray(summary[k]?.sets) ? (summary[k].sets as unknown[]).map(num) : []);
+  const sets = { A: setsOf('A'), B: setsOf('B') };
+  const n = Math.min(sets.A.length, sets.B.length);
+  sets.A.length = n; sets.B.length = n;
+  const inPlay = { A: num(summary.A?.points), B: num(summary.B?.points) };
+  // A score typed with the result (no rallies) has the game in progress as its last game: a game nobody has won yet.
+  const lead = r.winBy2 ? 2 : 1;
+  const done = (a: number, b: number) => (a >= r.target && a - b >= lead) || (b >= r.target && b - a >= lead);
+  if (inPlay.A + inPlay.B === 0 && n > 0 && !done(sets.A[n - 1]!, sets.B[n - 1]!)) {
+    inPlay.A = sets.A.pop()!; inPlay.B = sets.B.pop()!;
+  }
+  const loser = winnerSide === 'A' ? 'B' : 'A';
+  const g = how === 'retired' ? pbRetirementGames(sets, inPlay, loser, r) : pbForfeitGames(loser, r);
+  const won = (k: 'A' | 'B') => g[k].filter((v, i) => v > (g[k === 'A' ? 'B' : 'A'][i] ?? 0)).length;
+  const ss = { ...summary };
+  if (!ss.played_games) ss.played_games = { A: { sets: summary.A?.sets ?? [], points: summary.A?.points ?? 0 }, B: { sets: summary.B?.sets ?? [], points: summary.B?.points ?? 0 } };
+  ss.A = { ...(ss.A ?? {}), sets: g.A, points: 0, score: won('A') };
+  ss.B = { ...(ss.B ?? {}), sets: g.B, points: 0, score: won('B') };
+  if (ss.team_a_score != null || ss.team_b_score != null) { ss.team_a_score = won('A'); ss.team_b_score = won('B'); }
+  ss.rulebook_games = how === 'retired' ? 'usap_23a4' : 'usap_22k';
   return ss;
 }
 

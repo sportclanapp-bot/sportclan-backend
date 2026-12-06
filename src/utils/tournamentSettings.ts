@@ -48,6 +48,12 @@ export type PointsTemplate = {
    */
   shootoutWin?: number | null;
   shootoutLoss?: number | null;
+  /**
+   * 4b-TT-1 (table tennis 4b re-audit, 6 Dec 2026): the loser's points for a match it didn't finish — it retired, or
+   * was defaulted during play. null = scored like any loss (as before; every tournament made before this keeps that).
+   * ITTF 3.7.5.1: 0 (table tennis's preset, new tournaments).
+   */
+  unfinishedLoss?: number | null;
 };
 
 const tpl = (win: number, draw: number, loss: number, extra: Partial<PointsTemplate> = {}): PointsTemplate => ({
@@ -78,7 +84,7 @@ export const DRAW_SPORTS = new Set(['cricket', 'football', 'hockey', 'chess']);
  * - football / hockey: 3 / 1 / 0;
  * - basketball: FIBA 2 a win, 1 a loss, 0 a forfeit;
  * - volleyball: FIVB 3–0 or 3–1 → 3 / 0, 3–2 → 2 / 1;
- * - table tennis: ITTF 2 a win, 1 a loss, 0 a walkover;
+ * - table tennis: ITTF 2 a win, 1 a loss, 0 a walkover or an unfinished match (retired / defaulted — ITTF 3.7.5.1);
  * - badminton / tennis / pickleball / carrom: ranked on matches won, 1 / 0;
  * - chess: 1 / ½ / 0, a forfeit 0.
  * Sports with no draws carry a draw halfway between win and loss; it is only
@@ -89,7 +95,7 @@ export function pointsPresetFor(sport: string | null | undefined): PointsTemplat
     case 'cricket': return tpl(2, 1, 0, { noResult: 1 });
     case 'basketball': return tpl(2, 1.5, 1, { walkoverLoss: 0 });
     case 'volleyball': return tpl(3, 1.5, 0, { sets: { straight: [3, 0], decider: [2, 1] } });
-    case 'tabletennis': return tpl(2, 1.5, 1, { walkoverLoss: 0 });
+    case 'tabletennis': return tpl(2, 1.5, 1, { walkoverLoss: 0, unfinishedLoss: 0 }); // 4b-TT-1: ITTF 3.7.5.1
     case 'badminton': case 'tennis': case 'pickleball': case 'carrom': return tpl(1, 0.5, 0);
     case 'chess': return tpl(1, 0.5, 0, { walkoverLoss: 0 });
     // Stage 16 · HK1: FIH's 3 / 2 / 1 / 0 — a shoot-out win 2, a shoot-out loss 1 (new tournaments; older ones keep theirs).
@@ -122,6 +128,9 @@ export function pointsRefusal(sport: string | null | undefined, p: unknown): Ref
   if (t.noResult != null && (t.noResult as number) > win) return refuse('A no result can’t be worth more than a win.');
   if (t.walkoverLoss != null && (t.walkoverLoss as number) > loss) return refuse('A walkover loss can’t be worth more than a loss.');
   if (t.walkoverWin != null && (t.walkoverWin as number) > win) return refuse('A walkover win can’t be worth more than a win.');
+  // 4b-TT-1: a retired / defaulted loss — 0 or more, in halves, no more than a loss.
+  if (t.unfinishedLoss != null && !isPoint(t.unfinishedLoss)) return refuse('Points for a retired or defaulted loss must be 0 or more, in halves.');
+  if (t.unfinishedLoss != null && (t.unfinishedLoss as number) > loss) return refuse('A retired or defaulted loss can’t be worth more than a loss.');
   // Stage 16 · HK1: a tie-break's points (a shoot-out, a super over) — between a loss and a win, the winner's at least the loser's.
   if (t.shootoutWin != null || t.shootoutLoss != null) {
     const what = sportKeyOf(sport) === 'cricket' ? 'super-over' : 'shoot-out';
@@ -157,6 +166,7 @@ export function storedPoints(p: Record<string, any>): PointsTemplate {
     // Stage 16 · HK1: kept only when set (every other template stays as it was).
     ...(p.shootoutWin != null ? { shootoutWin: p.shootoutWin } : {}),
     ...(p.shootoutLoss != null ? { shootoutLoss: p.shootoutLoss } : {}),
+    ...(p.unfinishedLoss != null ? { unfinishedLoss: p.unfinishedLoss } : {}), // 4b-TT-1
   };
 }
 

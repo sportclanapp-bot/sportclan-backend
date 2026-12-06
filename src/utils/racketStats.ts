@@ -24,9 +24,13 @@ const isTie = (m: RacketMatch) => m.score_summary?.rubbers != null;
 /** Pure. `side` = my side in each match; `sideSize` = how many played on my side (1 singles, 2 doubles). */
 export function racketStats(matches: RacketMatch[], side: Map<string, 'A' | 'B'>, sideSize: Map<string, number>): RacketStats {
   const out: RacketStats = { games_won: 0, games_lost: 0, points_won: 0, points_lost: 0, singles_won: 0, singles_lost: 0, doubles_won: 0, doubles_lost: 0 };
-  for (const m of matches) {
-    const me = side.get(m.id);
-    if (!me || isTie(m)) continue;
+  for (const raw of matches) {
+    const me = side.get(raw.id);
+    if (!me || isTie(raw)) continue;
+    // AD-58 (pickleball audit R1-1): a retirement / conduct forfeit recorded by the rulebook keeps the score as played
+    // (`played_games`) — the profile counts only the games and points actually played.
+    const played = (raw.score_summary as { played_games?: { A?: unknown; B?: unknown } } | null | undefined)?.played_games;
+    const m = played ? { ...raw, score_summary: { ...raw.score_summary, A: played.A, B: played.B } as RacketMatch['score_summary'] } : raw;
     const mine = nums(m.score_summary?.[me]?.sets);
     const theirs = nums(m.score_summary?.[me === 'A' ? 'B' : 'A']?.sets);
     for (let i = 0; i < Math.min(mine.length, theirs.length); i++) {

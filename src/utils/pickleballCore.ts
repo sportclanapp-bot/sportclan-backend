@@ -219,3 +219,63 @@ export function sideOutCall(s: SideOutState, doubles: boolean): string {
   const theirs = s.cur[other(s.server)];
   return doubles ? `${mine}-${theirs}-${s.serverNum}` : `${mine}-${theirs}`;
 }
+
+/** AD-58 (pickleball audit R1-1, 6 Dec 2026): the numbers a recorded game needs. */
+export interface PbGameRules {
+  target: number;
+  winBy2: boolean;
+  /** Games in the match (best of). */
+  maxGames: number;
+  /** Every game is played. */
+  allGames?: boolean;
+}
+
+/** AD-58: games each side won among recorded games. */
+function gamesWonIn(g: { A: number[]; B: number[] }, side: PbSide): number {
+  const mine = g[side];
+  const theirs = g[other(side)];
+  return mine.filter((v, i) => v > (theirs[i] ?? 0)).length;
+}
+
+/**
+ * AD-58 (pickleball audit R1-1, 6 Dec 2026) · USA Pickleball 2026 Rule 23.A.4, a retirement: the games
+ * completed are kept; in the game in progress the retiring side keeps its actual score and the opponent
+ * is awarded a winning score (the target, or 2 clear of the retiring side when games are won by 2);
+ * games not played are reported target-0 (11-0) when needed — enough for the opponent to win the
+ * match, or every game left when every game is played. `inPlay` is the game in progress (0-0 between
+ * games: recorded as target-0 too).
+ */
+export function pbRetirementGames(
+  games: { A: ReadonlyArray<number>; B: ReadonlyArray<number> },
+  inPlay: { A: number; B: number },
+  retiring: PbSide,
+  r: PbGameRules,
+): { A: number[]; B: number[] } {
+  const n = Math.min(games.A.length, games.B.length);
+  const g = { A: games.A.slice(0, n), B: games.B.slice(0, n) };
+  const winner = other(retiring);
+  const need = Math.floor(r.maxGames / 2) + 1;
+  const more = () => (r.allGames ? g.A.length < r.maxGames : gamesWonIn(g, winner) < need);
+  if (!more()) return g;
+  const lost = Math.max(0, inPlay[retiring]);
+  g[retiring].push(lost);
+  g[winner].push(Math.max(r.target, lost + (r.winBy2 ? 2 : 1)));
+  while (more()) {
+    g[winner].push(r.target);
+    g[retiring].push(0);
+  }
+  return g;
+}
+
+/**
+ * AD-58 · USA Pickleball 2026 Rule 22.K, a match forfeit (the conduct ladder's last step, a default):
+ * all the forfeiting side's game scores are reported as zero — every game the opponent needs at the
+ * target to 0 (11-0, 11-0 in a best of 3; every game when every game is played). Games played in this
+ * match are not kept (only matches completed before it are).
+ */
+export function pbForfeitGames(forfeiting: PbSide, r: PbGameRules): { A: number[]; B: number[] } {
+  const n = r.allGames ? r.maxGames : Math.floor(r.maxGames / 2) + 1;
+  const win = Array.from({ length: n }, () => r.target);
+  const nil = Array.from({ length: n }, () => 0);
+  return forfeiting === 'A' ? { A: nil, B: win } : { A: win, B: nil };
+}

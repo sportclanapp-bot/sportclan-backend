@@ -34,7 +34,7 @@ import { gameShootout, shootoutKicksOf, shootoutProblem } from '../utils/shootou
 import { BASKETBALL_STAT_KEYS, goalHowFor, DOUBLES_PLAYERS, RALLY_TIMED, carromOptsOf, conductLadder, doublesLineupProblem, gamesWinner, ladderStepDef, rulesOf, setConfigOf, standardRules, tennisOptsOf, tieSpecOf, winsToWin, type MatchRules, expediteCutoff, expediteTooLate, chessPhysicalClock, chessSpeedOf } from '../utils/matchRules';
 import { boardPointsFor, boardWhite, splitTie, tieNeed, unitsFor, unitsOf, type RubberResult, type TieRubber, type TieSpec } from '../utils/tieCore';
 import { trumpsFor } from '../utils/tieTrumps';
-import { pbTimeoutsPerGame, sideOutReplay } from '../utils/pickleballCore';
+import { pbRetirementGames, pbTimeoutsPerGame, sideOutReplay } from '../utils/pickleballCore';
 import { takesSideOutRally, tieHasTimedMatch } from '../utils/sideOutRally';
 import { CRICKET_EXTRA_TYPES, isKnownWicketType, ruleOffWicketRefusal } from '../utils/cricketEventTypes';
 import { chessPenaltySeconds, isValidChessReason } from '../utils/chessRules';
@@ -1543,7 +1543,17 @@ export function rollupTieSpec(
     const gamesWon = { A: unitsFor(slug, x.sets.A, x.sets.B) + left.A, B: unitsFor(slug, x.sets.B, x.sets.A) + left.B }; // F165: games won beside the points
     // N-R7-S108: a player who retires hands the rubber in play to the other side; the tie goes on.
     const ret = evs.find((e) => e.event_type === 'note' && e.payload?.kind === 'retire');
-    if (ret) { const rs = sideOf(ret.payload); return { winner: rs === 'A' ? 'B' : 'A', retired: rs, sets: x.sets, units, games: gamesWon }; }
+    if (ret) {
+      const rs = sideOf(ret.payload);
+      if (slug === 'pickleball') {
+        // AD-58 (pickleball audit R1-1, 6 Dec 2026): USA Pickleball 2026 Rule 23.A.4 — the game in play is recorded with the
+        // retiring side's score and a winning score for the other side, games not played target–0; units and games follow.
+        const c = setConfigOf(rulesFor(r));
+        const g = pbRetirementGames(x.sets, x.points, rs, { target: c.target, winBy2: c.winBy2, maxGames: c.maxSets, ...(c.allGames ? { allGames: true } : {}) });
+        return { winner: rs === 'A' ? 'B' : 'A', retired: rs, sets: g, units: { A: unitsOf(g.A), B: unitsOf(g.B) }, games: { A: unitsFor(slug, g.A, g.B), B: unitsFor(slug, g.B, g.A) } };
+      }
+      return { winner: rs === 'A' ? 'B' : 'A', retired: rs, sets: x.sets, units, games: gamesWon };
+    }
     if (slug === 'tennis') tbsByKey.set(r.key, lastTbs); // the last read of a rubber is the one that ended it
     return { winner: x.winner, sets: x.sets, units, games: gamesWon };
   });

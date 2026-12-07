@@ -38,6 +38,9 @@ test('a position is saved with the squad, read back, changed on its own, cleared
   const c = await run(setSquad, CAP, { id: T, teamId: TA }, { players: [{ user_id: CAP, jersey_number: 1, position: 'GK' }, { user_id: P1, jersey_number: 7, position: 'FWD' }, { guest_name: 'Raju', position: null }] });
   expect(c.body.players.map((p: any) => p.position)).toEqual(['GK', 'FWD', null]);
   expect((await run(getSquad, P2, { id: T, teamId: TA })).body.players.map((p: any) => p.position)).toEqual(['GK', 'FWD', null]);
+  // L3 review: a save that leaves the position out (an older app, a sport without positions) keeps the stored ones
+  const kept = await run(setSquad, CAP, { id: T, teamId: TA }, { players: [{ user_id: CAP, jersey_number: 12 }, { user_id: P1, jersey_number: 7 }, { guest_name: 'Raju' }] });
+  expect(kept.body.players.map((p: any) => [p.jersey_number, p.position])).toEqual([[12, 'GK'], [7, 'FWD'], [null, null]]);
   const bad = await run(setSquad, CAP, { id: T, teamId: TA }, { players: [{ user_id: CAP, position: 'Keeper' }] });
   expect([bad.statusCode, bad.body.error]).toEqual([400, 'A position is GK, DEF, MID or FWD.']);
   expect((await run(setSquad, CAP, { id: T, teamId: TA }, { players: [{ user_id: CAP, position: '' }] })).statusCode).toBe(200); // '' = none

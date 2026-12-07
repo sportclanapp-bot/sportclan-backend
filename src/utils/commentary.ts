@@ -108,8 +108,9 @@ function sportLine(eventType: string, p: Record<string, any>, ctx: CommentaryCon
     const off = typeof p.off_name === 'string' && p.off_name.trim() ? p.off_name.trim() : null;
     const icon = p.concussion === true ? '🧠 Concussion sub' : p.injury === true ? '🩹 Injury sub' : '🔁'; // FB-8 B: the concussion label
     // N-R7-S139 (SIDE-C6b-2): one pattern for every sub row: '<icon> <label> — <team>: …'.
-    if (off && player) return `${p.injury === true ? icon : '🔁 Substitution'} — ${team}: ${player} on for ${off}`;
-    return `${p.injury === true ? icon : '🔁 Substitution'} — ${team}${off ? `: ${off} off` : player ? `: ${player} on` : ''}`;
+    const labelled = p.injury === true || p.concussion === true; // L3 review: a concussion sub reads so even without the injury flag
+    if (off && player) return `${labelled ? icon : '🔁 Substitution'} — ${team}: ${player} on for ${off}`;
+    return `${labelled ? icon : '🔁 Substitution'} — ${team}${off ? `: ${off} off` : player ? `: ${player} on` : ''}`;
   }
   // Stage 14 · VB1 / VB7 / VB12 · volleyball's court: a set's line-up, the libero, a Super Point, a positional fault, a Super Serve.
   if (ctx.sport === 'volleyball' && eventType === 'note' && p.kind === 'rotation') {

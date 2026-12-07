@@ -170,7 +170,8 @@ export async function setSquad(req: Request, res: Response) {
     }
     const list = Array.isArray((req.body ?? {}).players) ? (req.body.players as Array<{ user_id?: unknown; guest_name?: unknown; jersey_number?: unknown; position?: unknown }>) : null;
     if (!list) return res.status(400).json({ error: 'Send the players.', code: 'BAD_SQUAD' });
-    const clean: Array<{ user_id: string | null; guest_name: string | null; jersey_number: number | null; position: SquadPosition | null }> = [];
+    // L3 review (FB-7 B): `position` left out (an older app, a sport without positions) keeps the stored one — undefined here; null / '' clears it
+    const clean: Array<{ user_id: string | null; guest_name: string | null; jersey_number: number | null; position?: SquadPosition | null }> = [];
     const seenU = new Set<string>(); const seenG = new Set<string>();
     for (const p of list) {
       const uid = typeof p.user_id === 'string' && isUuid(p.user_id) ? p.user_id : null;
@@ -182,7 +183,7 @@ export async function setSquad(req: Request, res: Response) {
       // FB-7 B: a position is GK, DEF, MID or FWD, or none
       if (p.position != null && p.position !== '' && !positionOf(p.position)) return res.status(400).json({ error: 'A position is GK, DEF, MID or FWD.', code: 'BAD_SQUAD' });
       if (uid) { if (seenU.has(uid)) continue; seenU.add(uid); } else { const k = g.toLowerCase(); if (seenG.has(k)) continue; seenG.add(k); }
-      clean.push({ user_id: uid, guest_name: uid ? null : g, jersey_number: jn, position: positionOf(p.position) });
+      clean.push({ user_id: uid, guest_name: uid ? null : g, jersey_number: jn, ...(p.position === undefined ? {} : { position: positionOf(p.position) }) });
     }
     const size = settingsOf(t as { settings?: unknown }).squad?.size;
     if (size != null && clean.length > size) return res.status(409).json({ error: `A squad is at most ${plural(size, 'player')} in this tournament.`, code: 'SQUAD_TOO_BIG' });
@@ -206,7 +207,10 @@ export async function setSquad(req: Request, res: Response) {
     for (const r of cur) {
       const w = want.get(keyOf(r));
       if (!w) await supabase.from('tournament_squads').update({ removed_at: now }).eq('id', r.id);
-      else if ((w.jersey_number ?? null) !== (r.jersey_number ?? null) || (w.position ?? null) !== positionOf(r.position)) await supabase.from('tournament_squads').update({ jersey_number: w.jersey_number, position: w.position }).eq('id', r.id); // FB-7 B: and the position
+      else {
+        const pos = w.position === undefined ? positionOf(r.position) : w.position; // L3 review: not sent = kept
+        if ((w.jersey_number ?? null) !== (r.jersey_number ?? null) || pos !== positionOf(r.position)) await supabase.from('tournament_squads').update({ jersey_number: w.jersey_number, position: pos }).eq('id', r.id); // FB-7 B: and the position
+      }
       want.delete(keyOf(r));
     }
     const add = [...want.values()].map((c) => ({ tournament_id: tid, team_id: teamId, ...c, added_by: userId }));

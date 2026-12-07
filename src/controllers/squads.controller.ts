@@ -15,6 +15,8 @@
  * Any sport whose entries are teams. Soft deletes only (removed_at).
  */
 import { eventsAsStood } from '../utils/correctionMask'; // audit D3 v2
+import { randomUUID } from 'crypto';
+import { logChange } from '../utils/tournamentChanges'; // P2C-8 (FB-6)
 import { Request, Response } from 'express';
 import { lineupToStartRefusal, orderToStartRefusal, shortLineupRefusal, shortSquadLine } from '../utils/walkoverRules';
 import { getSport } from '../utils/sportCache';
@@ -27,9 +29,9 @@ import { allRows, selectAllIn } from '../utils/selectAll';
 import { canOfficiateMatch, isTournamentOrganiser } from '../utils/tournamentAuth';
 import { rulesOf, tieSpecOf } from '../utils/matchRules';
 import { excludeDeletedEmbed } from '../utils/activeUser';
-import { settingsOf, storedSettings, womenOnCourtProblem, type SquadRules } from '../utils/tournamentSettings';
+import { banChangeRefusal, settingsOf, storedSettings, womenOnCourtProblem, type BanChange, type SquadRules } from '../utils/tournamentSettings';
 import { possessive } from '../utils/possessive';
-import { notifyUser } from '../utils/notify';
+import { notifyUser, notifyUsers } from '../utils/notify';
 import { disciplineRecords, bannedFrom, openBans, type DMatch, type DCard } from '../utils/discipline';
 import { plural } from '../utils/plural';
 
@@ -81,7 +83,7 @@ async function names(ids: string[]): Promise<Map<string, string>> {
 }
 
 /** F5: the tournament's discipline records (bans) from its fixtures and cards. */
-async function records(tid: string, t: T) {
+async function records(tid: string, t: T, opts?: { skipChange?: string }) {
   const ms = await allRows(() => supabase.from('matches').select('id, team_a_id, team_b_id, status, round, group_label, scheduled_at, match_no, voided_at, result_type').eq('tournament_id', tid));
   const list = ((ms ?? []) as Array<{ id: string; team_a_id: string | null; team_b_id: string | null; status: string; round: number | null; group_label: string | null; scheduled_at: string | null; match_no: number | null; voided_at: string | null }>)
     .filter((m) => !m.voided_at)
@@ -91,8 +93,11 @@ async function records(tid: string, t: T) {
   const dm: DMatch[] = list.map((m) => ({ id: m.id, team_a_id: m.team_a_id, team_b_id: m.team_b_id, knockout: knockoutFmt || (m.group_label == null && (m.round ?? 0) >= 1 && t.format === 'groups_knockout'), played: m.status === 'completed' || m.status === 'abandoned' }));
   const played = dm.filter((m) => m.played).map((m) => m.id);
   const cards = played.length ? await eventsAsStood(await selectAllIn(played, (c, f, to) => supabase.from('match_events').select('id, match_id, payload').eq('event_type', 'card').in('match_id', c).order('id').range(f, to)), played, (e) => e.event_type === 'card') : []; // audit D3 v2
-  const enabled = !!settingsOf(t as { settings?: unknown }).discipline;
-  return { enabled, recs: enabled ? disciplineRecords(settingsOf(t as { settings?: unknown }).discipline, dm, (cards ?? []) as DCard[]) : [], played: new Set(played), allRecs: disciplineRecords({ yellowsForBan: null, redBanMatches: 0 }, dm, (cards ?? []) as DCard[]) };
+  const st = settingsOf(t as { settings?: unknown });
+  const enabled = !!st.discipline;
+  // FB-6: the organiser's lifts / reductions apply (`skipChange` = one ban as the cards gave it, to check a new change)
+  const changes = (st.banChanges ?? []).filter((c) => !opts?.skipChange || c.ban_key !== opts.skipChange);
+  return { enabled, recs: enabled ? disciplineRecords(st.discipline, dm, (cards ?? []) as DCard[], changes) : [], played: new Set(played), allRecs: disciplineRecords({ yellowsForBan: null, redBanMatches: 0 }, dm, (cards ?? []) as DCard[]) };
 }
 
 export async function getSquad(req: Request, res: Response) {
@@ -285,8 +290,98 @@ export async function getDiscipline(req: Request, res: Response) {
       rules: settingsOf(t as { settings?: unknown }).discipline ?? null,
       cautions: d.allRecs.filter((r) => r.yellows || r.reds).sort((a, b) => b.reds - a.reds || b.yellows - a.yellows || who(a).localeCompare(who(b)))
         .map((r) => ({ user_id: r.user_id, name: who(r), team_id: r.team_id, team_name: tn.get(r.team_id) ?? null, yellows: r.yellows, reds: r.reds })),
-      banned: openBans(d.recs, d.played).map((b) => ({ user_id: b.user_id, name: who(b), team_id: b.team_id, team_name: tn.get(b.team_id) ?? null, reason: b.reason, matches_left: Math.max(b.left, 1), next_match_id: b.remaining[0] ?? null })),
+      banned: openBans(d.recs, d.played).map((b) => ({ user_id: b.user_id, name: who(b), team_id: b.team_id, team_name: tn.get(b.team_id) ?? null, reason: b.reason, matches_left: Math.max(b.left, 1), next_match_id: b.remaining[0] ?? null, ban_key: b.ban_key, length: b.length, ...(b.was != null ? { was: b.was } : {}) })),
+      // FB-6: bans the organiser lifted or reduced, newest first, with the reason everyone sees
+      changes: [...(settingsOf(t as { settings?: unknown }).banChanges ?? [])].reverse().map((c) => ({ id: c.id, ban_key: c.ban_key, kind: c.kind, ...(c.kind === 'reduce' ? { matches: c.matches } : {}), reason: c.reason, at: c.at, name: c.name, team_id: c.team_id, team_name: tn.get(c.team_id) ?? null, ban_reason: c.ban_reason, length: c.length })),
     });
+  } catch {
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+}
+
+/**
+ * FB-6 A (Dipak, 4 Dec 2026) · an organiser lifts a ban or reduces it, with a reason everyone sees; logged in the
+ * history (public), the player's team and the next opponents told. Bans still only warn (the organiser decides).
+ * POST /tournaments/:id/ban-changes { ban_key, kind: 'lift' | 'reduce', matches?, reason } · DELETE /tournaments/:id/ban-changes/:changeId
+ */
+async function banChangeGuard(tid: string, userId: string): Promise<{ status: number; body: Record<string, unknown> } | { t: T; name: string | null }> {
+  const t = await loadT(tid);
+  if (!t) return { status: 404, body: { error: 'Tournament not found' } };
+  if (!(await isTournamentOrganiser(tid, userId))) return { status: 403, body: { error: 'Only an organiser can change a ban.' } };
+  const { data: row } = await supabase.from('tournaments').select('name, status').eq('id', tid).maybeSingle();
+  const st = (row as { status?: string } | null)?.status;
+  if (st === 'completed' || st === 'cancelled') return { status: 409, body: { error: 'The tournament is finished, so its bans are fixed.', code: 'TOURNAMENT_FINISHED' } };
+  if (!settingsOf(t as { settings?: unknown }).discipline) return { status: 409, body: { error: 'Bans from cards are off in this tournament.', code: 'BANS_OFF' } };
+  return { t, name: (row as { name?: string | null } | null)?.name ?? null };
+}
+
+async function tellBanChange(tid: string, tName: string | null, actor: string, teamId: string, nextMatchId: string | null, body: string): Promise<void> {
+  try {
+    const teams = new Set([teamId]);
+    if (nextMatchId) {
+      const { data: m } = await supabase.from('matches').select('team_a_id, team_b_id').eq('id', nextMatchId).maybeSingle();
+      for (const x of [(m as { team_a_id?: string | null } | null)?.team_a_id, (m as { team_b_id?: string | null } | null)?.team_b_id]) if (x) teams.add(x);
+    }
+    const { data: members } = await supabase.from('team_members').select('user_id').in('team_id', [...teams]);
+    await notifyUsers([...new Set(((members ?? []) as Array<{ user_id: string }>).map((x) => x.user_id))], {
+      type: 'tournament_updated', title: 'Ban changed', body: `${body} · ${tName ?? 'the tournament'}`, data: { tournamentId: tid },
+    }, { actorId: actor });
+  } catch { /* best effort */ }
+}
+
+export async function changeBan(req: Request, res: Response) {
+  const userId = req.userId;
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+  try {
+    const tid = String(req.params.id);
+    const g = await banChangeGuard(tid, userId);
+    if (!('t' in g)) return res.status(g.status).json(g.body);
+    const { ban_key, kind, matches, reason } = req.body || {};
+    if (typeof ban_key !== 'string' || !ban_key) return res.status(400).json({ error: 'Pick the ban.', code: 'BAN_REQUIRED' });
+    // the ban as the cards gave it (any earlier change of it left out); it must still have a match to serve
+    const d = await records(tid, g.t, { skipChange: ban_key });
+    const open = openBans(d.recs, d.played).find((b) => b.ban_key === ban_key);
+    if (!open) return res.status(404).json({ error: 'That ban isn’t there any more (served, or its card was corrected).', code: 'NOT_FOUND' });
+    const why = banChangeRefusal(kind, matches, reason, open.length);
+    if (why) return res.status(400).json({ error: why, code: 'INVALID_BAN_CHANGE' });
+    const nm = open.user_id ? (await names([open.user_id])).get(open.user_id) ?? open.name : open.name;
+    const ch: BanChange = { id: randomUUID(), ban_key, kind, ...(kind === 'reduce' ? { matches: Number(matches) } : {}), reason: String(reason).trim(), at: new Date().toISOString(), by: userId, team_id: open.team_id, name: nm, ban_reason: open.reason, length: open.length };
+    // a new change of the same ban replaces the old one
+    const w = await writeSettings(tid, (cur) => ({ ...cur, banChanges: [...(cur.banChanges ?? []).filter((c) => c.ban_key !== ban_key), ch] }));
+    if (!w.ok) return res.status(409).json({ error: 'The tournament changed meanwhile — try again.', code: 'CONFLICT' });
+    await logChange({ tournament_id: tid, kind: kind === 'lift' ? 'ban_lifted' : 'ban_reduced', actor_id: userId, reason: ch.reason, after: { team_id: ch.team_id, name: nm, ban_reason: ch.ban_reason, length: ch.length, ...(kind === 'reduce' ? { matches: ch.matches } : {}) } });
+    const m = (n: number) => `${n} match${n === 1 ? '' : 'es'}`;
+    await tellBanChange(tid, g.name, userId, open.team_id, open.remaining[0] ?? null, kind === 'lift' ? `${nm}’s ban (${ch.ban_reason}) was lifted: ${ch.reason}` : `${nm}’s ban (${ch.ban_reason}) was reduced from ${m(ch.length)} to ${m(ch.matches ?? 0)}: ${ch.reason}`);
+    return res.json({ change: ch });
+  } catch {
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+}
+
+export async function undoBanChange(req: Request, res: Response) {
+  const userId = req.userId;
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+  try {
+    const tid = String(req.params.id); const cid = String(req.params.changeId);
+    const g = await banChangeGuard(tid, userId);
+    if (!('t' in g)) return res.status(g.status).json(g.body);
+    let gone: BanChange | undefined;
+    const w = await writeSettings(tid, (cur) => {
+      const list = cur.banChanges ?? [];
+      gone = list.find((c) => c.id === cid);
+      if (!gone) return null;
+      const rest = list.filter((c) => c.id !== cid);
+      const out = { ...cur };
+      if (rest.length) out.banChanges = rest; else delete out.banChanges;
+      return out;
+    });
+    if (!gone) return res.status(404).json({ error: 'That change isn’t there any more.', code: 'NOT_FOUND' });
+    if (!w.ok) return res.status(409).json({ error: 'The tournament changed meanwhile — try again.', code: 'CONFLICT' });
+    await logChange({ tournament_id: tid, kind: 'ban_change_removed', actor_id: userId, before: { team_id: gone.team_id, name: gone.name, ban_reason: gone.ban_reason, kind: gone.kind, length: gone.length, ...(gone.kind === 'reduce' ? { matches: gone.matches } : {}), reason: gone.reason } });
+    const d = await records(tid, g.t);
+    const now = openBans(d.recs, d.played).find((b) => b.ban_key === gone!.ban_key);
+    await tellBanChange(tid, g.name, userId, gone.team_id, now?.remaining[0] ?? null, `${gone.name}’s ban (${gone.ban_reason}) stands again${now ? `: misses ${now.left <= 1 ? 'the next match' : `the next ${now.left} matches`}` : ''}`);
+    return res.json({ ok: true });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }

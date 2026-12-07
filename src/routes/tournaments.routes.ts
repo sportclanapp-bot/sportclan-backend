@@ -10,7 +10,7 @@ import { redraw } from '../controllers/redraw.controller';
 import { lateEntry } from '../controllers/lateEntry.controller'; // F-R1-16
 import { listAnnouncements, postAnnouncement, deleteAnnouncement } from '../controllers/announcements.controller';
 import { followTournament, unfollowTournament } from '../controllers/follows.controller';
-import { getSquad, setSquad, checkSquadPlayer, setSquadLock, getDiscipline } from '../controllers/squads.controller';
+import { getSquad, setSquad, checkSquadPlayer, setSquadLock, getDiscipline, changeBan, undoBanChange } from '../controllers/squads.controller';
 import { setLots } from '../controllers/lots.controller';
 import { createDecider } from '../controllers/decider.controller';
 import { getSwiss, setSwissBye, swapSwissPairing, publishSwissRound, myByeRequests, askSwissBye, withdrawSwissBye, decideSwissBye } from '../controllers/swiss.controller';
@@ -167,6 +167,8 @@ router.put('/:id/squads/:teamId', authenticateToken, setSquad);
 router.patch('/:id/squads/:teamId/check', authenticateToken, checkSquadPlayer);
 router.put('/:id/squad-lock', authenticateToken, setSquadLock);
 router.get('/:id/discipline', authenticateToken, getDiscipline);
+router.post('/:id/ban-changes', authenticateToken, changeBan); // FB-6
+router.delete('/:id/ban-changes/:changeId', authenticateToken, undoBanChange); // FB-6
 // Stage 8 · F21: the organiser's announcements (any sport).
 router.get('/:id/announcements', authenticateToken, listAnnouncements);
 router.post('/:id/announcements', authenticateToken, postAnnouncement);

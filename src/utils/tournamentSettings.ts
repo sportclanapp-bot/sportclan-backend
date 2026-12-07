@@ -338,7 +338,8 @@ const RATIOS_PRESET: { key: string; label: string; order: TiebreakToken[] } = { 
 /** The sport's recognised orders, offered as presets on the form. The first is the default. */
 export function tiebreakPresetsFor(sport: string | null | undefined, tie = false): Array<{ key: string; label: string; order: TiebreakToken[] }> {
   // The standard is also a recognised order for some sports; the chip says so.
-  const standardName = ({ football: 'Head-to-head first (AIFF)', basketball: 'Standard (FIBA)' } as Record<string, string>)[sportKeyOf(sport)] ?? 'Standard';
+  // AS-10 B (Dipak, 4 Dec 2026): no Indian governing body is named in the app — football's standard reads by what it does.
+  const standardName = ({ football: 'Head-to-head first', basketball: 'Standard (FIBA)' } as Record<string, string>)[sportKeyOf(sport)] ?? 'Standard';
   const out = [{ key: 'default', label: standardName, order: defaultTiebreaks(sport) }];
   switch (sportKeyOf(sport)) {
     case 'cricket': out.push({ key: 'cricket', label: 'Run rate, then wins', order: ['nrr', 'wins', 'head_to_head'] }); break;
@@ -539,6 +540,8 @@ export type TournamentSettings = {
   replacements?: Replacement[];
   /** P2C-12 · the organiser's points added / deducted (written by their own endpoint, kept as stored). */
   pointAdjustments?: PointAdjustment[];
+  /** FB-6 · bans the organiser lifted or reduced (written by their own endpoint, kept as stored). */
+  banChanges?: BanChange[];
   /** P2C-13 (Dipak, 1 Dec 2026) · play-offs after a league: 'ipl' = the top 4 play Qualifier 1 (1 v 2), the
    *  Eliminator (3 v 4), Qualifier 2 (Q1's loser v the Eliminator's winner) and the Final. `drawn` is the server's. */
   playoffs?: { kind: 'ipl'; drawn?: boolean };
@@ -605,6 +608,24 @@ export type SquadRules = { size?: number | null; lock?: 'draw' | 'deadline' | 'm
 export type PickedAward = { title: string; user_id?: string | null; name?: string | null; team_id?: string | null };
 /** Stage 8 · F5: N yellows across the tournament = a ban of M matches; a red = R matches; yellows wiped after the group stage if set. */
 export type DisciplineRules = { yellowsForBan?: number | null; banMatches?: number; redBanMatches?: number; resetAfterGroups?: boolean };
+/**
+ * FB-6 A (Dipak, 4 Dec 2026) · the organiser lifts a ban, or reduces it to fewer matches, with a reason everyone sees.
+ * `ban_key` names the ban (its player and the match it came in); `name` / `team_id` / `ban_reason` / `length` are
+ * kept as they were when it was changed (for the list and the history). Written by its own endpoint, kept as stored.
+ */
+export type BanChange = { id: string; ban_key: string; kind: 'lift' | 'reduce'; matches?: number; reason: string; at: string; by: string; team_id: string; name: string; ban_reason: string; length: number };
+
+/** FB-6 · why a lift / reduce can't be saved (`length` = the matches the cards gave), else null. */
+export function banChangeRefusal(kind: unknown, matches: unknown, reason: unknown, length: number): string | null {
+  if (kind !== 'lift' && kind !== 'reduce') return 'Lift the ban or reduce it.';
+  if (kind === 'reduce') {
+    if (length <= 1) return 'A one-match ban can only be lifted.';
+    if (typeof matches !== 'number' || !Number.isInteger(matches) || matches < 1 || matches >= length) return `Reduce it to fewer matches than ${length} (at least 1).`;
+  }
+  if (typeof reason !== 'string' || reason.trim().length < 3) return 'Say why (a few words everyone will see).';
+  if (reason.trim().length > 300) return 'Keep the reason under 300 characters.';
+  return null;
+}
 export const AWARD_TITLE_MAX = 60;
 
 export const GRACE_MINUTES: [number, number] = [1, Number.MAX_SAFE_INTEGER]; // Stage 13 · CR3: no top
@@ -990,7 +1011,7 @@ export function settingsOf(t: { settings?: unknown } | null | undefined): Tourna
   return (s && typeof s === 'object' && !Array.isArray(s) ? s : { v: 1 }) as TournamentSettings;
 }
 
-const KNOWN_KEYS = new Set(['v', 'tiedMatch', 'points', 'bestThirds', 'seeding', 'walkoverScore', 'restMinutes', 'playDays', 'entry', 'thirdPlace', 'separateClubs', 'category', 'swiss', 'graceMinutes', 'minPlayers', 'tieFallback', 'withdrawnResults', 'awards', 'lots', 'deciders', 'bestNext', 'discipline', 'squad', 'waitlist', 'qualifying', 'consolation', 'ladder', 'box', 'directSeeds', 'doubleElim', 'genderMarks', 'replacements', 'pointAdjustments', 'playoffs', 'postponed', 'upi', 'watch']); // Stage 14 follow-up: genderMarks (kept as stored; written by its own endpoint)
+const KNOWN_KEYS = new Set(['v', 'tiedMatch', 'points', 'bestThirds', 'seeding', 'walkoverScore', 'restMinutes', 'playDays', 'entry', 'thirdPlace', 'separateClubs', 'category', 'swiss', 'graceMinutes', 'minPlayers', 'tieFallback', 'withdrawnResults', 'awards', 'lots', 'deciders', 'bestNext', 'discipline', 'squad', 'waitlist', 'qualifying', 'consolation', 'ladder', 'box', 'directSeeds', 'doubleElim', 'genderMarks', 'replacements', 'pointAdjustments', 'banChanges', 'playoffs', 'postponed', 'upi', 'watch']); // Stage 14 follow-up: genderMarks (kept as stored; written by its own endpoint)
 
 /** Why a settings object (whole, or a partial edit of one) can't be stored. */
 export function settingsRefusal(sport: string | null | undefined, format: string | null | undefined, s: unknown): Refusal | null {

@@ -17,12 +17,15 @@ export type ChangeKind =
   // audit A7 (P2C-8 B): the draw made again replaces every fixture — a fixture change everyone sees
   | 'draw_remade'
   // AD-18 changed (Dipak, 2 Dec 2026): a late team fitted in without remaking the draw
-  | 'late_team_fitted';
+  | 'late_team_fitted'
+  // FB-6 A (Dipak, 4 Dec 2026): a ban lifted or reduced by the organiser, and that undone — everyone sees them
+  | 'ban_lifted' | 'ban_reduced' | 'ban_change_removed';
 
 /** Result and fixture changes — everyone sees them (P2C-8 B). */
 export const PUBLIC_KINDS: ReadonlySet<ChangeKind> = new Set<ChangeKind>([
   'result_correction', 'match_voided', 'match_restored', 'fixture_changed', 'running_late', 'points_adjust',
   'points_adjust_removed', 'team_replaced', 'team_withdrawn', 'fixtures_moved', 'tournament_postponed', 'draw_remade', 'late_team_fitted',
+  'ban_lifted', 'ban_reduced', 'ban_change_removed',
 ]);
 
 export async function logChange(row: {
@@ -50,6 +53,7 @@ const IST = (iso: unknown) => {
   if (!Number.isFinite(t)) return 'no time';
   return new Date(t).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 };
+const banLen = (n: unknown) => { const k = Number(n); return Number.isFinite(k) ? `${k} match${k === 1 ? '' : 'es'}` : 'some matches'; }; // FB-6
 const pts = (n: number) => `${n > 0 ? '+' : '−'}${Math.abs(n)} point${Math.abs(n) === 1 ? '' : 's'}`;
 
 const SETTING_LABELS: Record<string, string> = { name: 'name', venue: 'venue', start_date: 'start', end_date: 'end', max_teams: 'max teams', entry_fee: 'entry fee', ground_count: 'grounds', ground_names: 'ground names', daily_start_time: 'day start', daily_end_time: 'day end', match_duration_minutes: 'match length', buffer_minutes: 'buffer', registration_deadline: 'entries close', tiebreaker_rules: 'tie-breaks', match_rules: 'match rules', points: 'points', playDays: 'plays on', withdrawnResults: 'withdrawals', upi: 'UPI', sponsor_name: 'sponsor',
@@ -121,6 +125,9 @@ export function changeText(r: Row, n: Names): string {
     case 'points_adjust_removed': return `${n.team(r.before?.team_id)}: the ${pts(Number(r.before?.points ?? 0))} adjustment was taken off${r.before?.reason ? ` (“${r.before.reason}”)` : ''}`;
     case 'team_replaced': return `${n.team(r.after?.in)} took ${n.team(r.before?.out)}’s place (${r.after?.fixtures ?? '?'} match${r.after?.fixtures === 1 ? '' : 'es'} to play)`;
     case 'team_withdrawn': return `${n.team(r.after?.team_id)} withdrew${why}`;
+    case 'ban_lifted': return `${r.after?.name ?? 'A player'} (${n.team(r.after?.team_id)}): ban lifted — was ${banLen(r.after?.length)} (${r.after?.ban_reason ?? 'cards'})${why}`;
+    case 'ban_reduced': return `${r.after?.name ?? 'A player'} (${n.team(r.after?.team_id)}): ban reduced from ${banLen(r.after?.length)} to ${banLen(r.after?.matches)} (${r.after?.ban_reason ?? 'cards'})${why}`;
+    case 'ban_change_removed': return `${r.before?.name ?? 'A player'} (${n.team(r.before?.team_id)}): the ban ${r.before?.kind === 'reduce' ? 'reduction' : 'lift'} was undone — the ban of ${banLen(r.before?.length)} stands again`;
     case 'settings_changed': {
       // F-R1-18: before → after for each (older rows carry the keys only)
       const ch = Array.isArray(r.after?.changes) ? (r.after.changes as Array<{ key: string; before: unknown; after: unknown }>) : null;

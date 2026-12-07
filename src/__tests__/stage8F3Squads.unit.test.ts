@@ -87,7 +87,7 @@ test('F5: the discipline table and who is banned', async () => {
   );
   const d = await run(getDiscipline, CAP, { id: T });
   expect(d.body.cautions).toEqual([{ user_id: P1, name: 'Ravi', team_id: TA, team_name: 'Lions', yellows: 2, reds: 0 }]);
-  expect(d.body.banned).toEqual([{ user_id: P1, name: 'Ravi', team_id: TA, team_name: 'Lions', reason: '2 yellow cards', matches_left: 1, next_match_id: 'm3' }]);
+  expect(d.body.banned).toEqual([{ user_id: P1, name: 'Ravi', team_id: TA, team_name: 'Lions', reason: '2 yellow cards', matches_left: 1, next_match_id: 'm3', ban_key: `${P1}@m2`, length: 1 }]); // FB-6: each ban is named (player @ the match it came in) and says its length
   const g = await run(getSquad, CAP, { id: T, teamId: TA });
   expect(g.body.players.find((p: any) => p.name === 'Ravi').banned).toBe('2 yellow cards');
 });

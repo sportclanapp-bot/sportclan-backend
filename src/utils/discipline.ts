@@ -11,12 +11,20 @@
  *     fixture order (played or not yet), so "banned for the next match" is
  *     always a real fixture.
  * Defaults (when the organiser turns bans on): 2 yellows → 1 match; a red → 1.
+ *
+ * FB-6 A (Dipak, 4 Dec 2026): the organiser may lift a ban or reduce it (fewer matches), with a reason —
+ * `settings.banChanges`, written by its own endpoint. A ban is named by its player and the match it came
+ * in (`banKeyOf`); a lifted ban covers nothing, a reduced one its first N fixtures. Bans still only warn.
  */
-import type { DisciplineRules } from './tournamentSettings';
+import type { BanChange, DisciplineRules } from './tournamentSettings';
 
 export type DMatch = { id: string; team_a_id: string | null; team_b_id: string | null; knockout: boolean; played: boolean };
 export type DCard = { match_id: string; payload: { team_side?: unknown; kind?: unknown; player_id?: unknown; player_name?: unknown; second_yellow?: unknown } | null };
-export type Ban = { matchId: string; reason: string; length: number; covers: string[] };
+/** `length` / `covers` after any organiser change; `was` = the length the cards gave, when changed; `change` = that change. */
+export type Ban = { key: string; matchId: string; reason: string; length: number; covers: string[]; was?: number; change?: BanChange };
+
+/** FB-6: one ban's name — its player (user id, or `n:<team>:<name>`) and the match it came in. */
+export const banKeyOf = (playerKey: string, matchId: string): string => `${playerKey}@${matchId}`;
 export type PlayerRecord = { key: string; user_id: string | null; name: string; team_id: string; yellows: number; reds: number; bans: Ban[] };
 
 export function disciplineRules(d: DisciplineRules | null | undefined): Required<Omit<DisciplineRules, 'yellowsForBan'>> & { yellowsForBan: number | null } {
@@ -24,8 +32,10 @@ export function disciplineRules(d: DisciplineRules | null | undefined): Required
 }
 
 /** Every carded player's record and bans. `matches` in fixture order (the order bans are served in). */
-export function disciplineRecords(rulesIn: DisciplineRules | null | undefined, matches: DMatch[], cards: DCard[]): PlayerRecord[] {
+export function disciplineRecords(rulesIn: DisciplineRules | null | undefined, matches: DMatch[], cards: DCard[], changes?: ReadonlyArray<BanChange> | null): PlayerRecord[] {
   const rules = disciplineRules(rulesIn);
+  const changed = new Map<string, BanChange>(); // FB-6: the latest change of each ban
+  for (const c of changes ?? []) if (c && typeof c.ban_key === 'string') changed.set(c.ban_key, c);
   const byMatch = new Map<string, DCard[]>();
   for (const c of cards) (byMatch.get(c.match_id) ?? byMatch.set(c.match_id, []).get(c.match_id)!).push(c);
   const teamFixtures = new Map<string, string[]>(); // team → its fixture ids in order
@@ -56,7 +66,14 @@ export function disciplineRecords(rulesIn: DisciplineRules | null | undefined, m
       if (!r.name && e.name) r.name = e.name;
       const fixtures = teamFixtures.get(e.team) ?? [];
       const at = fixtures.indexOf(m.id);
-      const ban = (length: number, reason: string) => { if (length > 0) r.bans.push({ matchId: m.id, reason, length, covers: fixtures.slice(at + 1, at + 1 + length) }); };
+      const ban = (length: number, reason: string) => {
+        if (length <= 0) return;
+        const bk = banKeyOf(key, m.id);
+        const ch = changed.get(bk);
+        // FB-6: lifted → nothing to serve; reduced → its first N fixtures (never longer than the cards gave)
+        const eff = !ch ? length : ch.kind === 'lift' ? 0 : Math.max(0, Math.min(length, Math.floor(Number(ch.matches) || 0)));
+        r.bans.push({ key: bk, matchId: m.id, reason, length: eff, covers: fixtures.slice(at + 1, at + 1 + eff), ...(ch ? { was: length, change: ch } : {}) });
+      };
       if (e.red) {
         r.reds += 1;
         if (e.second) r.yellows += 2; else r.yellows += e.y; // shown, but a sending-off's yellows don't accumulate
@@ -86,13 +103,14 @@ export function bannedFrom(records: PlayerRecord[], matchId: string): Array<{ te
 }
 
 /** Bans still to serve: the fixtures they cover that aren't played yet. */
-export function openBans(records: PlayerRecord[], played: Set<string>): Array<{ team_id: string; user_id: string | null; name: string; reason: string; remaining: string[]; left: number }> {
-  const out: Array<{ team_id: string; user_id: string | null; name: string; reason: string; remaining: string[]; left: number }> = [];
+export type OpenBan = { team_id: string; user_id: string | null; name: string; reason: string; remaining: string[]; left: number; ban_key: string; length: number; was?: number };
+export function openBans(records: PlayerRecord[], played: Set<string>): OpenBan[] {
+  const out: OpenBan[] = [];
   for (const r of records) for (const b of r.bans) {
     const remaining = b.covers.filter((id) => !played.has(id));
     // a ban whose fixtures don't exist yet (the knockout isn't drawn) is still owed: one of each kind counts
     const owed = b.covers.length < b.length ? b.length - b.covers.length : 0;
-    if (remaining.length || owed) out.push({ team_id: r.team_id, user_id: r.user_id, name: r.name, reason: b.reason, remaining, left: remaining.length + owed }); // N-R7-S63: matches still to sit out
+    if (remaining.length || owed) out.push({ team_id: r.team_id, user_id: r.user_id, name: r.name, reason: b.reason, remaining, left: remaining.length + owed, ban_key: b.key, length: b.length, ...(b.was != null ? { was: b.was } : {}) }); // N-R7-S63: matches still to sit out
   }
   return out;
 }

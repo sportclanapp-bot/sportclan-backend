@@ -37,7 +37,12 @@ import { plural } from '../utils/plural';
 
 const NAME_MAX = 60; const NOTE_MAX = 200;
 type T = { id: string; settings: unknown; fixtures_generated: boolean | null; registration_deadline: string | null; entry_kind: string | null; format: string | null };
-type Row = { id: string; team_id: string; user_id: string | null; guest_name: string | null; jersey_number: number | null; id_checked_at: string | null; id_checked_by: string | null; id_note: string | null };
+type Row = { id: string; team_id: string; user_id: string | null; guest_name: string | null; jersey_number: number | null; id_checked_at: string | null; id_checked_by: string | null; id_note: string | null; position?: string | null };
+
+/** FB-7 B (Dipak, 4 Dec 2026): an optional playing position per squad player (migration 184); clean sheets stay by team. */
+export const SQUAD_POSITIONS = ['GK', 'DEF', 'MID', 'FWD'] as const;
+export type SquadPosition = (typeof SQUAD_POSITIONS)[number];
+const positionOf = (v: unknown): SquadPosition | null => (typeof v === 'string' && (SQUAD_POSITIONS as readonly string[]).includes(v) ? (v as SquadPosition) : null);
 
 /** Pure: is the squad closed to captains now? */
 export function squadLocked(t: Pick<T, 'settings' | 'fixtures_generated' | 'registration_deadline'>, now = Date.now()): boolean {
@@ -66,7 +71,7 @@ async function isCaptain(teamId: string, userId: string): Promise<boolean> {
   return (data ?? []).length > 0;
 }
 async function savedRows(tid: string, teamId: string): Promise<Row[]> {
-  const { data } = await supabase.from('tournament_squads').select('id, team_id, user_id, guest_name, jersey_number, id_checked_at, id_checked_by, id_note').eq('tournament_id', tid).eq('team_id', teamId).is('removed_at', null).order('created_at');
+  const { data } = await supabase.from('tournament_squads').select('id, team_id, user_id, guest_name, jersey_number, id_checked_at, id_checked_by, id_note, position').eq('tournament_id', tid).eq('team_id', teamId).is('removed_at', null).order('created_at');
   return (data ?? []) as Row[];
 }
 async function memberRows(teamId: string): Promise<Array<{ user_id: string; jersey_number: number | null }>> {
@@ -118,7 +123,7 @@ export async function getSquad(req: Request, res: Response) {
     // team's own captain or co-captain read them; everyone else sees just the tick.
     const seesNotes = organiser || captain;
     const saved = await savedRows(tid, teamId);
-    const rows = saved.length ? saved : (await memberRows(teamId)).map((m) => ({ id: `member:${m.user_id}`, team_id: teamId, user_id: m.user_id, guest_name: null, jersey_number: m.jersey_number, id_checked_at: null, id_checked_by: null, id_note: null }));
+    const rows = saved.length ? saved : (await memberRows(teamId)).map((m) => ({ id: `member:${m.user_id}`, team_id: teamId, user_id: m.user_id, guest_name: null, jersey_number: m.jersey_number, id_checked_at: null, id_checked_by: null, id_note: null, position: null }));
     const nm = await names(rows.map((r) => r.user_id).filter((x): x is string => !!x));
     const { data: team } = await supabase.from('teams').select('id, name').eq('id', teamId).maybeSingle();
     const disc = await records(tid, t);
@@ -131,7 +136,7 @@ export async function getSquad(req: Request, res: Response) {
       can_edit: organiser || (captain && !locked && status !== 'withdrawn'), can_check: organiser, // E-056: not a withdrawn team's captain
       players: rows.map((r) => ({
         id: r.id, user_id: r.user_id, name: r.user_id ? nm.get(r.user_id) ?? 'Deleted User' : r.guest_name ?? 'Player', guest: !r.user_id, // N-R7-64: a saved row whose account is gone
-        jersey_number: r.jersey_number, id_checked: !!r.id_checked_at, id_note: seesNotes ? r.id_note : null,
+        jersey_number: r.jersey_number, position: positionOf(r.position), id_checked: !!r.id_checked_at, id_note: seesNotes ? r.id_note : null,
         ...(() => {
           const ban = bans.find((b) => (r.user_id ? b.user_id === r.user_id : !b.user_id && b.name.toLowerCase() === (r.guest_name ?? '').toLowerCase()));
           // N-R7-S63: and how many matches it still covers (a 3-match red read 'Banned for the next match').
@@ -163,9 +168,9 @@ export async function setSquad(req: Request, res: Response) {
       if (status === 'withdrawn') return res.status(409).json({ error: 'Your team withdrew, so its squad can’t change. Ask the organiser if a player needs to move.', code: 'TEAM_WITHDRAWN' });
       if (squadLocked(t)) return res.status(409).json({ error: 'Squads are locked — ask the organiser to change it.', code: 'SQUAD_LOCKED' });
     }
-    const list = Array.isArray((req.body ?? {}).players) ? (req.body.players as Array<{ user_id?: unknown; guest_name?: unknown; jersey_number?: unknown }>) : null;
+    const list = Array.isArray((req.body ?? {}).players) ? (req.body.players as Array<{ user_id?: unknown; guest_name?: unknown; jersey_number?: unknown; position?: unknown }>) : null;
     if (!list) return res.status(400).json({ error: 'Send the players.', code: 'BAD_SQUAD' });
-    const clean: Array<{ user_id: string | null; guest_name: string | null; jersey_number: number | null }> = [];
+    const clean: Array<{ user_id: string | null; guest_name: string | null; jersey_number: number | null; position: SquadPosition | null }> = [];
     const seenU = new Set<string>(); const seenG = new Set<string>();
     for (const p of list) {
       const uid = typeof p.user_id === 'string' && isUuid(p.user_id) ? p.user_id : null;
@@ -174,8 +179,10 @@ export async function setSquad(req: Request, res: Response) {
       if (g.length > NAME_MAX) return res.status(400).json({ error: `A name is up to ${NAME_MAX} characters.`, code: 'BAD_SQUAD' });
       const jn = p.jersey_number == null || p.jersey_number === '' ? null : Number(p.jersey_number);
       if (jn != null && (!Number.isInteger(jn) || jn < 0)) return res.status(400).json({ error: 'A shirt number is a whole number.', code: 'BAD_SQUAD' });
+      // FB-7 B: a position is GK, DEF, MID or FWD, or none
+      if (p.position != null && p.position !== '' && !positionOf(p.position)) return res.status(400).json({ error: 'A position is GK, DEF, MID or FWD.', code: 'BAD_SQUAD' });
       if (uid) { if (seenU.has(uid)) continue; seenU.add(uid); } else { const k = g.toLowerCase(); if (seenG.has(k)) continue; seenG.add(k); }
-      clean.push({ user_id: uid, guest_name: uid ? null : g, jersey_number: jn });
+      clean.push({ user_id: uid, guest_name: uid ? null : g, jersey_number: jn, position: positionOf(p.position) });
     }
     const size = settingsOf(t as { settings?: unknown }).squad?.size;
     if (size != null && clean.length > size) return res.status(409).json({ error: `A squad is at most ${plural(size, 'player')} in this tournament.`, code: 'SQUAD_TOO_BIG' });
@@ -199,7 +206,7 @@ export async function setSquad(req: Request, res: Response) {
     for (const r of cur) {
       const w = want.get(keyOf(r));
       if (!w) await supabase.from('tournament_squads').update({ removed_at: now }).eq('id', r.id);
-      else if ((w.jersey_number ?? null) !== (r.jersey_number ?? null)) await supabase.from('tournament_squads').update({ jersey_number: w.jersey_number }).eq('id', r.id);
+      else if ((w.jersey_number ?? null) !== (r.jersey_number ?? null) || (w.position ?? null) !== positionOf(r.position)) await supabase.from('tournament_squads').update({ jersey_number: w.jersey_number, position: w.position }).eq('id', r.id); // FB-7 B: and the position
       want.delete(keyOf(r));
     }
     const add = [...want.values()].map((c) => ({ tournament_id: tid, team_id: teamId, ...c, added_by: userId }));
@@ -268,6 +275,31 @@ export async function setSquadLock(req: Request, res: Response) {
     if (!w.ok) return res.status(404).json({ error: 'Tournament not found' });
     const next = w.settings;
     return res.json({ squad: next.squad, locked: squadLocked({ ...t, settings: next }) });
+  } catch {
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+}
+
+/**
+ * FB-7 B · GET /tournaments/:id/squad-positions — every saved squad player with a position (for the award pick
+ * lists: Best goalkeeper → the goalkeepers). Read by anyone signed in, as the squads are.
+ */
+export async function getSquadPositions(req: Request, res: Response) {
+  if (!req.userId) return res.status(401).json({ error: 'Unauthorized' });
+  try {
+    const tid = String(req.params.id);
+    const t = await loadT(tid);
+    if (!t) return res.status(404).json({ error: 'Tournament not found' });
+    const rows = ((await allRows(() => supabase.from('tournament_squads').select('id, team_id, user_id, guest_name, jersey_number, position').eq('tournament_id', tid).is('removed_at', null).not('position', 'is', null))) ?? []) as Array<Row>;
+    const nm = await names(rows.map((r) => r.user_id).filter((x): x is string => !!x));
+    const teamIds = [...new Set(rows.map((r) => r.team_id))];
+    const { data: teams } = teamIds.length ? await supabase.from('teams').select('id, name').in('id', teamIds) : { data: [] };
+    const tn = new Map(((teams ?? []) as Array<{ id: string; name: string }>).map((x) => [x.id, x.name]));
+    const order = (p: string | null | undefined) => SQUAD_POSITIONS.indexOf((positionOf(p) ?? 'FWD') as SquadPosition);
+    const players = rows.filter((r) => !r.user_id || nm.has(r.user_id)) // the query keeps only rows with a position
+      .map((r) => ({ user_id: r.user_id, name: r.user_id ? nm.get(r.user_id)! : r.guest_name ?? 'Player', team_id: r.team_id, team_name: tn.get(r.team_id) ?? null, position: positionOf(r.position) as SquadPosition, jersey_number: r.jersey_number }))
+      .sort((a, b) => order(a.position) - order(b.position) || (a.team_name ?? '').localeCompare(b.team_name ?? '') || a.name.localeCompare(b.name));
+    return res.json({ players });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }
@@ -380,7 +412,7 @@ export async function undoBanChange(req: Request, res: Response) {
     await logChange({ tournament_id: tid, kind: 'ban_change_removed', actor_id: userId, before: { team_id: gone.team_id, name: gone.name, ban_reason: gone.ban_reason, kind: gone.kind, length: gone.length, ...(gone.kind === 'reduce' ? { matches: gone.matches } : {}), reason: gone.reason } });
     const d = await records(tid, g.t);
     const now = openBans(d.recs, d.played).find((b) => b.ban_key === gone!.ban_key);
-    await tellBanChange(tid, g.name, userId, gone.team_id, now?.remaining[0] ?? null, `${gone.name}’s ban (${gone.ban_reason}) stands again${now ? `: misses ${now.left <= 1 ? 'the next match' : `the next ${now.left} matches`}` : ''}`);
+    await tellBanChange(tid, g.name, userId, gone.team_id, now?.remaining[0] ?? null, `${gone.name}’s ban (${gone.ban_reason}) stands again${now ? `: misses ${now.left <= 1 ? 'the next match' : `the next ${plural(now.left, 'match', 'matches')}`}` : ''}`);
     return res.json({ ok: true });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });

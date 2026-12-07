@@ -15,7 +15,7 @@ export type PolicySection = { label: string; paragraphs: string[] };
 
 export const PRIVACY_POLICY: { title: string; effectiveDate: string; sections: PolicySection[] } = {
   title: 'Privacy policy',
-  effectiveDate: '14 October 2026',
+  effectiveDate: '7 December 2026',
   sections: [
     {
       label: 'What we collect',

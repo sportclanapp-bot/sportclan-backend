@@ -69,3 +69,19 @@ test('every fixture voided: nobody played, nobody is reported level', async () =
   db.matches = [m('1', 'x', 'y', 'completed', { voided_at: '2026-10-07' })];
   expect((await standings()).level).toEqual([]);
 });
+
+// Voided-live (b) · VL-040: a voided fixture still "scheduled" / "live" is not a match to play.
+test('played out, with a voided fixture still marked live: all three level', async () => {
+  db.matches = [m('1', 'x', 'y', 'completed'), m('2', 'y', 'z', 'completed'), m('3', 'x', 'z', 'completed'), m('4', 'x', 'y', 'live', { voided_at: '2026-12-08' })];
+  expect((await standings()).level.map((l: any) => l.team_ids.length)).toEqual([3]);
+});
+
+// Voided-live (b) · VL-041: Q / E marks — a voided fixture still "live" leaves no match to play in the group.
+test('a group played out beside a voided "live" fixture gets its final Q / E marks', async () => {
+  db.tournaments = [{ id: T, sport_id: 'fb', format: 'groups_knockout', tiebreaker_rules: [], qualifiers_per_group: 2, settings: {} }];
+  db.tournament_entries = ['x', 'y', 'z'].map((id) => ({ tournament_id: T, team_id: id, status: 'approved', group_label: 'A', team: { id, name: id, short_name: null } }));
+  const w = (id: string, a: string, b: string, extra: Row = {}) => m(id, a, b, 'completed', { group_label: 'A', round: null, winner_team_id: a, score_summary: { A: { score: 1 }, B: { score: 0 } }, ...extra });
+  db.matches = [w('1', 'x', 'y'), w('2', 'x', 'z'), w('3', 'y', 'z'), m('4', 'y', 'z', 'live', { group_label: 'A', round: null, voided_at: '2026-12-08' })];
+  const marks = Object.fromEntries((await standings()).standings.map((r: any) => [r.teamId, r.mark ?? null]));
+  expect(marks).toEqual({ x: 'Q', y: 'Q', z: 'E' });
+});

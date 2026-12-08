@@ -109,3 +109,35 @@ test('a member of one side who follows the other: only the member\'s notice', as
   expect(mine).toHaveLength(1);
   expect(mine[0]!.title).toBe('Your Semi-final opponent · Pune Cup');
 });
+
+// Voided-live (b) · VL-P24 / 085 / 086.
+test('VL-P24: a voided next match gets no "through to" notice', async () => {
+  db.tables.matches.find((x: any) => x.id === id('s0'))!.voided_at = '2026-12-08T06:00:00Z';
+  await win('q0', 0);
+  expect(next()).toEqual([]);
+});
+test('VL-085: a voided row in a later round does not change the round’s name (still the Semi-final)', async () => {
+  db.tables.matches.push(row('x4', 4, 0, null, null, null, null, { voided_at: '2026-12-08T06:00:00Z' }));
+  await win('q0', 0);
+  expect(next()[0]!.title).toBe('Through to the Semi-final · Pune Cup');
+});
+test('VL-086: a voided feeder of the other place is not named as the opponent-to-be', async () => {
+  db.t('users').push({ id: FAN, deleted_at: null });
+  follow(0, FAN);
+  db.tables.matches.find((x: any) => x.id === id('q1'))!.voided_at = '2026-12-08T06:00:00Z';
+  await win('q0', 0);
+  expect(toFollowers()[0]!.body).toBe('Hadapsar Hawks v an opponent still to be decided · Sun 6 Dec · 5:20 pm · Baner 1.');
+});
+
+// Voided-live (b) · VL-087 / 088: the champion, crowned when the third-place match ends, is the final's winner —
+// never a voided row's (a plain knockout, and a knockout drawn as bracket 'ko').
+const crownAfterThird = async (bracket: string | null) => {
+  for (const x of db.tables.matches as any[]) Object.assign(x, { status: 'completed', bracket, winner_team_id: x.winner_team_id ?? x.team_a_id ?? team(0) });
+  Object.assign(db.tables.matches.find((x: any) => x.id === id('f'))!, { team_a_id: team(0), team_b_id: team(4), team_a_name: NAMES[0], team_b_name: NAMES[4], winner_team_id: team(0) });
+  db.tables.matches.push(row('x4', 4, 0, 5, 6, null, null, { status: 'completed', bracket, winner_team_id: team(5), voided_at: '2026-12-08T06:00:00Z' }));
+  db.tables.matches.push(row('t3', 3, 1, 2, 6, null, null, { third_place: true, bracket }));
+  await win('t3', 2);
+  expect(db.t('tournaments')[0]!.champion_team_id).toBe(team(0));
+};
+test('VL-087: a voided last-round row is not the final (plain knockout)', async () => { await crownAfterThird(null); });
+test('VL-088: a voided last-round row is not the final (bracket ko)', async () => { await crownAfterThird('ko'); });

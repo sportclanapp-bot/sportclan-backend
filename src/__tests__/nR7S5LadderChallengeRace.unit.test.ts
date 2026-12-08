@@ -53,3 +53,11 @@ describe('N-R7-S5 · two challenges for the same rung at once', () => {
     expect(db.t('matches')).toHaveLength(2);
   });
 });
+
+// Voided-live (b) · VL-093 / 095: a voided challenge (even one voided while live) is not a challenge to play first.
+test('a voided open challenge holds nobody back: the same pair can challenge again', async () => {
+  db.t('matches').push({ id: 'old', tournament_id: 'T', team_a_id: 'D', team_b_id: 'C', status: 'live', voided_at: '2026-12-08T06:00:00Z', created_at: '2026-10-02T00:00:00Z' });
+  const r = await run('uD', { defender_team_id: 'C' });
+  expect(r.statusCode).toBe(200);
+  expect(db.t('matches').filter((m: any) => !m.voided_at)).toHaveLength(1);
+});

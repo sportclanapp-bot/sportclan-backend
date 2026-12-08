@@ -134,3 +134,23 @@ describe('Q31 · a decider match for two teams level on every tie-break', () => 
     expect(tour().champion_team_id).toBe(A);
   });
 });
+
+// Voided-live (b) · VL-098 / 099 / 100: a voided decider holds nothing open, decides nothing, and shows as voided.
+describe('Q31 · a voided decider match', () => {
+  const V = '2026-12-08T06:00:00Z';
+  beforeEach(async () => { setup([m('1', A, B, null, 1, 1)]); await advanceTournamentWinner('1'); });
+
+  test('VL-098: a voided open decider does not block setting another', async () => {
+    const first = await call(createDecider, { group: null, team_ids: [A, B] });
+    db.matches.find((x) => x.id === first.body.match_id)!.voided_at = V;
+    expect((await call(createDecider, { group: null, team_ids: [A, B] })).code).toBe(201);
+  });
+  test('VL-099 / VL-100: a voided decider’s winner goes nowhere, and it shows as voided', async () => {
+    const r = await call(createDecider, { group: null, team_ids: [A, B] });
+    Object.assign(db.matches.find((x) => x.id === r.body.match_id)!, { status: 'completed', winner_team_id: B, voided_at: V });
+    const { settings, view } = await applyDeciders(tour() as any);
+    expect(settings.lots).toBeUndefined();
+    expect(tour().champion_team_id).toBeNull();
+    expect(view).toEqual([{ group: null, match_id: r.body.match_id, team_ids: [A, B], status: 'voided', winner_team_id: null, closed: false }]);
+  });
+});

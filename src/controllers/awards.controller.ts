@@ -30,8 +30,8 @@ type M = { id: string; team_a_id: string | null; team_b_id: string | null; team_
 
 const TITLES = { 1: 'Winner', 2: 'Runner-up', 3: 'Third', 4: 'Fourth' } as const;
 
-/** Audit #65: a knockout match is decided when it has a winner — played, or a walkover (abandoned with a winner); not a voided one. */
-const decided = <T extends { status: string; winner_team_id: string | null; voided_at?: string | null }>(m: T): m is T & { winner_team_id: string } =>
+/** Audit #65: a knockout match is decided when it has a winner — played, or a walkover (abandoned with a winner); not a voided one (exported: voided-live VL-032 tests the guard itself — every caller today passes rows already cleared of voided ones). */
+export const decided = <T extends { status: string; winner_team_id: string | null; voided_at?: string | null }>(m: T): m is T & { winner_team_id: string } =>
   !!m.winner_team_id && !m.voided_at && (m.status === 'completed' || m.status === 'abandoned');
 
 /** Pure: the knockout's placings from its matches (final, third-place match or semi-finals). */

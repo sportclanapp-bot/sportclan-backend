@@ -117,3 +117,31 @@ test('the bracket leaves out a replaced fixture; the route is wired', () => {
   expect(b).toMatch(/filter\(\(m: any\) => !m\.replaced_by\)/);
   expect(fs.readFileSync(path.join(__dirname, '../routes/matches.routes.ts'), 'utf8')).toMatch(/'\/:id\/replace', authenticateToken, replaceVoidedMatch/);
 });
+
+// Voided-live (b) · VL-028 / 030 / 031.
+test('VL-028: a later match that was voided (even live) is not "played" — the replace goes ahead', async () => {
+  seed('live'); row(BK).voided_at = now;
+  const r = await replace();
+  expect(r.statusCode).toBe(200);
+  expect(copies()).toHaveLength(1);
+});
+test('VL-030: restored between the read and the claim — no copy is made of a match no longer voided', async () => {
+  seed();
+  const orig = db.client.from;
+  (db.client as any).from = (n: string) => {
+    const b: any = orig(n);
+    if (n === 'matches') { const u = b.update; b.update = (set: any) => { if (set?.replaced_by) row(M).voided_at = null; return u(set); }; }
+    return b;
+  };
+  const r = await replace();
+  expect(r.body.already_replaced).toBe(true);
+  expect(copies()).toHaveLength(0);
+  expect(row(M).replaced_by).toBeNull();
+});
+test('VL-031: Restore does not cancel a copy that was itself voided', async () => {
+  seed(); await replace(); const cp = copies()[0];
+  row(cp.id).voided_at = now;
+  const r = res(); await unvoidMatch({ userId: 'org', params: { id: M } } as any, r);
+  expect(row(cp.id).status).toBe('scheduled');
+  expect(r.statusCode).toBe(409);
+});

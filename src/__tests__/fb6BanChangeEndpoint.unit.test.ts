@@ -89,3 +89,12 @@ test('bans off, or the tournament finished: refused', async () => {
   db = mk(undefined, 'completed');
   expect((await run(changeBan, ORG, { id: T }, { ban_key: KEY, kind: 'lift', reason: 'Wrong player' })).body.code).toBe('TOURNAMENT_FINISHED');
 });
+
+// Voided-live (b) · VL-050: a card in a voided match gives no ban.
+test('VL-050: the red card’s match voided — no ban, no line-up warning', async () => {
+  db = mk();
+  db.t('matches').find((m) => m.id === M(1))!.voided_at = '2026-12-08T06:00:00Z';
+  expect((await run(getDiscipline, CAP, { id: T })).body.banned).toEqual([]);
+  const w = (await run(getBannedForMatch, CAP, { id: M(4) })).body;
+  expect(w.A.length + w.B.length).toBe(0);
+});

@@ -3,7 +3,8 @@
  * rating_history, not the change made. At the 100 floor (105 loses 8 → 100) the row said -8: the
  * profile read "after 1 rated match (-8)" and a void reversed -8 (→ 108). Migration 161 recreates
  * finalize_match to store new - old and corrects the floor rows already written (not voided ones).
- * The latest finalize_match in the migrations must be 161's, and it must store new - old.
+ * The latest finalize_match in the migrations must be 161's (or 185's, 161's body + the void check — voided-live
+ * gaps, 8 Dec 2026), and it must store new - old.
  */
 import fs from 'fs';
 import path from 'path';
@@ -14,7 +15,7 @@ const defs = files.filter((f) => /CREATE OR REPLACE FUNCTION (public\.)?finalize
 
 test('the latest finalize_match stores the real change in rating_history', () => {
   const last = defs[defs.length - 1]!;
-  expect(last).toBe('161_rating_history_real_delta.sql');
+  expect(last).toBe('185_finalize_match_refuses_voided.sql');
   const sql = fs.readFileSync(path.join(dir, last), 'utf8');
   const ins = sql.slice(sql.indexOf('INSERT INTO rating_history'));
   expect(ins).toMatch(/VALUES \(v_uid, v_sport, p_match_id, v_old, v_new, v_new - v_old\);/);

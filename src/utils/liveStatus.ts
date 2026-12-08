@@ -89,6 +89,7 @@ export async function getMatchLiveStatus(match: {
   created_by?: string | null;
   umpire_id?: string | null;
   scorer_id?: string | null;
+  voided_at?: string | null;
 }): Promise<MatchLiveStatus> {
   const nowIso = new Date().toISOString();
   let lastEventAt: string | null = null;
@@ -145,7 +146,8 @@ export async function getMatchLiveStatus(match: {
   return {
     last_event_at: lastEventAt,
     scorer_last_active_at: scorerLastActiveAt,
-    scorer_signal: classify(match.status, lastEventAt, scorerLastActiveAt),
+    // Voided-live gaps (Dipak, 8 Dec 2026): a voided match is not live, whatever its status still says.
+    scorer_signal: classify(match.voided_at ? null : match.status, lastEventAt, scorerLastActiveAt),
     server_time: nowIso,
     quiet_after_ms: QUIET_AFTER_MS,
     online_window_ms: ONLINE_WINDOW_MS,

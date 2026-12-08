@@ -2153,7 +2153,7 @@ export async function getMatch(req: Request, res: Response) {
           .then((r) => r, () => ({ count: 0 })),
       ]).then(([ev, edits, removed]) => ({ count: ev.count, editsCount: (edits as { count?: number | null }).count ?? 0, removalsCount: (removed as { count?: number | null }).count ?? 0 })),
       supabase.from('match_ratings').select('match_quality, rater_id').eq('match_id', id),
-      getMatchLiveStatus(match as { id: string; status?: string | null; created_by?: string | null; umpire_id?: string | null; scorer_id?: string | null })
+      getMatchLiveStatus(match as { id: string; status?: string | null; created_by?: string | null; umpire_id?: string | null; scorer_id?: string | null; voided_at?: string | null })
         .catch(() => null), // the match payload matters more than the freshness hint
       getLease(id).then((l) => leaseWithHolder(l)).then((v) => ({ ok: true as const, v }), () => ({ ok: false as const })),
       Promise.all([
@@ -4441,7 +4441,12 @@ export async function completeMatch(req: Request, res: Response) {
     } else if (fin.error) {
       return res.status(500).json({ error: sanitizeError(fin.error) });
     } else {
-      const out = fin.data as { applied?: boolean; match?: any } | null;
+      const out = fin.data as { applied?: boolean; voided?: boolean; match?: any } | null;
+      // 185 (voided-live gaps, Dipak 8 Dec 2026): voided while this completion was on its way — the check above
+      // read the match before the void landed. finalize_match applied nothing (no rating, record or result notice).
+      if (out && out.applied === false && out.voided) {
+        return res.status(409).json({ error: 'This match was voided. Restore it before recording a result.', code: 'MATCH_VOIDED' });
+      }
       if (out && out.applied === false) {
         // N-R7-S119 (hub auto-send, 8 Nov): a replay-safe request that LOST the in-txn
         // status CAS to another copy of itself is a replay too — answer it like the
@@ -5155,11 +5160,17 @@ export async function voidMatch(req: Request, res: Response) {
       })
       .eq('id', id)
       .is('voided_at', null)
+      // Voided-live gaps (Dipak, 8 Dec 2026): and only on the match as it was read — a live match that was
+      // completed in between has records this void read none of (its walk-back would miss them).
+      .eq('status', match.status)
       .select('*');
     if (error) return res.status(500).json({ error: sanitizeError(error) });
     const updated = (claimed ?? [])[0];
     if (!updated) {
       const { data: now } = await supabase.from('matches').select('*').eq('id', id).maybeSingle();
+      if (now && !now.voided_at && now.status !== match.status) {
+        return res.status(409).json({ error: 'This match just changed (its result came in). Nothing was voided — try again.', code: 'MATCH_CHANGED' });
+      }
       return res.json({ success: true, already_voided: true, match: now ?? match });
     }
 

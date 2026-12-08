@@ -53,6 +53,10 @@ async function fanoutScoreUpdate(
   try {
     // Audit D3: no live / score notices at all while an organiser corrects the match (it isn't live to anyone else)
     if (await isBeingCorrected(matchId)) return;
+    // Voided-live gaps (Dipak, 8 Dec 2026): a voided match isn't live to anyone. The event was taken before the
+    // void landed (scoring refuses a voided match); its push, sent after, says nothing.
+    const { data: vm } = await supabase.from('matches').select('voided_at').eq('id', matchId).maybeSingle();
+    if ((vm as { voided_at?: string | null } | null)?.voided_at) return;
     // Participants + anyone who followed the match (SC-A1) — deduped.
     const [{ data: participants }, { data: followers }] = await Promise.all([
       supabase.from('match_participants').select('user_id').eq('match_id', matchId),

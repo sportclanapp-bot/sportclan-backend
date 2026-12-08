@@ -215,3 +215,27 @@ describe('F089 · a retirement by side', () => {
     expect(writes()).toHaveLength(0);
   });
 });
+
+// Voided-live (b) · VL-065: a team tie voided while live takes no rubber retirement (restore it first).
+import { standardRules } from '../utils/matchRules';
+test('VL-065: a retirement in a voided live tie records nothing and is refused', async () => {
+  mockSport = { slug: 'badminton', allows_draw: false };
+  const R = (n: number) => ({ key: `S${n}`, label: `Singles ${n}`, players: 1 as const });
+  setup({ status: 'live', voided_at: '2026-12-08T06:00:00Z', format: null, overs: null, rules: { ...standardRules('badminton'), bestOf: 1, tie: { rubbers: [R(1), R(2), R(3)], win: 'first' } } });
+  events = [{ id: 'e1', event_type: 'score', payload: { team_side: 'A' } }, { id: 'e2', event_type: 'score', payload: { team_side: 'B' } }];
+  const r = await call({ retired: true, retired_team_id: TA, winner_team_id: TB, walkover_reason: 'Ankle' });
+  expect([r.statusCode, r.body.code]).toEqual([409, 'MATCH_VOIDED']);
+  expect(mockLog.filter((q) => q[0] === 'from:match_events' && q.some((c) => c.startsWith('insert:')))).toHaveLength(0);
+});
+
+// Voided-live (b) · VL-064: "End match" on a voided result with a correction still open does not finish the correction.
+test('VL-064: a voided match is never finished as a correction (it stays as voided, nothing written)', async () => {
+  mockOrganiser = true;
+  setup({ status: 'completed', voided_at: '2026-12-08T06:00:00Z', winner_team_id: TA });
+  const base = mockNext;
+  mockNext = (q) => (q[0] === 'from:tournament_changes' ? { data: [{ match_id: MATCH, tournament_id: 'T', was: null }] } : base(q));
+  const r = await call({ winner_team_id: TB });
+  mockOrganiser = false;
+  expect([r.statusCode, r.body.error]).toEqual([400, 'Match already completed']);
+  expect(writes()).toHaveLength(0);
+});

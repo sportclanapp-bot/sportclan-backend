@@ -21,7 +21,7 @@ jest.mock('../utils/sportCache', () => ({
 jest.mock('../utils/sports', () => ({ ...jest.requireActual('../utils/sports'), isSportInactive: jest.fn(async () => inactive) }));
 
 // eslint-disable-next-line import/first
-import { typedScore } from '../controllers/scoring.controller';
+import { typedScore, authorizeScorer } from '../controllers/scoring.controller';
 
 const M = 'mmmmmmmm-mmmm-4mmm-8mmm-000000000014';
 const call = async () => {
@@ -47,5 +47,24 @@ describe('audit #14: a typed score respects the scoring pad', () => {
     inactive = true;
     const r = await call();
     expect(r.body.code).toBe('SPORT_INACTIVE');
+  });
+});
+
+// Voided-live (b) · VL-P29 / P25.
+describe('a voided match takes no typed result, and is not reopened for a correction', () => {
+  beforeEach(() => { leaseOk = true; inactive = false; });
+  it('VL-P29: a match voided while live refuses a typed score; nothing is written', async () => {
+    db.t('matches')[0]!.voided_at = '2026-12-08T06:00:00Z';
+    const r = await call();
+    expect([r.statusCode, r.body.code]).toEqual([409, 'MATCH_FINISHED']);
+    expect(db.t('match_events')).toHaveLength(0);
+    expect(db.t('matches')[0]!.status).toBe('live');
+  });
+  it('VL-P25: a voided finished result with a correction open stays finished for its organiser', async () => {
+    Object.assign(db.t('matches')[0]!, { status: 'completed', tournament_id: 'T', voided_at: '2026-12-08T06:00:00Z' });
+    db.t('tournaments').push({ id: 'T', created_by: 'me', parent_id: null });
+    db.t('tournament_changes').push({ id: 'c1', kind: 'result_correction', match_id: M, tournament_id: 'T', closed_at: null });
+    const a = await authorizeScorer(M, 'me', null);
+    expect(a.ok && a.match.status).toBe('completed');
   });
 });

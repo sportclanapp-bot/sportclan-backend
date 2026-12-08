@@ -160,3 +160,13 @@ describe('F8 · scorers', () => {
     expect(s1.matchesScored).toBe(16 + 3); // page 2 counted
   });
 });
+
+describe('Voided-live · scorers', () => {
+  test('Voided-live: the scorer ranking reads completed matches with voided_at null (a voided match never counts)', async () => {
+    results = [{ data: [{ created_by: 's1' }] }, { data: [{ id: 's1', name: 'S1' }] }];
+    await call(getScorerLeaderboard, {});
+    const q = queries[0].join(' ');
+    expect(q).toContain('from:matches');
+    expect(q).toMatch(/is:\["voided_at",null\]/);
+  });
+});

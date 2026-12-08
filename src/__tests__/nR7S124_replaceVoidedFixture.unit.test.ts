@@ -17,7 +17,7 @@ jest.mock('../utils/notify', () => ({ ...jest.requireActual('../utils/notify'), 
 const mockAdvance = jest.fn(async () => undefined);
 jest.mock('../controllers/tournaments.controller', () => ({ ...jest.requireActual('../controllers/tournaments.controller'), advanceTournamentWinner: (...a: unknown[]) => (mockAdvance as any)(...a), recrownAfterVoidChange: jest.fn(async () => undefined) }));
 // eslint-disable-next-line import/first
-import { unvoidMatch } from '../controllers/matches.controller';
+import { unvoidMatch, voidMatch } from '../controllers/matches.controller';
 // eslint-disable-next-line import/first
 import { replaceVoidedMatch, replacedMatchIds } from '../controllers/matchReplace.controller';
 
@@ -144,4 +144,18 @@ test('VL-031: Restore does not cancel a copy that was itself voided', async () =
   const r = res(); await unvoidMatch({ userId: 'org', params: { id: M } } as any, r);
   expect(row(cp.id).status).toBe('scheduled');
   expect(r.statusCode).toBe(409);
+});
+test('VL-067: the semi can be voided while the final it filled is voided (a voided match is not "played")', async () => {
+  seed(); row(S1).completed_at = now;
+  const r = res(); await voidMatch({ userId: 'org', params: { id: S1 }, body: { reason: 'Wrong winner' } } as any, r);
+  expect(r.statusCode).toBe(200);
+  expect(row(S1).voided_at).toBeTruthy();
+});
+test('VL-069: Restore on a match that isn’t voided (a cancelled copy) changes nothing and says so', async () => {
+  seed(); await replace(); const cp = copies()[0];
+  await unvoidMatch({ userId: 'org', params: { id: M } } as any, res()); // the copy is cancelled, M restored
+  expect([row(cp.id).status, row(cp.id).voided_at ?? null]).toEqual(['cancelled', null]);
+  const r = res(); await unvoidMatch({ userId: 'org', params: { id: cp.id } } as any, r);
+  expect([r.statusCode, r.body.already_active]).toEqual([200, true]);
+  expect(row(M).voided_at).toBeNull();
 });

@@ -106,8 +106,10 @@ export function fakeDb(seed: Record<string, Row[]> = {}, opts: { maxRows?: numbe
         for (const ch of String(expr ?? '')) { if (ch === '(') depth++; if (ch === ')') depth--; if (ch === ',' && depth === 0) { raw.push(cur); cur = ''; } else cur += ch; }
         raw.push(cur);
         // P2C-28 review: 'a.gt.x' / 'a.lt.x' too (ISO times compare as strings)
-        const parts = raw.map((x) => x.match(/^([\w.>-]+)\.(eq|is|in|gt|lt)\.(.*)$/));
-        const hit = (r: Row, m: RegExpMatchArray) => (m[2] === 'is' && m[3] === 'null' ? (at(r, m[1]!) ?? null) === null
+        // Voided-live (b), 8 Dec 2026: 'a.not.is.null' (it read as a column "a.not" IS NULL — true for every row).
+        const parts = raw.map((x) => x.match(/^([\w.>-]+?)\.(not\.is)\.(null)$/) ?? x.match(/^([\w.>-]+)\.(eq|is|in|gt|lt)\.(.*)$/));
+        const hit = (r: Row, m: RegExpMatchArray) => (m[2] === 'not.is' ? (at(r, m[1]!) ?? null) !== null
+          : m[2] === 'is' && m[3] === 'null' ? (at(r, m[1]!) ?? null) === null
           : m[2] === 'gt' ? at(r, m[1]!) != null && String(at(r, m[1]!)) > m[3]! : m[2] === 'lt' ? at(r, m[1]!) != null && String(at(r, m[1]!)) < m[3]!
           : m[2] === 'in' ? m[3]!.replace(/^\(|\)$/g, '').split(',').includes(String(at(r, m[1]!))) : String(at(r, m[1]!)) === m[3]);
         if (parts.length && parts.every(Boolean)) filters.push((r) => parts.some((m) => hit(r, m!)));

@@ -78,3 +78,21 @@ describe('audit #5: who may take a match official seat', () => {
     expect(m(CASUAL).umpire_offer_by).toBeNull();
   });
 });
+
+// Voided-live (b) · VL-P17 / P18: a voided match (still "scheduled") takes no official.
+describe('a voided match takes no official', () => {
+  beforeEach(() => { db = mkDb(); });
+  it('VL-P18: an umpire can’t take the seat of a voided casual match', async () => {
+    m(CASUAL).voided_at = '2026-12-08T06:00:00Z';
+    const r = await call(selfAssignUmpire, STRANGER, CASUAL);
+    expect(r.status).toBe(409);
+    expect(m(CASUAL).umpire_id).toBeNull();
+    expect(m(CASUAL).umpire_offer_by).toBeNull();
+  });
+  it('VL-P17: the creator can’t accept an offer to officiate a voided match', async () => {
+    Object.assign(m(CASUAL), { umpire_offer_by: STRANGER, voided_at: '2026-12-08T06:00:00Z' });
+    const r = await call(answerUmpireOffer, CREATOR, CASUAL, { accept: true });
+    expect(r.status).toBe(409);
+    expect(m(CASUAL).umpire_id).toBeNull();
+  });
+});

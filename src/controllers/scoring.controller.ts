@@ -717,6 +717,30 @@ export async function validateScoringEvent(
     const { data: reds } = await supabase.from('match_events').select('id').eq('match_id', match.id).eq('event_type', 'card').eq('payload->>kind', 'red').eq('payload->>player_id', payload.player_id).limit(1);
     if ((reds ?? []).length) return refuse(400, { error: 'A player sent off can’t take a shoot-out kick.', code: 'SHOOTOUT_SENT_OFF' });
   }
+  // FOUND-1 (football audit round 1 · R1-2, 9 Dec 2026): without rolling subs a football player who has been
+  // replaced takes no further part (IFAB Law 3.3). FOUND-3: only players on the pitch at the end take shoot-out
+  // kicks (Law 10) — not one who went off and stayed off. This game's subs only (a series' next game starts afresh).
+  if (((event_type === 'sub') || (event_type === 'note' && payload?.kind === 'shootout_kick')) && payload && typeof payload.player_id === 'string' && payload.player_id) {
+    const slugF = match.sport_id ? normSportSlug((await getSport(match.sport_id))?.slug) : '';
+    const rollingF = rulesOf(slugF, match).rollingSubs === true;
+    if (slugF === 'football' && (event_type === 'note' || !rollingF)) {
+      const evs = ((await matchEventsAll(match.id, 'event_type, payload', (q) => q.in('event_type', ['sub', 'note']))) ?? []) as Array<{ event_type: string; payload?: Record<string, unknown> | null }>;
+      const sideF = payload.team_side === 'B' ? 'B' : 'A';
+      const off = new Set<string>();
+      for (const e of evs) {
+        const p = e.payload ?? {};
+        if (e.event_type === 'note' && p.kind === 'game_end') { off.clear(); continue; }
+        if (e.event_type !== 'sub' || (p.team_side === 'B' ? 'B' : 'A') !== sideF) continue;
+        if (typeof p.player_id === 'string' && rollingF) off.delete(p.player_id); // rolling: back on the pitch
+        if (typeof p.off_id === 'string') off.add(p.off_id);
+      }
+      if (off.has(payload.player_id)) {
+        return refuse(400, event_type === 'sub'
+          ? { error: 'A player who has been replaced can’t come back on in this match (no rolling subs).', code: 'NO_REENTRY' }
+          : { error: 'Only players on the pitch at the end take shoot-out kicks — this player was replaced.', code: 'SHOOTOUT_OFF_PITCH' });
+      }
+    }
+  }
   // Stage 15 follow-up: a series game's shoot-out tally (football, hockey) — kept apart from the goals.
   if (event_type === 'note' && payload && payload.kind === 'shootout') {
     const slug = match.sport_id ? normSportSlug((await getSport(match.sport_id))?.slug) : '';

@@ -1571,6 +1571,8 @@ export function sentOffIds(events: ReadonlyArray<{ event_type: string; payload?:
  */
 export function shootoutBlocked(
   events: ReadonlyArray<{ event_type: string; payload?: unknown }>, side: 'A' | 'B', eligible: readonly string[], perSide: number, same: boolean,
+  /** FOUND-3 (football, IFAB Law 10): players not on the pitch at the end (replaced, or a bench that never came on) take no kick. */
+  offPitch: readonly string[] = [],
 ): string[] {
   const red = new Set<string>();
   const kicks: string[] = [];
@@ -1581,7 +1583,7 @@ export function shootoutBlocked(
     if (e.event_type === 'card' && p.kind === 'red' && typeof p.player_id === 'string') red.add(p.player_id);
     if (e.event_type === 'note' && p.kind === 'shootout_kick') { sideKicks += 1; if (typeof p.player_id === 'string') kicks.push(p.player_id); }
   }
-  const ok = eligible.filter((id) => !red.has(id));
+  const ok = eligible.filter((id) => !red.has(id) && !offPitch.includes(id));
   let allowed: Set<string>;
   if (sideKicks < perSide) allowed = new Set(ok.filter((id) => !kicks.includes(id)));
   else if (same) { const first = new Set(kicks.slice(0, perSide)); allowed = new Set(ok.filter((id) => first.size === 0 || first.has(id))); }

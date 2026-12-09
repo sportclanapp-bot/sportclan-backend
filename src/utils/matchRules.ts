@@ -61,6 +61,12 @@ export interface MatchRules {
   target?: number;
   cap?: number | null;
   finalTarget?: number | null;
+  /**
+   * VB-11 B (throwball, 10 Dec 2026) · the deciding set's own cap (volleyball only; kept only when set):
+   * absent = the same `cap` as the other sets. Throwball: sets to 25 capped at 27, the deciding set to 15
+   * capped at 17 (at 26-all / 16-all the next point wins).
+   */
+  finalCap?: number | null;
   winBy2?: boolean;
   /**
    * Stage 10 · TT5 · play every game of the match (a "3 games, all played"
@@ -305,7 +311,7 @@ export const SPORT_RULES: Record<string, Omit<MatchRules, 'v'>> = {
  * Item 36 (25 Nov 2026): rules a sport may carry that its standard leaves out, so stored rules that
  * don't use them stay exactly as they were (and older apps read them as before).
  */
-const OPTIONAL_RULES: Record<string, readonly string[]> = { chess: ['physicalClock'] };
+const OPTIONAL_RULES: Record<string, readonly string[]> = { chess: ['physicalClock'], volleyball: ['finalCap'] }; // VB-11 B: the deciding set's cap
 
 /** The sport's standard rules, versioned. Unknown sport → just the version. */
 export function standardRules(sport: string | null | undefined): MatchRules {
@@ -650,7 +656,7 @@ export function gamesWinner(a: number, b: number, bestOf: number, allGames = fal
  * takes (and the app's rally engine, via its own field names). One source for
  * both — the numbers used to be hand-copied into each.
  */
-export function setConfigOf(rules: MatchRules): { target: number; cap?: number; maxSets: number; finalTarget?: number; winBy2: boolean; allGames?: boolean } {
+export function setConfigOf(rules: MatchRules): { target: number; cap?: number; maxSets: number; finalTarget?: number; finalCap?: number; winBy2: boolean; allGames?: boolean } {
   return {
     ...(rules.allGames ? { allGames: true } : {}), // Stage 10 · TT5
     target: rules.target ?? 21,
@@ -659,6 +665,7 @@ export function setConfigOf(rules: MatchRules): { target: number; cap?: number; 
     // F153 (launch test plan): a deciding set only when there's more than one — a one-set volleyball
     // match took its only set as the deciding one (15) and ended there.
     ...(rules.finalTarget != null && (rules.bestOf ?? 3) > 1 ? { finalTarget: rules.finalTarget } : {}),
+    ...(rules.finalCap != null && (rules.bestOf ?? 3) > 1 ? { finalCap: rules.finalCap } : {}), // VB-11 B: the deciding set's own cap
     winBy2: rules.winBy2 ?? true,
   };
 }
@@ -793,7 +800,7 @@ const refuse = (error: string, field: string | null = null): Refusal => ({ error
 
 const FIELD_NAMES: Record<string, string> = {
   style: 'Match type', overs: 'Overs', players: 'Players a side', lastManStands: 'Last man stands', retireAt: 'Retire at', bowlerOvers: 'Max overs per bowler', extraRuns: 'Wide / no-ball runs', rebowl: 'Re-bowl wides and no-balls', freeHit: 'Free hit', inningsMinutes: 'Innings time cap', powerplayOvers: 'Powerplay overs', oneTipOneHand: 'One tip, one hand', sixAndOut: 'Six and out', noLbw: 'No LBW', bestOf: 'Match length', target: 'Points to win a game', cap: 'Point cap',
-  finalTarget: 'Deciding game target', winBy2: 'Win by 2', allGames: 'Every game played', periods: 'Periods', periodMinutes: 'Period length', halfTimeMinutes: 'Half-time', penaltyKicks: 'Penalty kicks', extraTimeMinutes: 'Extra time', walkoverGoals: 'Walkover score', rollingSubs: 'Rolling subs', offside: 'Offside', sinBinMinutes: 'Sin bin', shootoutTakers: 'Shoot-out takers', yellowCardMinutes: 'Yellow card', overtimeMinutes: 'Overtime', targetScore: 'First to', pointSet: 'Points', foulOut: 'Foul-out', timeoutsPerSet: 'Timeouts a set', rubbers: 'Rubbers', scoring: 'Scoring', gamesPerSet: 'Games a set', tiebreak: 'Tiebreak', tiebreakTo: 'Tiebreak points', matchTiebreak: 'Match tiebreak', adScoring: 'Game scoring', timeLimitMinutes: 'Time limit', timedLevel: 'Level at time', tiebreakAt: 'Tiebreak at', finalSetTiebreakTo: 'Final-set tiebreak', noLet: 'Lets', ballChange: 'New balls', penaltyLadder: 'Code violations', tie: 'Team tie', queenPoints: 'Queen', queenCutoff: 'Queen cut-off', boardCap: 'Boards a game', gameMinutes: 'Minutes a game', carromMode: 'Carrom game', queenValue: 'Queen (point carrom)',
+  finalTarget: 'Deciding game target', finalCap: 'Deciding set cap', winBy2: 'Win by 2', allGames: 'Every game played', periods: 'Periods', periodMinutes: 'Period length', halfTimeMinutes: 'Half-time', penaltyKicks: 'Penalty kicks', extraTimeMinutes: 'Extra time', walkoverGoals: 'Walkover score', rollingSubs: 'Rolling subs', offside: 'Offside', sinBinMinutes: 'Sin bin', shootoutTakers: 'Shoot-out takers', yellowCardMinutes: 'Yellow card', overtimeMinutes: 'Overtime', targetScore: 'First to', pointSet: 'Points', foulOut: 'Foul-out', timeoutsPerSet: 'Timeouts a set', rubbers: 'Rubbers', scoring: 'Scoring', gamesPerSet: 'Games a set', tiebreak: 'Tiebreak', tiebreakTo: 'Tiebreak points', matchTiebreak: 'Match tiebreak', adScoring: 'Game scoring', timeLimitMinutes: 'Time limit', timedLevel: 'Level at time', tiebreakAt: 'Tiebreak at', finalSetTiebreakTo: 'Final-set tiebreak', noLet: 'Lets', ballChange: 'New balls', penaltyLadder: 'Code violations', tie: 'Team tie', queenPoints: 'Queen', queenCutoff: 'Queen cut-off', boardCap: 'Boards a game', gameMinutes: 'Minutes a game', carromMode: 'Carrom game', queenValue: 'Queen (point carrom)',
   drawAllowed: 'Draws', baseMinutes: 'Clock', incrementSeconds: 'Increment', physicalClock: 'Physical clock',
   // Stage 15.
   timeouts: 'Time-outs', teamFoulBonus: 'Bonus from team foul', teamFoulPossessionAt: 'Free throws and the ball from team foul', overtimeTo: 'Overtime to', ejectAfter: 'Ejection after', ejectCounts: 'Ejections count', coachEjectC: 'Coach ejection (C)', coachEjectB: 'Coach ejection (B)',
@@ -1048,6 +1055,12 @@ export function rulesRefusal(sport: string | null | undefined, rules: unknown): 
     if (!isWhole(r.cap) || r.cap < lo) {
       return refuse(`The cap must be off, or ${lo} or more.`, 'cap');
     }
+  }
+  // VB-11 B: the deciding set's own cap — off, or at least the deciding set's target (it couldn't be reached).
+  if (r.finalCap != null) {
+    // L3 (session 52): only with a deciding set of its own (the pad and the server read it there alone).
+    if (typeof r.finalTarget !== 'number') return refuse('A deciding set’s cap needs the deciding set’s own points.', 'finalCap');
+    if (!isWhole(r.finalCap) || r.finalCap < r.finalTarget) return refuse(`The deciding set’s cap must be off, or ${r.finalTarget} or more.`, 'finalCap');
   }
   // BUILD 3.38: the deciding set's points (null = the same as the others).
   if (rally?.finalTarget && r.finalTarget !== null && (!isWhole(r.finalTarget) || r.finalTarget < 1)) { // Stage 13 · CR3: no top
@@ -1403,6 +1416,7 @@ export function timedRulesLabel(sport: string | null | undefined, rules: MatchRu
     if (rules.timeLimitMinutes) parts.push(`timed · ${rules.timeLimitMinutes} min${rules.timedLevel === 'draw' ? ' · level stays level' : ''}`); // Stage 11 · PB9
     if (rules.timeoutsPerSet != null && rules.timeoutsPerSet !== std.timeoutsPerSet) parts.push(rules.timeoutsPerSet === 0 ? 'no timeouts' : `${rules.timeoutsPerSet} timeout${rules.timeoutsPerSet === 1 ? '' : 's'} a set`); // BUILD 3.42
     if (rules.finalTarget !== undefined && rules.finalTarget !== std.finalTarget && (rules.bestOf ?? 3) > 1) parts.push(rules.finalTarget == null ? 'decider the same' : `decider to ${rules.finalTarget}`); // BUILD 3.38 (Stage 11 follow-up: a one-set match has no decider to mention)
+    if (rules.finalCap != null && (rules.bestOf ?? 3) > 1) parts.push(`decider cap ${rules.finalCap}`); // VB-11 B
     // Stage 14 · VB2 / VB4 / VB7 / VB12: volleyball's own, when not the standard.
     if (key === 'volleyball') {
       const sw = courtSwitchOf(rules);

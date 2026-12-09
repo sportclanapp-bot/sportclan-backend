@@ -23,6 +23,12 @@ export const BOARD_PREVIEW = 5;
 export type BoardRow = {
   user_id: string | null; team_id: string | null; name: string; team_name: string | null;
   value: number; detail: string;
+  /**
+   * BB-10 B (Dipak, 4 Dec 2026) · basketball's counting boards: the total a game, to one decimal — the total
+   * over the matches the player has a line in (the "N matches" beside it). Shown beside the total; the board
+   * still ranks by the total.
+   */
+  per_game?: number;
 };
 export type Board = { stat: string; title: string; one: string; many: string; kind: 'player' | 'team'; rows: BoardRow[] };
 
@@ -82,6 +88,18 @@ function topPlayers(
     .sort((a, b) => value(b) - value(a) || a.matches.size - b.matches.size || a.name.localeCompare(b.name))
     .map((t) => ({ user_id: t.user_id, team_id: t.team_id, name: t.name, team_name: t.team_id ? teamNames[t.team_id] ?? null : null, value: value(t), detail: detail(t) }));
   return { stat, title, one, many, kind: 'player', rows };
+}
+
+/** BB-10 B: the basketball boards that count (not the shooting shares). */
+export const PER_GAME_BOARDS: ReadonlySet<string> = new Set(['points', 'assists', 'rebounds', 'steals', 'blocks', 'efficiency', 'turnovers']);
+/** BB-10 B: each row's total a game (one decimal), over the matches it was counted from. The order is untouched. */
+function withPerGame(b: Board, tallies: PTally[]): Board {
+  const games = new Map<string, number>();
+  for (const t of tallies) games.set(`${t.user_id ?? ''}|${t.team_id ?? ''}|${t.name}`, t.matches.size);
+  return { ...b, rows: b.rows.map((r) => {
+    const g = games.get(`${r.user_id ?? ''}|${r.team_id ?? ''}|${r.name}`) ?? 0;
+    return g > 0 ? { ...r, per_game: Math.round((10 * r.value) / g) / 10 } : r;
+  }) };
 }
 
 type TTally = { team_id: string; played: number; won: number; lost: number; drawn: number; games: number; gamesLost: number; pf: number; pa: number; cleanSheets: number; tbWon: number; tbLost: number; aces: number; pc: number; pcGoals: number };
@@ -205,7 +223,7 @@ export function sportBoards(
       topPlayers(shooters('tpm', 'tpa'), 'tp_pct', '3-point %', '%', '%', teamNames, (t) => pct(t.s.tpm ?? 0, t.s.tpa ?? 0), (t) => `${t.s.tpm ?? 0}/${t.s.tpa ?? 0}`),
       topPlayers(shooters('ftm', 'fta'), 'ft_pct', 'Free throw %', '%', '%', teamNames, (t) => pct(t.s.ftm ?? 0, t.s.fta ?? 0), (t) => `${t.s.ftm ?? 0}/${t.s.fta ?? 0}`),
       topPlayers(p, 'turnovers', 'Turnovers', 'turnover', 'turnovers', teamNames, (t) => t.s.turnovers ?? 0, played),
-    ].filter((b, i) => i < 2 || b.rows.length > 0);
+    ].filter((b, i) => i < 2 || b.rows.length > 0).map((b) => (PER_GAME_BOARDS.has(b.stat) ? withPerGame(b, p) : b));
   }
   const teams = teamTallies(matches);
   const wins = topTeams(teams, 'wins', 'Most wins', 'win', 'wins', teamNames, (t) => t.won, record, false, (a, b) => a.lost - b.lost);

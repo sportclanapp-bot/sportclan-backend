@@ -82,15 +82,16 @@ function rallyPoints(rules: MatchRules, sets: TypedSet[], sideOut: boolean, u: '
     if (set.a === set.b) return { problem: `${U} ${g + 1} (${label(set)}) has no winner.`, points, winner: null };
     const deciding = bestOf > 1 && g + 1 === bestOf; // N-R7-S25: a one-set match has no decider (matchRules drops finalTarget at best of 1)
     const target = deciding && rules.finalTarget ? rules.finalTarget : rules.target ?? 11;
+    const cap = deciding && rules.finalTarget && rules.finalCap != null ? rules.finalCap : rules.cap; // VB-11 B: the deciding set's own cap (with its own target, as the pad)
     const winner: TypedSide = set.a > set.b ? 'A' : 'B';
     const order = interleave(winner, Math.max(set.a, set.b), Math.min(set.a, set.b));
     // Replay: the game ends exactly on its last point.
     let a = 0; let b = 0;
     for (let i = 0; i < order.length; i++) {
       if (order[i] === 'A') a++; else b++;
-      const w = rallyWon(a, b, target, rules.cap, winBy2);
+      const w = rallyWon(a, b, target, cap, winBy2);
       if (w && i < order.length - 1) return { problem: `${U} ${g + 1}: ${label(set)} isn’t a score a ${u} can finish on (it ends at ${a}–${b}).`, points, winner: null };
-      if (!w && i === order.length - 1) return { problem: `${U} ${g + 1}: ${label(set)} isn’t finished — ${winBy2 ? `to ${target}, win by 2${rules.cap ? ` (up to ${rules.cap})` : ''}` : `to ${target}`}.`, points, winner: null };
+      if (!w && i === order.length - 1) return { problem: `${U} ${g + 1}: ${label(set)} isn’t finished — ${winBy2 ? `to ${target}, win by 2${cap ? ` (up to ${cap})` : ''}` : `to ${target}`}.`, points, winner: null };
     }
     if (soState) {
       // Side-out: a point scores only for the server — a rally first wins the serve back.

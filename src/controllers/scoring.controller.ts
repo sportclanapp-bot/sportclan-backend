@@ -1418,7 +1418,7 @@ export const RALLY_TIE_SPORTS: ReadonlySet<string> = new Set(['badminton', 'tabl
  * any stray point after the decider was scored into it.
  */
 export function rollupSets(
-  cfg: { target: number; cap?: number; maxSets: number; finalTarget?: number; winBy2: boolean; allGames?: boolean },
+  cfg: { target: number; cap?: number; maxSets: number; finalTarget?: number; finalCap?: number; winBy2: boolean; allGames?: boolean },
   events: { event_type: string; payload: any }[],
   sideOf: (p: any) => 'A' | 'B',
   /** Stage 11 · PB9: a timed match — what a level score at the buzzer does. */
@@ -1468,7 +1468,7 @@ export function rollupSets(
       const v = Number(p.value ?? 1);
       if (sideOf(p) === 'A') curA += v; else curB += v;
     }
-    const w = setWon(curA, curB, target, cfg.cap, cfg.winBy2);
+    const w = setWon(curA, curB, target, cfg.finalCap != null && cfg.finalTarget && period === cfg.maxSets ? cfg.finalCap : cfg.cap, cfg.winBy2); // VB-11 B: the deciding set's own cap
     if (w) {
       setScoresA.push(curA); setScoresB.push(curB);
       if (w === 'A') setsA += 1; else setsB += 1;
@@ -1615,7 +1615,7 @@ export function rollupTieSpec(
  * `setScores` are every game played, in order, across the rubbers.
  */
 export function rollupTie(
-  cfg: { target: number; cap?: number; maxSets: number; finalTarget?: number; winBy2: boolean; allGames?: boolean },
+  cfg: { target: number; cap?: number; maxSets: number; finalTarget?: number; finalCap?: number; winBy2: boolean; allGames?: boolean },
   rubbers: number,
   events: { event_type: string; payload: any }[],
   sideOf: (p: any) => 'A' | 'B',
@@ -1632,7 +1632,7 @@ export function rollupTie(
     const p: any = e.payload || {};
     if (sideOf(p) === 'A') curA += 1; else curB += 1;
     const target = cfg.finalTarget && period === cfg.maxSets ? cfg.finalTarget : cfg.target;
-    const w = setWon(curA, curB, target, cfg.cap, cfg.winBy2);
+    const w = setWon(curA, curB, target, cfg.finalCap != null && cfg.finalTarget && period === cfg.maxSets ? cfg.finalCap : cfg.cap, cfg.winBy2); // VB-11 B: the deciding set's own cap
     if (!w) continue;
     setScoresA.push(curA); setScoresB.push(curB);
     if (w === 'A') gamesA += 1; else gamesB += 1;

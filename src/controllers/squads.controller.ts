@@ -32,11 +32,11 @@ import { excludeDeletedEmbed } from '../utils/activeUser';
 import { banChangeRefusal, settingsOf, storedSettings, womenOnCourtProblem, type BanChange, type SquadRules } from '../utils/tournamentSettings';
 import { possessive } from '../utils/possessive';
 import { notifyUser, notifyUsers } from '../utils/notify';
-import { disciplineRecords, bannedFrom, openBans, type DMatch, type DCard } from '../utils/discipline';
+import { disciplineRecords, bannedFrom, openBans, disqualificationCards, type DMatch, type DCard } from '../utils/discipline';
 import { plural } from '../utils/plural';
 
 const NAME_MAX = 60; const NOTE_MAX = 200;
-type T = { id: string; settings: unknown; fixtures_generated: boolean | null; registration_deadline: string | null; entry_kind: string | null; format: string | null };
+type T = { id: string; settings: unknown; fixtures_generated: boolean | null; registration_deadline: string | null; entry_kind: string | null; format: string | null; /** BB-9 B: the sport (basketball's disqualifications ban). */ sport_id?: string | null };
 type Row = { id: string; team_id: string; user_id: string | null; guest_name: string | null; jersey_number: number | null; id_checked_at: string | null; id_checked_by: string | null; id_note: string | null; position?: string | null };
 
 /** FB-7 B (Dipak, 4 Dec 2026): an optional playing position per squad player (migration 184); clean sheets stay by team. */
@@ -56,7 +56,7 @@ export function squadLocked(t: Pick<T, 'settings' | 'fixtures_generated' | 'regi
 
 async function loadT(id: string): Promise<T | null> {
   if (!isUuid(id)) return null;
-  const { data } = await supabase.from('tournaments').select('id, settings, fixtures_generated, registration_deadline, entry_kind, format').eq('id', id).maybeSingle();
+  const { data } = await supabase.from('tournaments').select('id, settings, fixtures_generated, registration_deadline, entry_kind, format, sport_id').eq('id', id).maybeSingle();
   return (data as T | null) ?? null;
 }
 /** The team's entry status here ('approved' | 'pending' | 'withdrawn'), or null when it isn't entered. */
@@ -89,20 +89,25 @@ async function names(ids: string[]): Promise<Map<string, string>> {
 
 /** F5: the tournament's discipline records (bans) from its fixtures and cards. */
 async function records(tid: string, t: T, opts?: { skipChange?: string }) {
-  const ms = await allRows(() => supabase.from('matches').select('id, team_a_id, team_b_id, status, round, group_label, scheduled_at, match_no, voided_at, result_type').eq('tournament_id', tid));
-  const list = ((ms ?? []) as Array<{ id: string; team_a_id: string | null; team_b_id: string | null; status: string; round: number | null; group_label: string | null; scheduled_at: string | null; match_no: number | null; voided_at: string | null }>)
+  const ms = await allRows(() => supabase.from('matches').select('id, team_a_id, team_b_id, status, round, group_label, scheduled_at, match_no, voided_at, result_type, rules').eq('tournament_id', tid));
+  const list = ((ms ?? []) as Array<{ id: string; team_a_id: string | null; team_b_id: string | null; status: string; round: number | null; group_label: string | null; scheduled_at: string | null; match_no: number | null; voided_at: string | null; rules?: unknown }>)
     .filter((m) => !m.voided_at)
     .sort((a, b) => ((a.group_label != null || (a.round ?? 0) === 0) === (b.group_label != null || (b.round ?? 0) === 0) ? 0 : (a.group_label != null || (a.round ?? 0) === 0) ? -1 : 1)
       || (a.scheduled_at ?? '').localeCompare(b.scheduled_at ?? '') || (a.round ?? 0) - (b.round ?? 0) || (a.match_no ?? 0) - (b.match_no ?? 0) || a.id.localeCompare(b.id));
   const knockoutFmt = t.format === 'knockout';
   const dm: DMatch[] = list.map((m) => ({ id: m.id, team_a_id: m.team_a_id, team_b_id: m.team_b_id, knockout: knockoutFmt || (m.group_label == null && (m.round ?? 0) >= 1 && t.format === 'groups_knockout'), played: m.status === 'completed' || m.status === 'abandoned' }));
   const played = dm.filter((m) => m.played).map((m) => m.id);
-  const cards = played.length ? await eventsAsStood(await selectAllIn(played, (c, f, to) => supabase.from('match_events').select('id, match_id, payload').eq('event_type', 'card').in('match_id', c).order('id').range(f, to)), played, (e) => e.event_type === 'card') : []; // audit D3 v2
+  const cardRows = played.length ? await eventsAsStood(await selectAllIn(played, (c, f, to) => supabase.from('match_events').select('id, match_id, payload').eq('event_type', 'card').in('match_id', c).order('id').range(f, to)), played, (e) => e.event_type === 'card') : []; // audit D3 v2
+  // BB-9 B (Dipak, 4 Dec 2026): in basketball, a disqualification (as the pad ejects a player) counts as a red card.
+  const basketball = !!t.sport_id && (await getSport(t.sport_id))?.slug === 'basketball';
+  const fouls = basketball && played.length ? await eventsAsStood(await selectAllIn(played, (c, f, to) => supabase.from('match_events').select('id, match_id, event_type, payload, created_at').in('event_type', ['foul', 'note']).in('match_id', c).order('created_at').order('id').range(f, to)), played, (e) => e.event_type === 'foul' || e.event_type === 'note') : [];
+  const playedSet = new Set(played);
+  const cards: DCard[] = [...((cardRows ?? []) as DCard[]), ...(basketball ? disqualificationCards(list.filter((m) => playedSet.has(m.id)), fouls as Array<{ match_id: string; event_type: string; payload?: unknown }>) : [])];
   const st = settingsOf(t as { settings?: unknown });
   const enabled = !!st.discipline;
   // FB-6: the organiser's lifts / reductions apply (`skipChange` = one ban as the cards gave it, to check a new change)
   const changes = (st.banChanges ?? []).filter((c) => !opts?.skipChange || c.ban_key !== opts.skipChange);
-  return { enabled, recs: enabled ? disciplineRecords(st.discipline, dm, (cards ?? []) as DCard[], changes) : [], played: new Set(played), allRecs: disciplineRecords({ yellowsForBan: null, redBanMatches: 0 }, dm, (cards ?? []) as DCard[]) };
+  return { enabled, recs: enabled ? disciplineRecords(st.discipline, dm, cards, changes) : [], played: playedSet, allRecs: disciplineRecords({ yellowsForBan: null, redBanMatches: 0 }, dm, cards) };
 }
 
 export async function getSquad(req: Request, res: Response) {
@@ -347,7 +352,7 @@ async function banChangeGuard(tid: string, userId: string): Promise<{ status: nu
   const { data: row } = await supabase.from('tournaments').select('name, status').eq('id', tid).maybeSingle();
   const st = (row as { status?: string } | null)?.status;
   if (st === 'completed' || st === 'cancelled') return { status: 409, body: { error: 'The tournament is finished, so its bans are fixed.', code: 'TOURNAMENT_FINISHED' } };
-  if (!settingsOf(t as { settings?: unknown }).discipline) return { status: 409, body: { error: 'Bans from cards are off in this tournament.', code: 'BANS_OFF' } };
+  if (!settingsOf(t as { settings?: unknown }).discipline) return { status: 409, body: { error: 'Bans are off in this tournament.', code: 'BANS_OFF' } };
   return { t, name: (row as { name?: string | null } | null)?.name ?? null };
 }
 

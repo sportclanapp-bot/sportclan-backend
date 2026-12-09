@@ -58,3 +58,16 @@ test('FOUND-3: a player replaced (and still off) takes no shoot-out kick; one on
   expect(await v(match({ rollingSubs: true }), kick('guest:p3'))).toBeNull();
   expect((await v(match({ rollingSubs: true }), kick('guest:p12')))?.body.code).toBe('SHOOTOUT_OFF_PITCH');
 });
+
+// R2-1 (football audit round 2, 10 Dec 2026): the player replaced by an INJURY substitution is replaced too.
+const injSub = (on: string, off: string, side = 'A') => ({ event_type: 'sub', payload: { team_side: side, player_id: on, off_id: off, injury: true } });
+test('R2-1: a player replaced by an injury sub can’t come back on (no rolling subs) and takes no shoot-out kick', async () => {
+  mockEvents = [injSub('guest:p12', 'guest:p3')];
+  const r = await v(match(), comeOn('guest:p3'));
+  expect(r?.body.code).toBe('NO_REENTRY');
+  expect(await v(match(), comeOn('guest:p13'))).toBeNull();
+  const k = await v(match(), kick('guest:p3'));
+  expect(k?.body.code).toBe('SHOOTOUT_OFF_PITCH');
+  expect(await v(match(), kick('guest:p12'))).toBeNull();
+  expect(await v(match({ rollingSubs: true }), comeOn('guest:p3'))).toBeNull();
+});

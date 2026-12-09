@@ -14,11 +14,11 @@ describe('the presets are the orders football promises', () => {
   test('keys, labels and orders', () => {
     const ps = tiebreakPresetsFor('football');
     expect(ps.map((p) => [p.key, p.label])).toEqual([
-      ['default', 'Head-to-head first'], ['local', 'Goal difference first'], ['fifa', 'FIFA (head-to-head, goals, fair play)'], ['uefa', 'UEFA (goals between them first)'],
+      ['default', 'Head-to-head first'], ['local', 'Goal difference first'], ['fifa', 'FIFA (between them first, then overall, fair play)'], ['uefa', 'UEFA (goals between them first)'],
     ]);
     expect(preset('default')).toEqual(['head_to_head', 'score_diff', 'score_scored']);
     expect(preset('local')).toEqual(['score_diff', 'score_scored', 'head_to_head']);
-    expect(preset('fifa')).toEqual(['head_to_head', 'score_diff', 'score_scored', 'fair_play']);
+    expect(preset('fifa')).toEqual(['head_to_head', 'h2h_score_diff', 'h2h_score_scored', 'score_diff', 'score_scored', 'fair_play']);
     expect(preset('uefa')).toEqual(['head_to_head', 'h2h_score_diff', 'h2h_score_scored', 'score_diff', 'score_scored']);
   });
 });
@@ -32,6 +32,19 @@ describe('hand cases', () => {
     expect(rankTeams(['X', 'Y', 'Z'], two, preset('local'), undefined, adj)).toEqual(['Y', 'X', 'Z']);
     expect(rankTeams(['X', 'Y', 'Z'], two, preset('fifa'), undefined, adj)).toEqual(['X', 'Y', 'Z']);
     expect(rankTeams(['X', 'Y', 'Z'], two, preset('uefa'), undefined, adj)).toEqual(['X', 'Y', 'Z']);
+  });
+  // Audit R1-1 (9 Dec 2026) · FIFA World Cup 2026 Regulations Art. 13: among the tied, points, then GOAL DIFFERENCE and GOALS
+  // IN THE MATCHES BETWEEN THEM, before overall goal difference. A beat B 3–0, B beat C 1–0, C beat A 1–0 (3 points each between
+  // them); each beat D: A 1–0, B 5–0, C 2–0. Between them: A +2, C 0, B −2 → A C B D. Overall: A +3, B +3, C +2 → A B C D (the old order).
+  test('FIFA: goal difference between the tied comes before overall goal difference (Art. 13)', () => {
+    const ms = [mt('A', 'B', 3, 0), mt('B', 'C', 1, 0), mt('C', 'A', 1, 0), mt('A', 'D', 1, 0), mt('B', 'D', 5, 0), mt('C', 'D', 2, 0)];
+    expect(rankTeams(['A', 'B', 'C', 'D'], ms, preset('fifa'), undefined, { fairPlay: new Map() })).toEqual(['A', 'C', 'B', 'D']);
+    expect(rankTeams(['A', 'B', 'C', 'D'], ms, preset('uefa'))).toEqual(['A', 'C', 'B', 'D']);
+    expect(rankTeams(['A', 'B', 'C', 'D'], ms, preset('default'))).toEqual(['A', 'B', 'C', 'D']); // head-to-head points, then OVERALL
+    // level between them on points and goal difference, split by goals between them: A beat B 2–1, B beat C 3–2, C beat A 1–0;
+    const g = [mt('A', 'B', 2, 1), mt('B', 'C', 3, 2), mt('C', 'A', 1, 0), mt('A', 'D', 9, 0), mt('B', 'D', 1, 0), mt('C', 'D', 1, 0)];
+    // between them: A 2–2, B 4–4, C 3–3 → goals B 4, C 3, A 2 → B C A (overall goal difference would put A first: +9)
+    expect(rankTeams(['A', 'B', 'C', 'D'], g, preset('fifa'), undefined, { fairPlay: new Map() })).toEqual(['B', 'C', 'A', 'D']);
   });
   test('FIFA: level on everything → the fair-play points decide (less is worse)', () => {
     const ms = [mt('X', 'Y', 1, 1)];

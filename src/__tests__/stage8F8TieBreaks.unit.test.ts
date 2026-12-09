@@ -18,7 +18,7 @@ test('fair play separates teams level on goals; football and hockey only; FIFA p
   expect(tiebreaksFor('hockey')).toContain('fair_play');
   expect(tiebreaksFor('badminton')).not.toContain('fair_play');
   expect([tiebreakToken('fairplay'), tiebreakLabel('football', 'fair_play')]).toEqual(['fair_play', 'Fair play (cards)']);
-  expect(tiebreakPresetsFor('football').find((p) => p.key === 'fifa')!.order).toEqual(['head_to_head', 'score_diff', 'score_scored', 'fair_play']);
+  expect(tiebreakPresetsFor('football').find((p) => p.key === 'fifa')!.order).toEqual(['head_to_head', 'h2h_score_diff', 'h2h_score_scored', 'score_diff', 'score_scored', 'fair_play']); // audit R1-1: FIFA 2026 Art. 13
 });
 
 test('level on everything: reported, placed by id — until a draw of lots orders them (all sports)', () => {

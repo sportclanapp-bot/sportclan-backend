@@ -345,8 +345,10 @@ export function tiebreakPresetsFor(sport: string | null | undefined, tie = false
     case 'cricket': out.push({ key: 'cricket', label: 'Run rate, then wins', order: ['nrr', 'wins', 'head_to_head'] }); break;
     case 'football':
       out.push({ key: 'local', label: 'Goal difference first', order: ['score_diff', 'score_scored', 'head_to_head'] });
-      // Stage 8 · F8: FIFA World Cup 2026 — head-to-head, then goal difference and goals, then fair play.
-      out.push({ key: 'fifa', label: 'FIFA (head-to-head, goals, fair play)', order: ['head_to_head', 'score_diff', 'score_scored', 'fair_play'] });
+      // Stage 8 · F8: FIFA World Cup 2026 Regulations Art. 13 — among the tied: points, goal difference and goals in the matches
+      // between them (again among those still level), then overall goal difference and goals, then fair play (audit R1-1, 9 Dec 2026:
+      // the head-to-head goal steps were missing). Stored orders keep what they hold.
+      out.push({ key: 'fifa', label: 'FIFA (between them first, then overall, fair play)', order: ['head_to_head', 'h2h_score_diff', 'h2h_score_scored', 'score_diff', 'score_scored', 'fair_play'] });
       // Stage 10 · TT4: UEFA — points, goal difference and goals in the matches between them, then overall.
       out.push({ key: 'uefa', label: 'UEFA (goals between them first)', order: ['head_to_head', 'h2h_score_diff', 'h2h_score_scored', 'score_diff', 'score_scored'] });
       break;

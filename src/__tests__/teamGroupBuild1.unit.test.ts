@@ -117,3 +117,28 @@ describe('VB-11 B · throwball: the deciding set’s own cap (finalCap)', () => 
     expect(typedMatchPoints('volleyball', { ...rules, cap: 30, finalTarget: null, finalCap: 26 }, [{ a: 25, b: 20 }, { a: 20, b: 25 }, { a: 26, b: 25 }]).problem).toBeTruthy();
   });
 });
+
+describe('VB-11 B (Dipak, 10 Dec 2026) · the DEFAULT throwball chip: sets to 15, win by 2, no cap', () => {
+  const tb = { ...standardRules('volleyball'), bestOf: 3, target: 15, finalTarget: 15, cap: null, players: 7, maxSubs: 5, reentry: 'free' as const, liberos: 0 };
+  const ev = (seq: string) => [...seq].map((s) => ({ event_type: 'score', payload: { team_side: s, kind: 'point', value: 1 } }));
+  const side = (p: { team_side?: string }) => (p.team_side === 'B' ? 'B' : 'A') as 'A' | 'B';
+  test('the rules are valid and keep no cap', () => {
+    expect(rulesRefusal('volleyball', tb)).toBeNull();
+    expect(setConfigOf(rulesOf('volleyball', { rules: tb }))).toMatchObject({ target: 15, maxSets: 3 });
+    expect(setConfigOf(rulesOf('volleyball', { rules: tb })).cap).toBeUndefined();
+  });
+  test('15–14 isn’t over; 16–14 is; 30–28 is (no cap); 20–20 plays on', () => {
+    const cfg = setConfigOf(rulesOf('volleyball', { rules: tb }));
+    const run = (s: string) => rollupSets(cfg, ev(s), (p) => side(p as { team_side?: string }));
+    expect(run('AB'.repeat(14) + 'A')).toMatchObject({ setsA: 0, curA: 15, curB: 14 });
+    expect(run('AB'.repeat(14) + 'AA')).toMatchObject({ setsA: 1, setScoresA: [16], setScoresB: [14] });
+    expect(run('AB'.repeat(28) + 'AA')).toMatchObject({ setsA: 1, setScoresA: [30], setScoresB: [28] });
+    expect(run('AB'.repeat(20))).toMatchObject({ setsA: 0, setsB: 0 });
+  });
+  test('typed: 15–14 isn’t a finished set; 30–28 is; a deciding 16–14 stands', () => {
+    const rules = rulesOf('volleyball', { rules: tb });
+    expect(typedMatchPoints('volleyball', rules, [{ a: 15, b: 14 }]).problem).toBeTruthy();
+    expect(typedMatchPoints('volleyball', rules, [{ a: 30, b: 28 }, { a: 15, b: 3 }]).winner).toBe('A');
+    expect(typedMatchPoints('volleyball', rules, [{ a: 15, b: 10 }, { a: 12, b: 15 }, { a: 16, b: 14 }]).winner).toBe('A');
+  });
+});

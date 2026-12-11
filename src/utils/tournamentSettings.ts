@@ -501,6 +501,8 @@ export type TournamentSettings = {
    * TPR read the typed federation ratings (federation[team].rating) instead of the SportClan rating. Absent = SportClan's.
    */
   ratingSource?: 'federation';
+  /** BG-11 B (board group, 11 Dec 2026): prizes per category and the confirmed winners (categoryPrizes.ts). Server-owned: kept as stored by an edit. */
+  prizes?: import('./categoryPrizes').PrizeList;
   /** 4.13 · keep entries from the same club / state apart in the draw (the entry's club label). */
   separateClubs?: boolean;
   /** 4.14 · who may play: gender, an age limit on the start date, a rating band in the sport. Absent = open. */
@@ -1042,7 +1044,7 @@ export function settingsOf(t: { settings?: unknown } | null | undefined): Tourna
   return (s && typeof s === 'object' && !Array.isArray(s) ? s : { v: 1 }) as TournamentSettings;
 }
 
-const KNOWN_KEYS = new Set(['v', 'tiedMatch', 'points', 'bestThirds', 'seeding', 'walkoverScore', 'restMinutes', 'playDays', 'entry', 'thirdPlace', 'separateClubs', 'category', 'swiss', 'graceMinutes', 'minPlayers', 'tieFallback', 'withdrawnResults', 'awards', 'lots', 'deciders', 'bestNext', 'discipline', 'squad', 'waitlist', 'qualifying', 'consolation', 'ladder', 'box', 'directSeeds', 'doubleElim', 'genderMarks', 'replacements', 'pointAdjustments', 'banChanges', 'playoffs', 'postponed', 'upi', 'watch', 'federation', 'ratingSource']); // BG-10: federation (kept as stored; written by its own endpoint) · Stage 14 follow-up: genderMarks (kept as stored; written by its own endpoint)
+const KNOWN_KEYS = new Set(['v', 'tiedMatch', 'points', 'bestThirds', 'seeding', 'walkoverScore', 'restMinutes', 'playDays', 'entry', 'thirdPlace', 'separateClubs', 'category', 'swiss', 'graceMinutes', 'minPlayers', 'tieFallback', 'withdrawnResults', 'awards', 'lots', 'deciders', 'bestNext', 'discipline', 'squad', 'waitlist', 'qualifying', 'consolation', 'ladder', 'box', 'directSeeds', 'doubleElim', 'genderMarks', 'replacements', 'pointAdjustments', 'banChanges', 'playoffs', 'postponed', 'upi', 'watch', 'federation', 'ratingSource', 'prizes']); // BG-10: federation (kept as stored; written by its own endpoint) · Stage 14 follow-up: genderMarks (kept as stored; written by its own endpoint)
 
 /** Why a settings object (whole, or a partial edit of one) can't be stored. */
 export function settingsRefusal(sport: string | null | undefined, format: string | null | undefined, s: unknown): Refusal | null {

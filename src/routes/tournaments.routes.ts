@@ -17,6 +17,7 @@ import { getSwiss, setSwissBye, swapSwissPairing, publishSwissRound, myByeReques
 import { getBoardPrizes } from '../controllers/boardPrizes.controller';
 import { getFederation, setFederation } from '../controllers/boardFederation.controller'; // BG-10
 import { exportTrf, getRoundSheet } from '../controllers/boardExports.controller'; // CH-4 · BG-9
+import { getPrizes, setPrizes, confirmPrizes } from '../controllers/categoryPrizes.controller'; // BG-11
 import { Router } from 'express';
 import { guardIdParams } from '../middleware/uuidParams.middleware';
 import {
@@ -167,6 +168,9 @@ router.get('/:id/federation', authenticateToken, getFederation); // BG-10 B
 router.put('/:id/federation/:teamId', authenticateToken, setFederation); // BG-10 B
 router.get('/:id/export/trf', authenticateToken, exportTrf); // CH-4 B
 router.get('/:id/rounds/:round/sheet', authenticateToken, getRoundSheet); // BG-9 B
+router.get('/:id/prizes', authenticateToken, getPrizes); // BG-11 B
+router.put('/:id/prizes', authenticateToken, setPrizes); // BG-11 B
+router.post('/:id/prizes/confirm', authenticateToken, confirmPrizes); // BG-11 B
 // Stage 8 · F3 / F16 / F5: squads, ID checks, bans.
 router.get('/:id/squads/:teamId', authenticateToken, getSquad);
 router.put('/:id/squads/:teamId', authenticateToken, setSquad);

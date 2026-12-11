@@ -58,7 +58,7 @@ describe('CH1 · unplayed rounds the FIDE way', () => {
 });
 
 describe('CH1 · the AICF preset, labels, checks', () => {
-  it('AICF / Indian open: BH Cut-1, BH, SB, direct encounter, wins, wins with Black', () => {
+  it('the open preset (key aicf; AS-10 B: labelled without the body): BH Cut-1, BH, SB, direct encounter, wins, wins with Black', () => {
     const p = tiebreakPresetsFor('chess').find((x) => x.key === 'aicf')!;
     expect(p.order).toEqual(['buchholz_cut1', 'buchholz', 'sonneborn_berger', 'head_to_head', 'wins', 'wins_black']);
     expect(tiebreakRefusal('chess', p.order)).toBeNull();

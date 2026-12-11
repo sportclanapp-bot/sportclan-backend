@@ -400,11 +400,12 @@ export function tiebreakPresetsFor(sport: string | null | undefined, tie = false
       out.push({ key: 'fide_rr', label: 'Sonneborn-Berger', order: ['sonneborn_berger', 'head_to_head', 'wins'] });
       out.push({ key: 'fide_swiss', label: 'Buchholz', order: ['buchholz', 'sonneborn_berger', 'wins'] });
       // Stage 12 · CH1: every AICF / MCA circular — BH Cut-1, BH, SB, direct encounter, wins, wins with Black.
-      out.push({ key: 'aicf', label: 'AICF / Indian open (Cut-1, Buchholz, SB, wins)', order: ['buchholz_cut1', 'buchholz', 'sonneborn_berger', 'head_to_head', 'wins', 'wins_black'] });
+      // AS-10 B (Dipak, 4 Dec 2026; 11 Dec 2026): no Indian body named in a label — the keys stay ('aicf', 'aicf_team').
+      out.push({ key: 'aicf', label: 'Open (Cut-1, Buchholz, SB, wins)', order: ['buchholz_cut1', 'buchholz', 'sonneborn_berger', 'head_to_head', 'wins', 'wins_black'] });
       // Stage 12 · CH5: team chess — AICF National Team (match points, direct encounter, game points, SB) and
       // the National Schools Team's order; the Olympiad's game points then Buchholz.
       if (tie) {
-        out.push({ key: 'aicf_team', label: 'AICF team (encounter, game points, SB)', order: ['head_to_head', 'score_scored', 'sonneborn_berger'] });
+        out.push({ key: 'aicf_team', label: 'Team (encounter, game points, SB)', order: ['head_to_head', 'score_scored', 'sonneborn_berger'] });
         out.push({ key: 'team_gp', label: 'Game points first (then Buchholz)', order: ['score_scored', 'buchholz', 'head_to_head'] });
       }
       // CH9: FIDE round robin — SB, direct encounter, wins, Koya.
@@ -431,7 +432,7 @@ export function swissPresetsFor(sport: string | null | undefined): SwissPreset[]
   const key = sportKeyOf(sport);
   const tb = (k: string) => tiebreakPresetsFor(sport).find((p) => p.key === k)?.order ?? defaultTiebreaks(sport);
   if (key === 'carrom') return [{ key: 'icf_swiss', label: 'ICF Swiss League', hint: 'One game a round: 25 points, 8 boards or 45 min, whichever first · 2 points a win · ties on net score', points: tpl(2, 1, 0), tiebreaks: tb('icf_swiss'), scoring: '1x25b8m45' }];
-  if (key === 'chess') return [{ key: 'aicf', label: 'AICF open', hint: '1 / ½ / 0 · Buchholz Cut-1, Buchholz, Sonneborn-Berger, direct encounter, wins, wins with Black', points: tpl(1, 0.5, 0, { walkoverLoss: 0 }), tiebreaks: tb('aicf'), scoring: null }];
+  if (key === 'chess') return [{ key: 'aicf', label: 'Open Swiss', hint: '1 / ½ / 0 · Buchholz Cut-1, Buchholz, Sonneborn-Berger, direct encounter, wins, wins with Black', points: tpl(1, 0.5, 0, { walkoverLoss: 0 }), tiebreaks: tb('aicf'), scoring: null }];
   return [];
 }
 

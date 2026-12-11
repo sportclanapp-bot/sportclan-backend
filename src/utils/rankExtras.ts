@@ -8,7 +8,8 @@ import { eventsAsStood } from './correctionMask'; // audit D3 v2
 import { supabase } from './supabase';
 import { allRows, selectAllIn } from './selectAll';
 import { fairPlayPoints, type CardEvent } from './fairPlay';
-import { settingsOf, tiebreakToken, pointsAdjustMap } from './tournamentSettings';
+import { settingsOf, tiebreakToken, pointsAdjustMap, usesFedRatings } from './tournamentSettings';
+import { federationOf } from './boardFederation';
 import type { RankExtra } from './standings';
 
 export const usesFairPlay = (rules: unknown): boolean =>
@@ -32,7 +33,11 @@ export async function rankExtrasFor(
   // Stage 12 · CH1: each entry's rating in the sport (a team's: its members' average) for
   // the average rating of opponents. The app's own rating, as it is now; no rating = unrated.
   let ratings: Map<string, number> | undefined;
-  if (usesRatings(t.tiebreaker_rules) && typeof t.sport_id === 'string' && matches.length) {
+  if (usesRatings(t.tiebreaker_rules) && usesFedRatings(t as { settings?: unknown }) && matches.length) {
+    // CH-5 B: the typed federation ratings, as typed (never recalculated); none typed = unrated.
+    ratings = new Map();
+    for (const [id, e] of Object.entries(federationOf((t as { settings?: unknown }).settings))) if (e.rating != null) ratings.set(id, e.rating);
+  } else if (usesRatings(t.tiebreaker_rules) && typeof t.sport_id === 'string' && matches.length) {
     const teamIds = [...new Set(matches.flatMap((m) => [m.team_a_id, m.team_b_id]).filter((x): x is string => !!x))];
     const members = (await selectAllIn(teamIds, (c, f, to) => supabase.from('team_members').select('team_id, user_id').in('team_id', c).order('id').range(f, to))) as Array<{ team_id: string; user_id: string }>;
     const users = [...new Set(members.map((m) => m.user_id))];

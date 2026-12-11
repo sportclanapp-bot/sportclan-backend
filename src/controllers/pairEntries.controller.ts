@@ -30,7 +30,7 @@ import { isTournamentOrganiser, swissTakesLateEntries } from '../utils/tournamen
 import { notifyUnlessBlocked } from '../utils/notify';
 import { tellOrganisers } from '../utils/organiserNotices';
 import { isBlockedBetween, blockedUserIds } from '../utils/blocks';
-import { settingsOf, categoryProblem, amateurDeclarationRefusal, waitlistOn } from '../utils/tournamentSettings';
+import { settingsOf, entryCategory, categoryProblem, amateurDeclarationRefusal, waitlistOn } from '../utils/tournamentSettings';
 import { syncTournamentChatMembers, syncAfterSuccess } from '../utils/tournamentChat';
 import { ENTER_AN_EVENT } from '../utils/tournamentEvents';
 import { LIMITS } from '../utils/validation';
@@ -122,7 +122,7 @@ export async function playersRefusal(
       .eq('tournament_id', t.id).in('status', opts.capCounts ?? (opts.asOrganiser ? ['approved'] : ['pending', 'approved']));
     if ((count ?? 0) >= t.max_teams) return no(400, 'TOURNAMENT_FULL', 'This event is full.');
   }
-  const category = settingsOf(t).category;
+  const category = entryCategory(settingsOf(t).category, settingsOf(t)); // CH-5 B: a typed-rating band waits for the typed rating
   if (category) {
     const ratings = new Map<string, number>();
     if (t.sport_id && (category.maxRating != null || category.minRating != null)) {

@@ -492,6 +492,11 @@ export type TournamentSettings = {
   genderMarks?: Record<string, 'male' | 'female'>;
   /** BG-10 B (board group, 11 Dec 2026): each entry's typed federation details, by entry team id (boardFederation.ts). Server-owned: kept as stored by an edit. */
   federation?: Record<string, import('./boardFederation').FedEntry>;
+  /**
+   * CH-5 B (chess, 11 Dec 2026): 'federation' — seeding by rating, the rating bands, the average rating of opponents and
+   * TPR read the typed federation ratings (federation[team].rating) instead of the SportClan rating. Absent = SportClan's.
+   */
+  ratingSource?: 'federation';
   /** 4.13 · keep entries from the same club / state apart in the draw (the entry's club label). */
   separateClubs?: boolean;
   /** 4.14 · who may play: gender, an age limit on the start date, a rating band in the sport. Absent = open. */
@@ -873,6 +878,24 @@ export function womenOnCourtProblem(c: Category | null | undefined, starters: Ar
 }
 
 /** Why this team's players don't fit the category (naming one), or null. */
+/** CH-5 B: the tournament seeds, bands and averages by the typed federation ratings. */
+export function usesFedRatings(t: { settings?: unknown } | null | undefined): boolean {
+  return settingsOf(t).ratingSource === 'federation';
+}
+
+/**
+ * CH-5 B: the category an entry is held to when it enters. With typed federation ratings the rating band waits for
+ * the typed rating (checked when it is typed, and again at the draw); age and gender are checked as before. Null when
+ * nothing is left to check.
+ */
+export function entryCategory(c: Category | null | undefined, s: TournamentSettings | null | undefined): Category | null {
+  if (!c) return null;
+  if (s?.ratingSource !== 'federation' || (c.maxRating == null && c.minRating == null)) return c;
+  const { maxRating: _x, minRating: _n, ...rest } = c;
+  void _x; void _n;
+  return Object.values(rest).some((v) => v != null) ? rest : null;
+}
+
 export function categoryProblem(c: Category | null | undefined, players: CategoryPlayer[], on: Date): string | null {
   if (!c) return null;
   for (const p of players) {
@@ -1015,7 +1038,7 @@ export function settingsOf(t: { settings?: unknown } | null | undefined): Tourna
   return (s && typeof s === 'object' && !Array.isArray(s) ? s : { v: 1 }) as TournamentSettings;
 }
 
-const KNOWN_KEYS = new Set(['v', 'tiedMatch', 'points', 'bestThirds', 'seeding', 'walkoverScore', 'restMinutes', 'playDays', 'entry', 'thirdPlace', 'separateClubs', 'category', 'swiss', 'graceMinutes', 'minPlayers', 'tieFallback', 'withdrawnResults', 'awards', 'lots', 'deciders', 'bestNext', 'discipline', 'squad', 'waitlist', 'qualifying', 'consolation', 'ladder', 'box', 'directSeeds', 'doubleElim', 'genderMarks', 'replacements', 'pointAdjustments', 'banChanges', 'playoffs', 'postponed', 'upi', 'watch', 'federation']); // BG-10: federation (kept as stored; written by its own endpoint) · Stage 14 follow-up: genderMarks (kept as stored; written by its own endpoint)
+const KNOWN_KEYS = new Set(['v', 'tiedMatch', 'points', 'bestThirds', 'seeding', 'walkoverScore', 'restMinutes', 'playDays', 'entry', 'thirdPlace', 'separateClubs', 'category', 'swiss', 'graceMinutes', 'minPlayers', 'tieFallback', 'withdrawnResults', 'awards', 'lots', 'deciders', 'bestNext', 'discipline', 'squad', 'waitlist', 'qualifying', 'consolation', 'ladder', 'box', 'directSeeds', 'doubleElim', 'genderMarks', 'replacements', 'pointAdjustments', 'banChanges', 'playoffs', 'postponed', 'upi', 'watch', 'federation', 'ratingSource']); // BG-10: federation (kept as stored; written by its own endpoint) · Stage 14 follow-up: genderMarks (kept as stored; written by its own endpoint)
 
 /** Why a settings object (whole, or a partial edit of one) can't be stored. */
 export function settingsRefusal(sport: string | null | undefined, format: string | null | undefined, s: unknown): Refusal | null {
@@ -1045,6 +1068,11 @@ export function settingsRefusal(sport: string | null | undefined, format: string
   if (o.tiedMatch != null && o.tiedMatch !== 'tie' && o.tiedMatch !== 'super_over') return refuse('A tied league match is a tie or goes to a super over.');
   if (o.tiedMatch === 'super_over' && sportKeyOf(sport) !== 'cricket') return refuse('A super over for a tied match is cricket’s.');
   if (o.tiedMatch === 'super_over' && format != null && !TIED_MATCH_FORMATS.has(format)) return refuse('A super over for a tied league match is for a league, a round robin or groups.');
+  // CH-5 B: the ratings a chess tournament seeds, bands and averages by.
+  if (o.ratingSource != null) {
+    if (o.ratingSource !== 'sportclan' && o.ratingSource !== 'federation') return refuse('Ratings are the SportClan rating or the typed federation ratings.');
+    if (o.ratingSource === 'federation' && sportKeyOf(sport) !== 'chess') return refuse('Typed federation ratings are for chess.');
+  }
   if (o.upi != null) { // P2C-17
     const u = o.upi as { vpa?: unknown; payee?: unknown; qr?: unknown };
     if (typeof u !== 'object' || Array.isArray(u)) return refuse('A UPI ID looks like name@bank.');
@@ -1118,6 +1146,11 @@ export function storedSettings(s: Record<string, any> | null | undefined, curren
   if ('seeding' in s) {
     if (s.seeding) out.seeding = s.seeding;
     else delete out.seeding;
+  }
+  // CH-5 B: 'federation' kept; 'sportclan' or nothing is the default (stored as nothing).
+  if ('ratingSource' in s) {
+    if (s.ratingSource === 'federation') out.ratingSource = 'federation';
+    else delete out.ratingSource;
   }
   // Stage 9 · T16: a ladder's settings; a box league's (its round is the server's).
   if ('ladder' in s) {

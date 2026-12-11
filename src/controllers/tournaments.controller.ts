@@ -95,6 +95,8 @@ import { notifyUnlessBlocked, notifyUsers, matchAudienceIds } from '../utils/not
 import { followFields, tournamentFollowerIds, notifyFollowers, teamFollowerIds } from '../utils/follows';
 import { possessive } from '../utils/possessive';
 import { TOURNAMENT_STATUSES, ALL_LIST_ORDER, bucketSlices, listStatusFilter, tournamentNameRefusal, tournamentDetailsRefusal } from '../utils/tournamentRules';
+import { entryCategory } from '../utils/tournamentSettings'; // CH-5 B
+import { typedBandRating, typedDrawRatings } from '../utils/boardFederation'; // CH-5 B
 import { settingsRefusal, storedSettings, settingsOf, tiebreakRefusal, storedTiebreaks, changedDrawKey, categoryProblem, swissCreateRefusal, ladderCreateRefusal, swissRoundsProblem, tableInputs, withdrawnRule, deletedWithdrawn, pointsAdjustMap, pointAdjustRefusal, playoffsOn, playoffsDrawn, playoffName, amateurDeclarationRefusal, waitlistOn } from '../utils/tournamentSettings';
 import { CONSOLATION_ONLY, consolationWaiting, drawLinkProblem, enterInto, luckyLosers, onKnockoutDecided, qualifyingPending } from '../utils/drawLinks';
 import { promoteWaitlist } from '../utils/waitlist';
@@ -1090,13 +1092,16 @@ const ENTRY_TOURNAMENT_COLS = 'id, name, status, sport_id, max_teams, registrati
 /** BUILD 4.14 · why a team's roster doesn't fit a category (naming a player), or null. */
 async function categoryRefusalFor(
   category: NonNullable<ReturnType<typeof settingsOf>['category']>, teamId: string, sportId: string | null, startDate: string | null,
+  /** CH-5 B: the entry's typed federation rating stands for every player's (undefined: the SportClan ratings, as before). */
+  typedRating?: number | null,
 ): Promise<string | null> {
   const { data: roster } = await supabase.from('team_members').select('user_id').eq('team_id', teamId);
   const ids = Array.from(new Set(((roster ?? []) as Array<{ user_id: string | null }>).map((m) => m.user_id).filter((x): x is string => !!x)));
   if (ids.length === 0) return null;
   const users = await selectAllIn(ids, (c, f, to) => supabase.from('users').select('id, name, username, gender, dob').in('id', c).order('id').range(f, to));
   const ratings = new Map<string, number>();
-  if (sportId && (category.maxRating != null || category.minRating != null)) {
+  if (typedRating !== undefined) { if (typedRating != null) for (const u of ids) ratings.set(u, typedRating); } // CH-5 B
+  else if (sportId && (category.maxRating != null || category.minRating != null)) {
     const profs = await selectAllIn(ids, (c, f, to) => supabase.from('user_sport_profiles').select('user_id, rating').eq('sport_id', sportId).in('user_id', c).order('user_id').range(f, to));
     for (const p of (profs ?? []) as Array<{ user_id: string; rating: number | null }>) if (p.rating != null) ratings.set(p.user_id, Number(p.rating));
   }
@@ -1163,8 +1168,8 @@ async function entryRefusal(
       return { status: 400, body: { error: 'Tournament is full', code: 'TOURNAMENT_FULL' } };
     }
   }
-  // BUILD 4.14: every player on the team fits the tournament's category.
-  const category = settingsOf(t as { settings?: unknown }).category;
+  // BUILD 4.14: every player on the team fits the tournament's category (CH-5: a typed-rating band waits for the typed rating).
+  const category = entryCategory(settingsOf(t as { settings?: unknown }).category, settingsOf(t as { settings?: unknown }));
   if (category) {
     const why = await categoryRefusalFor(category, teamId, t.sport_id ?? null, (t as { start_date?: string | null }).start_date ?? null);
     if (why) return { status: 400, body: { error: why, code: 'CATEGORY' } };
@@ -1320,7 +1325,7 @@ async function entryVerdicts(tournament: EntryTournament, ids: string[], asOrgan
   const t = tournament as EntryTournament & { settings?: unknown; start_date?: string | null };
   const id = t.id;
   const capCounts: Array<'pending' | 'approved'> = asOrganiser ? ['approved'] : ['pending', 'approved'];
-  const category = settingsOf(t as { settings?: unknown }).category;
+  const category = entryCategory(settingsOf(t as { settings?: unknown }).category, settingsOf(t as { settings?: unknown })); // CH-5: a typed-rating band waits for the typed rating
   // Oct 2026: any number of teams (no cap) — the id lists in chunks, every row.
   const [roles, entered, teamRows, { count: taken }, rosterRows, liveEntries] = await Promise.all([
     selectAllIn(ids, (c, f, to) => supabase.from('team_members').select('team_id, role').eq('user_id', userId).in('team_id', c).order('team_id').range(f, to)),
@@ -2780,6 +2785,11 @@ export async function updateTournament(req: Request, res: Response) {
       if ('tiedMatch' in incoming && (incoming.tiedMatch === 'super_over') !== ((current as { tiedMatch?: unknown }).tiedMatch === 'super_over')
           && (await tournamentHasResult(id!))) {
         return res.status(409).json({ error: 'Results are already in, so what a tied match goes to can’t change.', code: 'TIED_MATCH_LOCKED' });
+      }
+      // CH-5 B: so are the ratings the table's average rating of opponents / TPR read (seeds stay as drawn).
+      if ('ratingSource' in incoming && (incoming.ratingSource === 'federation') !== ((current as { ratingSource?: unknown }).ratingSource === 'federation')
+          && (await tournamentHasResult(id!))) {
+        return res.status(409).json({ error: 'Results are already in, so the ratings used can’t change.', code: 'RATING_SOURCE_LOCKED' });
       }
       // Badminton gap 6: so is what a withdrawal does to the table.
       if ('withdrawnResults' in incoming && withdrawnRule(incoming) !== withdrawnRule(current) // P2C-22: three rules now
@@ -5841,7 +5851,11 @@ export async function generateFixtures(req: Request, res: Response) {
     const clubOf = (tid: string) => clubOfTeam.get(tid) ?? null;
     // BD-7 (AD-32): by rating — each entry's players' rating in this sport (a pair / team: the average of those with
     // one); an entry with none follows the rated ones, in entry order. The order is written down as the seeds, below.
-    if (seeding === 'rating') {
+    const typedSeeds = seeding === 'rating' ? typedDrawRatings(tournament as { settings?: unknown }, ((fetched ?? []) as Array<{ team_id: string }>).map((r) => r.team_id)) : null;
+    if (typedSeeds) {
+      // CH-5 B: by the typed federation ratings, as typed; none typed = unrated (after the rated, in entry order).
+      for (const r of (fetched ?? []) as Array<{ team_id: string; rating?: number | null }>) r.rating = typedSeeds.get(r.team_id) ?? null;
+    } else if (seeding === 'rating') {
       const rows = (fetched ?? []) as Array<{ team_id: string; rating?: number | null }>;
       const mem = await selectAllIn<{ team_id: string; user_id: string }>(rows.map((r) => r.team_id), (c, f, to) => supabase.from('team_members').select('team_id, user_id').in('team_id', c).order('id').range(f, to));
       const profs = await selectAllIn<{ user_id: string; rating: number | null; matches_played: number | null }>([...new Set(mem.map((m) => m.user_id))], (c, f, to) => supabase.from('user_sport_profiles').select('user_id, rating, matches_played').eq('sport_id', tournament.sport_id).in('user_id', c).order('user_id').range(f, to));
@@ -5868,7 +5882,8 @@ export async function generateFixtures(req: Request, res: Response) {
     const drawCategory = settingsOf(tournament as { settings?: unknown }).category;
     if (drawCategory) {
       for (const t of teams) {
-        const why = await categoryRefusalFor(drawCategory, t.id, (tournament as { sport_id?: string }).sport_id ?? null, (tournament as { start_date?: string | null }).start_date ?? null);
+        const why = await categoryRefusalFor(drawCategory, t.id, (tournament as { sport_id?: string }).sport_id ?? null, (tournament as { start_date?: string | null }).start_date ?? null,
+          typedBandRating(tournament as { settings?: unknown }, t.id)); // CH-5 B: the typed rating
         if (why) return res.status(400).json({ error: `${t.name}: ${why}`, code: 'CATEGORY' });
       }
     }

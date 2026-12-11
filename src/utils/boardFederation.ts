@@ -3,6 +3,10 @@
  * federation's list):
  *   BG-10 B (Dipak, 4 Dec 2026) · an optional federation ID (FIDE ID, AICF / ICF number): a plain string, trimmed,
  *            1–FED_ID_MAX characters, no control characters — no ID-format check (option C was not chosen).
+ *   CH-5 B  (Dipak, 4 Dec 2026) · chess: an optional typed FIDE / national rating, a whole number 1–FED_RATING_MAX,
+ *            beside the app's own rating (which stays labelled as SportClan's). Never recalculated: nothing but the
+ *            federation endpoint writes it. Used for seeding and rating bands when settings.ratingSource is
+ *            'federation', and by the average rating of opponents / TPR.
  * Stored in the tournament's settings as `federation: { [entry team id]: FedEntry }` (server-owned: written only by
  * PUT /tournaments/:id/federation/:teamId, kept as stored by an edit) — no migration, nothing to degrade.
  */
@@ -12,10 +16,14 @@ const sportKeyOf = (s: string | null | undefined): string => String(s ?? '').toL
 export const FEDERATION_SPORTS: ReadonlySet<string> = new Set(['chess', 'carrom']);
 /** BG-10: the longest ID (FIDE IDs are up to 9 digits today; state / national numbers carry letters and slashes). */
 export const FED_ID_MAX = 20;
+/** CH-5: the highest typed rating accepted (a typo guard: the best players are rated about 2850). */
+export const FED_RATING_MAX = 4000;
 
 export type FedEntry = {
   /** BG-10: the typed federation ID. */
   id?: string;
+  /** CH-5: the typed rating (chess). */
+  rating?: number;
 };
 export type FederationMap = Record<string, FedEntry>;
 type Refusal = { error: string; code: string };
@@ -32,6 +40,11 @@ export function fedEntryRefusal(sport: string | null | undefined, body: Record<s
     if (typeof v !== 'string' || CONTROL.test(v)) return { error: 'A federation ID is letters, digits and signs on one line.', code: 'BAD_FED_ID' };
     if (v.trim().length > FED_ID_MAX) return { error: `A federation ID is up to ${FED_ID_MAX} characters.`, code: 'BAD_FED_ID' };
   }
+  if ('fed_rating' in b && !cleared(b.fed_rating)) {
+    if (sportKeyOf(sport) !== 'chess') return { error: 'A typed rating is for chess.', code: 'BAD_FED_RATING' };
+    const v = b.fed_rating;
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 1 || v > FED_RATING_MAX) return { error: `A rating is a whole number from 1 to ${FED_RATING_MAX}.`, code: 'BAD_FED_RATING' };
+  }
   return null;
 }
 
@@ -40,6 +53,7 @@ export function cleanFedEntry(body: Record<string, unknown> | null | undefined, 
   const b = body ?? {};
   const out: FedEntry = { ...(current ?? {}) };
   if ('fed_id' in b) { if (cleared(b.fed_id)) delete out.id; else out.id = String(b.fed_id).trim(); }
+  if ('fed_rating' in b) { if (cleared(b.fed_rating)) delete out.rating; else out.rating = Number(b.fed_rating); }
   return Object.keys(out).length ? out : null;
 }
 
@@ -49,6 +63,7 @@ function readEntry(x: unknown): FedEntry | null {
   const o = x as Record<string, unknown>;
   const out: FedEntry = {};
   if (typeof o.id === 'string' && o.id) out.id = o.id;
+  if (typeof o.rating === 'number' && Number.isInteger(o.rating) && o.rating > 0) out.rating = o.rating;
   return Object.keys(out).length ? out : null;
 }
 
@@ -62,6 +77,28 @@ export function federationOf(settings: unknown): FederationMap {
 }
 
 /** What the API returns beside an entry (null when nothing is typed). */
-export function fedFields(e: FedEntry | null | undefined): { fed_id: string | null } {
-  return { fed_id: e?.id ?? null };
+export function fedFields(e: FedEntry | null | undefined): { fed_id: string | null; fed_rating: number | null } {
+  return { fed_id: e?.id ?? null, fed_rating: e?.rating ?? null };
+}
+
+/** CH-5: an entry's typed rating, or null. */
+export function fedRatingOf(map: FederationMap, teamId: string): number | null {
+  return map[teamId]?.rating ?? null;
+}
+
+const fedInUse = (t: { settings?: unknown } | null | undefined): boolean => {
+  const s = t?.settings;
+  return !!s && typeof s === 'object' && (s as Record<string, unknown>).ratingSource === 'federation';
+};
+
+/** CH-5 B · the draw's seeding by rating: each entry's typed rating (null = unrated), or null when the tournament uses the SportClan ratings. */
+export function typedDrawRatings(t: { settings?: unknown } | null | undefined, teamIds: readonly string[]): Map<string, number | null> | null {
+  if (!fedInUse(t)) return null;
+  const map = federationOf(t?.settings);
+  return new Map(teamIds.map((id) => [id, fedRatingOf(map, id)]));
+}
+
+/** CH-5 B · the draw's band check: the entry's typed rating (null = unrated), or undefined when the tournament uses the SportClan ratings. */
+export function typedBandRating(t: { settings?: unknown } | null | undefined, teamId: string): number | null | undefined {
+  return fedInUse(t) ? fedRatingOf(federationOf(t?.settings), teamId) : undefined;
 }

@@ -89,8 +89,8 @@ describe('CH-5 · the endpoints', () => {
     const g = res();
     await getFederation({ userId: 'ORG', params: { id: T } } as never, g);
     expect(g.body.rating_source).toBe('federation');
-    expect(g.body.entries[0]).toEqual({ team_id: 'P1', name: 'Asha', withdrawn: false, fed_id: '25012345', fed_rating: 1850, sportclan_rating: 1312 });
-    expect(g.body.entries[1]).toEqual({ team_id: 'P2', name: 'Bina', withdrawn: false, fed_id: null, fed_rating: null, sportclan_rating: null });
+    expect(g.body.entries[0]).toEqual({ team_id: 'P1', name: 'Asha', withdrawn: false, fed_id: '25012345', fed_rating: 1850, fed_title: null, fed_country: null, sportclan_rating: 1312 });
+    expect(g.body.entries[1]).toEqual({ team_id: 'P2', name: 'Bina', withdrawn: false, fed_id: null, fed_rating: null, fed_title: null, fed_country: null, sportclan_rating: null });
   });
   test('a typed rating outside the band is refused (with typed ratings in use); inside it is stored', async () => {
     db = seed({ ratingSource: 'federation', category: { maxRating: 1600 } });

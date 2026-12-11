@@ -26,6 +26,7 @@ import { getSport, normSportSlug } from '../utils/sportCache';
 import { tiedOnDlsTarget } from '../utils/matchResult';
 import { bestOfFor } from '../utils/matchLength';
 import { foulKindRefusal } from '../utils/foulKinds'; // CR-4 C
+import { carromBoardCounts } from '../utils/carromCounts'; // CR-9 B
 import { carromReplay, carromPieces, CARROM_MAX_PIECES, CARROM_QUEEN_MAX, pointCarromReplay, pointCoinValue, type PointCoin } from '../utils/carromCore';
 import { isKnockoutBracketMatch, superOverDecides } from '../utils/knockout';
 import { gameEndSuperOver, superOverWinner, allOutBySide, allowedOnFreeHit, bowlerQuotaDone, extraPenaltyOf, freeHitNext, isBallOfOver, isDismissal, penaltyRunsOf, mainEvents, superOversOf, superOverNumber, cricketSeries, cricketGameEvents, cricketGameOf, sideTotals, wicketRuns, lineupFromPlay, outBatterOf, wicketShapeProblem, bowlerCredited } from '../utils/cricketRules';
@@ -2049,6 +2050,8 @@ export async function recomputeSummary(
   let tieTiebreaks: Array<{ A: number; B: number } | null> | null = null; // N-R7-84: a tennis tie's
   let carromBoardsPlayed: number | null = null; // A5: boards played in the carrom game in play
   let carromSlams: { A: number; B: number } | null = null; // Stage 13 · CR6: White / Black slams each side
+  let carromSlamKinds: { A: { white: number; black: number }; B: { white: number; black: number } } | null = null; // CR-9 B
+  let carromQueens: { A: number; B: number } | null = null; // CR-9 B: queens covered each side (a board-scored carrom match: always)
   let tieRubbers: { rubber: number; results: Array<{ A: number; B: number; winner: 'A' | 'B' | 'draw' }> } | null = null; // BUILD 3.49 · Stage 11 · PB9: a level timed match
   let tieSummary: (ReturnType<typeof rollupTieSpec>['tie'] & { series?: boolean }) | null = null; // Stage 9 · T3 (N-FMT-5: a series says so)
   let sideOutServe: { side: 'A' | 'B'; number: 1 | 2 } | null = null; // BUILD 3.58
@@ -2210,12 +2213,10 @@ export async function recomputeSummary(
     A.points = c.points.A; B.points = c.points.B;                          // the game in play
     carromBoardsPlayed = c.boards;
     // Stage 13 · CR6: slams, counted for the match's stats (a board won break-to-finish / in the first turn).
-    const slams = { A: 0, B: 0 };
-    for (const e of events) {
-      const p: any = e.payload || {};
-      if (e.event_type === 'score' && p.kind === 'board' && (p.slam === 'white' || p.slam === 'black')) slams[sideOf(p)] += 1;
-    }
-    if (slams.A + slams.B > 0) carromSlams = slams;
+    // CR-9 B: and by kind, and the queens covered — one count (utils/carromCounts), for the leaderboards.
+    const counts = carromBoardCounts(events as Array<{ event_type: string; payload?: unknown }>);
+    if (counts.slams.A + counts.slams.B > 0) { carromSlams = counts.slams; carromSlamKinds = counts.slamKinds; }
+    carromQueens = counts.queens;
   } else if (SET_CONFIG[slug]) {
     // Decision B: best-of from the match's preset (the deciding set is still the
     // last possible one, so a best-of-3 volleyball match plays its 3rd to 15).
@@ -2433,6 +2434,8 @@ export async function recomputeSummary(
   }
   if (carromBoardsPlayed !== null) summary.boards_played = carromBoardsPlayed;
   if (carromSlams) summary.slams = carromSlams; else delete summary.slams; // Stage 13 · CR6 · N-R7-S23: recomputed each time (an undone slam kept 'Slams 1–0')
+  if (carromSlamKinds) summary.slam_kinds = carromSlamKinds; else delete summary.slam_kinds; // CR-9 B
+  if (carromQueens) summary.queens = carromQueens; else delete summary.queens; // CR-9 B
   // BD-10 (badminton, AD-34): the shuttles used — each "New shuttle" note, per game and in all (recomputed, so an undone one goes)
   if (slug === 'badminton') {
     const sh = events.filter((e) => e.event_type === 'note' && (e.payload as { kind?: unknown } | null)?.kind === 'shuttle');

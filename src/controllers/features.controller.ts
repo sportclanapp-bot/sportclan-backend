@@ -5,6 +5,8 @@ import { allRows, selectAll, selectAllIn } from '../utils/selectAll';
 import { rankExtrasFor } from '../utils/rankExtras';
 import { applyDeciders } from './decider.controller';
 import { sportBoards, type SportLeaderMatch, type Board } from '../utils/sportLeaders';
+import { carromBoardCounts } from '../utils/carromCounts'; // CR-9 B
+import { eventsAsStood } from '../utils/correctionMask'; // CR-9 B
 import { hideTestFor, excludeTest, testUserIdSet } from '../utils/testContent';
 import { Request, Response } from 'express';
 import { logChange } from '../utils/tournamentChanges'; // F-R1-18 (P2C-8)
@@ -335,6 +337,22 @@ async function leaderAccounts(ids: string[]): Promise<Record<string, { name: str
     .map((u) => [u.id, { name: u.name, deleted: !!u.deleted_at }]));
 }
 
+/**
+ * CR-9 B · a carrom match finished before its summary kept the queens covered (and the slams by kind): counted from its
+ * board results (as they stood, under an open correction), once — a summary that has them is read as it is.
+ */
+async function fillCarromCounts(ms: Array<{ id: string; result_type?: string | null; score_summary?: SportLeaderMatch['score_summary'] }>): Promise<void> {
+  const older = ms.filter((m) => m.score_summary && !m.score_summary.walkover && m.result_type !== 'walkover' && m.result_type !== 'awarded' && m.score_summary.queens == null);
+  if (!older.length) return;
+  const ids = older.map((m) => m.id);
+  const rows = await eventsAsStood(await selectAllIn(ids, (c, f, to) => supabase.from('match_events').select('id, match_id, event_type, payload').eq('event_type', 'score').in('match_id', c).order('id').range(f, to)) as Array<{ match_id: string; event_type: string; payload: unknown }>,
+    ids, (e) => e.event_type === 'score');
+  for (const m of older) {
+    const c = carromBoardCounts(rows.filter((e) => e.match_id === m.id));
+    m.score_summary = { ...m.score_summary!, slams: c.slams, slam_kinds: c.slamKinds, queens: c.queens };
+  }
+}
+
 /** Stage 8 · F6: cricket's boards in the generic shape. */
 const CRICKET_BOARDS: Array<[LeaderStat, string, string, string]> = [
   ['runs', 'Most runs', 'run', 'runs'], ['wickets', 'Most wickets', 'wicket', 'wickets'], ['best_bowling', 'Best bowling', 'wicket', 'wickets'],
@@ -385,6 +403,7 @@ export async function loadLeaders(id: string): Promise<null | {
     const sm = played.map((m) => (unplayed(m)
       ? { id: m.id, team_a_id: m.team_a_id, team_b_id: m.team_b_id, winner_team_id: m.winner_team_id, result_type: 'walkover', score_summary: { walkover: true } }
       : { id: m.id, team_a_id: m.team_a_id, team_b_id: m.team_b_id, winner_team_id: m.winner_team_id, result_type: m.result_type ?? null, score_summary: m.score_summary ?? null }));
+    if (slug === 'carrom') await fillCarromCounts(sm); // CR-9 B: a match finished before the summary kept queens
     const ids = [...new Set(sm.flatMap((m) => Object.keys(m.score_summary?.players ?? {})).filter((x) => !x.startsWith('guest:')))];
     const boards = sportBoards(slug, sm, Object.fromEntries(teamMap) as Record<string, string>, await leaderAccounts(ids));
     return { slug, topWins, performers: [], leaders: null, boards, played, teamMap };

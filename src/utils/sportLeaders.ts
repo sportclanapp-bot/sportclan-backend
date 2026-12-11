@@ -6,7 +6,7 @@
  *   - basketball: points, assists
  *   - badminton, table tennis, pickleball, volleyball: matches won, games (sets)
  *     won, points difference; tennis: matches and sets won
- *   - chess, carrom: wins
+ *   - chess: wins; carrom: wins, slams and queens covered (CR-9 B)
  * From each played fixture's own record: score_summary.players (the scorer's
  * credits; a guest is one player by name within their team, as on cricket's
  * boards) and the score. A team tie (rubbers) counts in none of the game boards.
@@ -44,6 +44,10 @@ export interface SportLeaderMatch {
     /** Stage 16 · HK2: set pieces per team (hockey PCs, strokes; football penalties). */
     set_pieces?: Partial<Record<"A" | "B", { pc?: number; pc_goals?: number }>> | null;
     serve?: Partial<Record<'A' | 'B', { aces?: unknown; double_faults?: unknown }>> | null;
+    /** CR-9 B: carrom — slams (and by kind) and queens covered, per side (the rollup's; utils/carromCounts). */
+    slams?: Partial<Record<'A' | 'B', unknown>> | null;
+    slam_kinds?: Partial<Record<'A' | 'B', { white?: unknown; black?: unknown }>> | null;
+    queens?: Partial<Record<'A' | 'B', unknown>> | null;
   } | null;
 }
 
@@ -254,6 +258,39 @@ export function sportBoards(
       topTeams(teams, 'aces', 'Aces', 'ace', 'aces', teamNames, (t) => t.aces, (t) => pl(t.played, 'match', 'matches')),
     ];
   }
-  if (k === 'chess' || k === 'carrom') return [wins];
+  if (k === 'carrom') return [wins, ...carromBoards(matches, teamNames)];
+  if (k === 'chess') return [wins];
   return [];
+}
+
+/**
+ * CR-9 B (Dipak, 4 Dec 2026; built 11 Dec 2026) · carrom's slam and queen-cover boards, by entry (a singles entry is
+ * its player), from each played match's summary (`slams`, `slam_kinds`, `queens`). A walkover or an awarded result
+ * wasn't played: it counts in neither. Level: fewer matches first (the better rate), then the name.
+ */
+function carromBoards(matches: SportLeaderMatch[], teamNames: Record<string, string>): Board[] {
+  type T = { team_id: string; slams: number; white: number; black: number; queens: number; matches: number };
+  const out = new Map<string, T>();
+  for (const m of matches) {
+    const ss = m.score_summary;
+    if (!m.team_a_id || !m.team_b_id || !ss || m.result_type === 'walkover' || m.result_type === 'awarded' || ss.walkover) continue;
+    for (const [id, side] of [[m.team_a_id, 'A'], [m.team_b_id, 'B']] as const) {
+      const t = out.get(id) ?? out.set(id, { team_id: id, slams: 0, white: 0, black: 0, queens: 0, matches: 0 }).get(id)!;
+      t.matches += 1;
+      t.slams += n(Number(ss.slams?.[side] ?? 0));
+      t.white += n(Number(ss.slam_kinds?.[side]?.white ?? 0));
+      t.black += n(Number(ss.slam_kinds?.[side]?.black ?? 0));
+      t.queens += n(Number(ss.queens?.[side] ?? 0));
+    }
+  }
+  const board = (stat: string, title: string, one: string, many: string, value: (t: T) => number, detail: (t: T) => string): Board => ({
+    stat, title, one, many, kind: 'team',
+    rows: [...out.values()].filter((t) => value(t) > 0)
+      .sort((a, b) => value(b) - value(a) || a.matches - b.matches || (teamNames[a.team_id] ?? '').localeCompare(teamNames[b.team_id] ?? ''))
+      .map((t) => ({ user_id: null, team_id: t.team_id, name: teamNames[t.team_id] ?? 'Team', team_name: null, value: value(t), detail: detail(t) })),
+  });
+  return [
+    board('slams', 'Slams', 'slam', 'slams', (t) => t.slams, (t) => `White ${t.white} · Black ${t.black}`),
+    board('queens', 'Queens covered', 'queen', 'queens', (t) => t.queens, (t) => pl(t.matches, 'match', 'matches')),
+  ];
 }

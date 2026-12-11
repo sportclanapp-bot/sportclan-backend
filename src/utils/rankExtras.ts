@@ -15,9 +15,9 @@ import type { RankExtra } from './standings';
 export const usesFairPlay = (rules: unknown): boolean =>
   Array.isArray(rules) && rules.some((r) => tiebreakToken(r) === 'fair_play');
 
-/** Stage 12 · CH1: the order uses the average rating of opponents. */
+/** Stage 12 · CH1: the order uses the average rating of opponents (CH-3 B: or the performance rating). */
 export const usesRatings = (rules: unknown): boolean =>
-  Array.isArray(rules) && rules.some((r) => tiebreakToken(r) === 'aro');
+  Array.isArray(rules) && rules.some((r) => tiebreakToken(r) === 'aro' || tiebreakToken(r) === 'tpr');
 
 export async function rankExtrasFor(
   t: { settings?: unknown; tiebreaker_rules?: unknown; sport_id?: unknown },

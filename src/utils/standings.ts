@@ -1,4 +1,5 @@
 import { unfinishedGamePoints, unfinishedSetGames } from './tennisGames';
+import { tournamentPerformance } from './tpr'; // CH-3 B
 // SC-89: shared group-standings ranking ladder, used by BOTH the qualification
 // path (maybeSeedKnockout) and the display path (getTournamentStandings) so they
 // always agree.
@@ -574,6 +575,8 @@ export function computeStats(
 type Criterion = 'points' | 'wins' | 'score_diff' | 'score_scored' | 'head_to_head' | 'score_rate' | 'score_ratio' | 'buchholz' | 'sonneborn_berger' | 'points_diff' | 'games_diff' | 'fair_play' | 'points_won' | 'points_pct' | 'played' | 'points_ratio' | 'win_ratio' | 'avg_points_capped'
   // Stage 12 · CH1 · FIDE C.07 (2026): Buchholz Cut-1 and Median-1, wins with Black, games with Black, progressive score, average rating of opponents; CH9 · Koya.
   | 'buchholz_cut1' | 'buchholz_median' | 'wins_black' | 'games_black' | 'progressive' | 'aro' | 'koya'
+  // CH-3 B (Dipak, 4 Dec 2026): the tournament performance rating (utils/tpr).
+  | 'tpr'
   // Stage 10 · TT4: counted only in the matches between the tied teams.
   | 'h2h_score_diff' | 'h2h_score_scored' | 'h2h_score_ratio' | 'h2h_points_diff' | 'h2h_points_ratio'
   // F-T-1 (table tennis, 4 Dec 2026) · ITTF 3.7.5.4: in a team event, games won ÷ lost between the tied (across every rubber).
@@ -619,8 +622,8 @@ export type RankExtra = {
   seeds?: Map<string, number>;
 };
 
-type ChessCriterion = 'buchholz' | 'sonneborn_berger' | 'buchholz_cut1' | 'buchholz_median' | 'wins_black' | 'games_black' | 'progressive' | 'aro' | 'koya';
-const CHESS_CRITERIA = new Set<Criterion>(['buchholz', 'sonneborn_berger', 'buchholz_cut1', 'buchholz_median', 'wins_black', 'games_black', 'progressive', 'aro', 'koya']);
+type ChessCriterion = 'buchholz' | 'sonneborn_berger' | 'buchholz_cut1' | 'buchholz_median' | 'wins_black' | 'games_black' | 'progressive' | 'aro' | 'koya' | 'tpr';
+const CHESS_CRITERIA = new Set<Criterion>(['buchholz', 'sonneborn_berger', 'buchholz_cut1', 'buchholz_median', 'wins_black', 'games_black', 'progressive', 'aro', 'koya', 'tpr']); // CH-3: tpr
 const isChessCriterion = (c: Criterion): c is ChessCriterion => CHESS_CRITERIA.has(c);
 
 // FF-L3-N1: net run rate (score_rate) is not here — it orders by the exact
@@ -710,6 +713,7 @@ function mapRule(token: string): Criterion | null {
   if (t === 'progressive' || t === 'ps' || t === 'progressive_score' || t === 'cumulative') return 'progressive';
   if (t === 'aro' || t === 'average_rating_opponents' || t === 'avg_opp_rating') return 'aro';
   if (t === 'koya' || t === 'ks' || t === 'koya_system') return 'koya';
+  if (t === 'tpr' || t === 'performance' || t === 'performance_rating') return 'tpr'; // CH-3 B
   if (t === 'sonneborn_berger' || t === 'sb' || t === 'sonneborn-berger') return 'sonneborn_berger';
   if (t === 'points_diff' || t === 'point_difference' || t === 'rally_points_diff' || t === 'points_difference') return 'points_diff'; // badminton gap 10
   if (t === 'points_ratio' || t === 'point_ratio' || t === 'rally_points_ratio') return 'points_ratio'; // Stage 14 · VB5
@@ -872,6 +876,9 @@ export function rankTeamsDetailed(
             const rated = rs.filter((r) => r.played && r.opp && extra.ratings?.has(r.opp)).map((r) => extra.ratings!.get(r.opp!)!);
             return rated.length ? Math.round(rated.reduce((x, y) => x + y, 0) / rated.length) : 0;
           }
+          // CH-3 B · FIDE C.07: ARO + dp over the games played over the board against rated opponents (1 / ½ / 0).
+          case 'tpr': return tournamentPerformance(rs.filter((r) => r.played && r.opp && extra.ratings?.has(r.opp))
+            .map((r) => ({ rating: extra.ratings!.get(r.opp!)!, score: r.res === 'w' ? 1 : r.res === 'd' ? 0.5 : 0 })));
           case 'koya': return rs.filter((r) => r.played && r.opp && ptsOf(r.opp) * 2 >= (globalStats.get(r.opp)?.played ?? 0) * winPts).reduce((sum, r) => sum + resPts(r.res), 0);
           case 'sonneborn_berger': return rs.reduce((sum, r) => sum + (r.played ? (r.res === 'w' ? adjusted(r.opp!) : r.res === 'd' ? adjusted(r.opp!) / 2 : 0) : (resPts(r.res) / winPts) * own), 0);
           default: {

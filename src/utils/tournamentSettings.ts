@@ -192,6 +192,8 @@ export type TiebreakToken =
   // Stage 12 · CH1 · FIDE C.07 (2026), chess: Buchholz Cut-1 and Median-1, wins with Black,
   // games with Black, progressive score, average rating of opponents; CH9 · Koya (round robin).
   | 'buchholz_cut1' | 'buchholz_median' | 'wins_black' | 'games_black' | 'progressive' | 'aro' | 'koya'
+  // CH-3 B (Dipak, 4 Dec 2026): the tournament performance rating (FIDE C.07: ARO + dp).
+  | 'tpr'
   // Stage 14 · VB5 · FIVB: rally points won ÷ lost over every match; and the table's points placed by the
   // order itself (FIVB ranks on matches won first, then match points).
   | 'points_ratio' | 'match_points'
@@ -232,6 +234,7 @@ const ALIASES: Record<string, TiebreakToken> = {
   wins_black: 'wins_black', bwg: 'wins_black', wins_with_black: 'wins_black', games_black: 'games_black', bpg: 'games_black', games_with_black: 'games_black',
   progressive: 'progressive', ps: 'progressive', progressive_score: 'progressive', cumulative: 'progressive',
   aro: 'aro', average_rating_opponents: 'aro', avg_opp_rating: 'aro', koya: 'koya', ks: 'koya', koya_system: 'koya',
+  tpr: 'tpr', performance: 'tpr', performance_rating: 'tpr', // CH-3 B
   // Stage 14 · VB5.
   points_ratio: 'points_ratio', point_ratio: 'points_ratio', rally_points_ratio: 'points_ratio', match_points: 'match_points',
   win_ratio: 'win_ratio', win_pct: 'win_ratio', avg_points_capped: 'avg_points_capped', points_average: 'avg_points_capped', // Stage 15 · BB5
@@ -239,7 +242,7 @@ const ALIASES: Record<string, TiebreakToken> = {
 };
 
 /** Stage 12 · CH1 / CH9: the tie-breaks only chess has. */
-const CHESS_TIEBREAKS = new Set<string>(['buchholz', 'sonneborn_berger', 'buchholz_cut1', 'buchholz_median', 'wins_black', 'games_black', 'progressive', 'aro', 'koya']);
+const CHESS_TIEBREAKS = new Set<string>(['buchholz', 'sonneborn_berger', 'buchholz_cut1', 'buchholz_median', 'wins_black', 'games_black', 'progressive', 'aro', 'koya', 'tpr']); // CH-3: tpr
 
 /** A stored or typed name as its canonical token, or null for one the table doesn't know. */
 export function tiebreakToken(x: unknown): TiebreakToken | null {
@@ -249,7 +252,7 @@ export function tiebreakToken(x: unknown): TiebreakToken | null {
 /** The tie-breaks this sport can use (run rate is cricket's; Buchholz and Sonneborn-Berger chess's). */
 export function tiebreaksFor(sport: string | null | undefined): TiebreakToken[] {
   const key = sportKeyOf(sport);
-  const all: TiebreakToken[] = ['match_points', 'head_to_head', 'h2h_two', 'h2h_score_diff', 'h2h_score_scored', 'h2h_score_ratio', 'h2h_games_ratio', 'h2h_points_diff', 'h2h_points_ratio', 'wins', 'played', 'nrr', 'score_diff', 'score_scored', 'score_ratio', 'games_diff', 'points_diff', 'points_ratio', 'points_diff_vs_next', 'points_won', 'points_pct', 'win_ratio', 'avg_points_capped', 'fair_play', 'buchholz', 'buchholz_cut1', 'buchholz_median', 'sonneborn_berger', 'koya', 'progressive', 'wins_black', 'games_black', 'aro'];
+  const all: TiebreakToken[] = ['match_points', 'head_to_head', 'h2h_two', 'h2h_score_diff', 'h2h_score_scored', 'h2h_score_ratio', 'h2h_games_ratio', 'h2h_points_diff', 'h2h_points_ratio', 'wins', 'played', 'nrr', 'score_diff', 'score_scored', 'score_ratio', 'games_diff', 'points_diff', 'points_ratio', 'points_diff_vs_next', 'points_won', 'points_pct', 'win_ratio', 'avg_points_capped', 'fair_play', 'buchholz', 'buchholz_cut1', 'buchholz_median', 'sonneborn_berger', 'koya', 'progressive', 'wins_black', 'games_black', 'aro', 'tpr'];
   const rally = key === 'badminton' || key === 'tabletennis' || key === 'volleyball' || key === 'pickleball';
   // Stage 9 · T4: every sport scored in sets of games or points — tennis's games, the rally sports' points.
   // Stage 13 · CR8: carrom's games too (ICF's "net score": the points over every game).
@@ -308,6 +311,7 @@ export function tiebreakLabel(sport: string | null | undefined, t: TiebreakToken
     case 'games_black': return 'Games with Black';
     case 'progressive': return 'Progressive score';
     case 'aro': return 'Average rating of opponents';
+    case 'tpr': return 'Performance rating (TPR)'; // CH-3 B
     case 'koya': return 'Koya';
     // Stage 14 · VB5.
     case 'points_ratio': return key === 'tennis' ? 'Game ratio' : 'Points ratio';

@@ -15,6 +15,7 @@ import { setLots } from '../controllers/lots.controller';
 import { createDecider } from '../controllers/decider.controller';
 import { getSwiss, setSwissBye, swapSwissPairing, publishSwissRound, myByeRequests, askSwissBye, withdrawSwissBye, decideSwissBye } from '../controllers/swiss.controller';
 import { getBoardPrizes } from '../controllers/boardPrizes.controller';
+import { getFederation, setFederation } from '../controllers/boardFederation.controller'; // BG-10
 import { Router } from 'express';
 import { guardIdParams } from '../middleware/uuidParams.middleware';
 import {
@@ -161,6 +162,8 @@ router.post('/:id/swiss/bye-requests', authenticateToken, askSwissBye);
 router.delete('/:id/swiss/bye-requests/:reqId', authenticateToken, withdrawSwissBye);
 router.post('/:id/swiss/bye-requests/:reqId/decide', authenticateToken, decideSwissBye);
 router.get('/:id/board-prizes', authenticateToken, getBoardPrizes); // Stage 12 · CH5
+router.get('/:id/federation', authenticateToken, getFederation); // BG-10 B
+router.put('/:id/federation/:teamId', authenticateToken, setFederation); // BG-10 B
 // Stage 8 · F3 / F16 / F5: squads, ID checks, bans.
 router.get('/:id/squads/:teamId', authenticateToken, getSquad);
 router.put('/:id/squads/:teamId', authenticateToken, setSquad);

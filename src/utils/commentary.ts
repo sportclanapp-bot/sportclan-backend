@@ -172,6 +172,8 @@ function sportLine(eventType: string, p: Record<string, any>, ctx: CommentaryCon
   if (goalSport && eventType === 'note' && p.kind === 'pen_missed') return `🎯 Penalty missed — ${player ? `${player} (${team})` : team}`;
   if (goalSport && eventType === 'note' && p.kind === 'kickoff') return `⏱ ${sportTerms(ctx.sport).start}`; // BUILD 3.22 · audit #123: hockey's push-back
   // BUILD 3.78: a carrom foul — a piece due from that side.
+  // CR-4 C: the umpire's Time foul (a stroke over 10 seconds) says so.
+  if (ctx.sport === 'carrom' && eventType === 'foul' && p.kind === 'time') return `⏱ Time foul — ${team} (over 10 seconds; a piece due)`;
   if (ctx.sport === 'carrom' && eventType === 'foul') return `🚫 Foul — ${team} (a piece due)`;
   // BUILD 3.77: point carrom — the piece, who pocketed it, and what it was worth.
   if (ctx.sport === 'carrom' && eventType === 'score' && p.kind === 'coin') {

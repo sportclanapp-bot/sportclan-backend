@@ -86,7 +86,7 @@ export function describeEvent(type: string | null | undefined, p: P | null | und
     }
     case 'basket': return v === 1 ? `${team} free throw` : `${team} ${v || 2}-pointer`;
     case 'assist': return `assist${who ? ` — ${who}` : ''} (${team})`;
-    case 'foul': return `${team} foul${who ? ` (${who})` : ''}`;
+    case 'foul': return `${team} ${x.kind === 'time' && ctx.sport === 'carrom' ? 'time foul' : 'foul'}${who ? ` (${who})` : ''}`; // CR-4 C
     case 'yellow_card': return `yellow card — ${who ? `${who}, ` : ''}${team}`;
     case 'red_card': return `red card — ${who ? `${who}, ` : ''}${team}`;
     case 'card': return `${CARD[String(x.kind)] ?? 'card'} — ${who ? `${who}, ` : ''}${team}`;

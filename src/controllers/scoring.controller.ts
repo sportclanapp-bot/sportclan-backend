@@ -25,11 +25,12 @@ import { leaseRefusal } from '../utils/leaseCore';
 import { getSport, normSportSlug } from '../utils/sportCache';
 import { tiedOnDlsTarget } from '../utils/matchResult';
 import { bestOfFor } from '../utils/matchLength';
+import { foulKindRefusal } from '../utils/foulKinds'; // CR-4 C
 import { carromReplay, carromPieces, CARROM_MAX_PIECES, CARROM_QUEEN_MAX, pointCarromReplay, pointCoinValue, type PointCoin } from '../utils/carromCore';
 import { isKnockoutBracketMatch, superOverDecides } from '../utils/knockout';
 import { gameEndSuperOver, superOverWinner, allOutBySide, allowedOnFreeHit, bowlerQuotaDone, extraPenaltyOf, freeHitNext, isBallOfOver, isDismissal, penaltyRunsOf, mainEvents, superOversOf, superOverNumber, cricketSeries, cricketGameEvents, cricketGameOf, sideTotals, wicketRuns, lineupFromPlay, outBatterOf, wicketShapeProblem, bowlerCredited } from '../utils/cricketRules';
 import { typedChessBoards, typedMatchPoints, typedPeriodPoints, typedPeriodSport, typedSeriesPoints, typedScoreSport, typedScoreText, typedTiePoints, type TypedSet } from '../utils/typedScore';
-import { FOUL_KINDS, canStartNextPeriodOf } from '../utils/basketballRules';
+import { canStartNextPeriodOf } from '../utils/basketballRules';
 import { gameShootout, shootoutKicksOf, shootoutProblem } from '../utils/shootoutRules'; // Stage 15 follow-up
 import { BASKETBALL_STAT_KEYS, goalHowFor, DOUBLES_PLAYERS, RALLY_TIMED, carromOptsOf, conductLadder, doublesLineupProblem, gamesWinner, ladderStepDef, rulesOf, setConfigOf, standardRules, tennisOptsOf, tieSpecOf, winsToWin, type MatchRules, expediteCutoff, expediteTooLate, chessPhysicalClock, chessSpeedOf } from '../utils/matchRules';
 import { boardPointsFor, boardWhite, splitTie, tieNeed, unitsFor, unitsOf, type RubberResult, type TieRubber, type TieSpec } from '../utils/tieCore';
@@ -615,9 +616,11 @@ export async function validateScoringEvent(
     }
     if (payload.team_side !== 'A' && payload.team_side !== 'B') return refuse(400, { error: 'Say whose penalty it is.', code: 'BAD_NOTE' });
   }
-  // Stage 15 · BB2: a basketball foul's kind is one FIBA has.
-  if (event_type === 'foul' && payload && payload.kind != null && !FOUL_KINDS.some((k) => k.key === payload.kind)) {
-    return refuse(400, { error: 'That isn’t a kind of foul.', code: 'BAD_FOUL' });
+  // Stage 15 · BB2: a basketball foul's kind is one FIBA has. CR-4 C: carrom's is 'time' (or none).
+  if (event_type === 'foul' && payload && payload.kind != null) {
+    const slugF = match.sport_id ? normSportSlug((await getSport(match.sport_id))?.slug) : '';
+    const badFoul = foulKindRefusal(slugF, payload.kind);
+    if (badFoul) return refuse(400, badFoul);
   }
   // N-R7-S175 (SIDE-C26x-1): a series is played game by game — a game's end that names its game
   // names the game in play (the games ended so far + 1), and an event tagged with a game can't name

@@ -3,11 +3,14 @@
  *   GET /tournaments/:id/export/trf   CH-4 B · the TRF16 rating report of a finished individual chess Swiss (the
  *                                     organiser or an arbiter): text/plain as a .trf file, or ?format=json →
  *                                     { filename, file, warnings }; ?fed=XXX the tournament's federation code (IND).
+ *   GET /tournaments/:id/rounds/:round/sheet   BG-9 B · one round's pairing and results sheet data (any signed-in
+ *                                     viewer: it goes on the wall) — a Swiss's rounds (not the knockout after it),
+ *                                     a league's / round robin's round; the app draws the PDF.
  */
 import type { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
 import { selectAllIn } from '../utils/selectAll';
-import { computeStats, rankTeams, withPointsAdjust } from '../utils/standings';
+import { computeStats, rankTeams, withPointsAdjust, pointsFor } from '../utils/standings';
 import { rankExtrasFor } from '../utils/rankExtras';
 import { pointsAdjustMap } from '../utils/tournamentSettings';
 import { stageRules } from '../utils/matchRules';
@@ -15,6 +18,10 @@ import { familyLookupIds } from '../utils/tournamentEvents';
 import { federationOf } from '../utils/boardFederation';
 import { buildTrf16, trfName, trfRoundCodes, type TrfPlayer } from '../utils/trf16';
 import { swissContext } from './tournaments.controller';
+import { allRows } from '../utils/selectAll';
+import { getSport, normSportSlug } from '../utils/sportCache';
+import { settingsOf } from '../utils/tournamentSettings';
+import { roundSheet } from '../utils/boardSheets';
 import { boardEntries, canRunBoards } from './boardFederation.controller';
 
 /** A moment as its date in India (IST, UTC+5:30), 'YYYY-MM-DD'. */
@@ -101,4 +108,32 @@ export async function exportTrf(req: Request, res: Response) {
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
   return res.status(200).send(file);
+}
+
+/** GET /tournaments/:id/rounds/:round/sheet */
+export async function getRoundSheet(req: Request, res: Response) {
+  if (!req.userId) return res.status(401).json({ error: 'Unauthorized' });
+  const id = String(req.params.id);
+  const round = Number(req.params.round);
+  if (!Number.isInteger(round) || round < 1) return res.status(400).json({ error: 'A round is a whole number from 1.', code: 'BAD_ROUND' });
+  const { data: t } = await supabase.from('tournaments').select('id, name, sport_id, format, settings').eq('id', id).maybeSingle();
+  if (!t) return res.status(404).json({ error: 'Tournament not found' });
+  const sport = normSportSlug((await getSport(String((t as { sport_id?: string }).sport_id)))?.slug);
+  if (sport !== 'chess' && sport !== 'carrom') return res.status(400).json({ error: 'Round sheets are for chess and carrom.', code: 'NOT_BOARD_SPORT' });
+  const settings = settingsOf(t as { settings?: unknown });
+  // The rounds of the event's own table: a Swiss's / league's games, not a knockout played after them.
+  const ms = ((await allRows(() => supabase.from('matches').select('id, round, match_no, team_a_id, team_b_id, winner_team_id, status, score_summary, group_label, bracket')
+    .eq('tournament_id', id).is('voided_at', null))) ?? []) as Array<{ id: string; round: number | null; match_no: number | null; team_a_id: string | null; team_b_id: string | null; winner_team_id: string | null; status: string; score_summary: unknown; group_label: string | null; bracket: string | null }>;
+  const table = ms.filter((m) => m.bracket !== 'ko');
+  if (!table.some((m) => Number(m.round ?? 0) === round && m.team_a_id)) return res.status(404).json({ error: `Round ${round} isn’t paired yet.`, code: 'NO_ROUND' });
+  const entries = await boardEntries(id);
+  const names = new Map(entries.map((e) => [e.team_id, e.name]));
+  const teamIds = [...new Set([...entries.map((e) => e.team_id), ...table.flatMap((m) => [m.team_a_id, m.team_b_id]).filter((x): x is string => !!x)])];
+  // A Swiss's starting numbers: the draw's pairing numbers, late entrants after them in entry order (as the desk pairs).
+  const tpn = settings.swiss ? [...(settings.swiss.tpn ?? []).filter((x) => names.has(x)), ...entries.map((e) => e.team_id).filter((x) => !(settings.swiss!.tpn ?? []).includes(x))] : null;
+  const sheet = roundSheet({
+    sport, round, matches: table as never[], teamIds, names, pts: pointsFor(sport, (t as { settings?: unknown }).settings),
+    startNo: tpn ? new Map(tpn.map((x, i) => [x, i + 1])) : null, fed: federationOf((t as { settings?: unknown }).settings),
+  });
+  return res.json({ tournament: { id, name: (t as { name?: string }).name ?? 'Tournament', sport, rounds: settings.swiss?.rounds ?? null }, ...sheet });
 }

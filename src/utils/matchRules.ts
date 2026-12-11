@@ -367,7 +367,13 @@ export function carromOptsOf(rules: MatchRules): { gamesToWin: number; target: n
 }
 
 /** BUILD 3.72 · carrom's two games: the official 25 (queen +3 below 22) and the home 29 (queen +5 below 24). */
-export const CARROM_PRESETS = [{ target: 25, queenPoints: 3, name: 'Official' }, { target: 29, queenPoints: 5, name: 'Home' }] as const;
+/**
+ * CR-2 B (Dipak, 4 Dec 2026; rules re-read 11 Dec 2026) · the junior / sub-junior game (the national body's rule for
+ * every age group but seniors): a set of at most 6 boards or 21 points, whichever is earlier, 25 minutes a set, the
+ * queen credited at any stage (queenCutoff off). AS-10 B: named for who plays it, never for a governing body.
+ */
+export const CARROM_JUNIOR = { target: 21, boardCap: 6, gameMinutes: 25, queenPoints: 3, queenCutoff: false } as const;
+export const CARROM_PRESETS = [{ target: 25, queenPoints: 3, name: 'Official' }, { target: 29, queenPoints: 5, name: 'Home' }, { ...CARROM_JUNIOR, name: 'Junior & sub-junior' }] as const;
 
 /**
  * Stage 9 · T14 · how long a match slot is, from the format. Each sport's

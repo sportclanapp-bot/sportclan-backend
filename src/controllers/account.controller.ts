@@ -5,6 +5,7 @@ import { disbandedTeamIds } from '../utils/teamVisibility';
 import { NUMBER_HOLD_MS } from '../utils/deletedNumber';
 import { findSessionByToken, hashRefreshToken } from '../utils/refreshTokenStore';
 import { reauthRefusal } from '../utils/reauth';
+import { deleteUserMedia } from '../utils/r2';
 import { noTable as noConsentTable } from '../utils/parentalConsent';
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
@@ -278,6 +279,12 @@ export async function purgeExpiredAccountsCore(): Promise<{ purged: number; ids:
       continue;
     }
     done.push(id);
+    // Phase 5 store rules: the account's uploaded photos / voice notes too — only when switched on (WAITING FOR DIPAK).
+    if (process.env.PURGE_MEDIA_ON_ACCOUNT_PURGE === 'on') {
+      try { await deleteUserMedia(id); } catch (e) {
+        console.warn('[purge-accounts] could not delete media', id, e instanceof Error ? e.message : e); // eslint-disable-line no-console
+      }
+    }
   }
   return { purged: done.length, ids: done };
 }

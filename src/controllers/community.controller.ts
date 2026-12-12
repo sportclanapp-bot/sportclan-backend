@@ -20,6 +20,7 @@ import { istDay, istDayStartIso, istMonthStartIso } from '../utils/appTime';
 import { parsePagination } from '../utils/pagination';
 import { isUuid } from '../utils/uuid';
 import { getTeamRole } from '../utils/teamAuth';
+import { isTournamentOrganiser } from '../utils/tournamentAuth';
 import { teamGone } from '../utils/teamVisibility';
 import { notifyUsers } from '../utils/notify';
 import { taggableBy } from '../utils/tagPrivacy';
@@ -1358,14 +1359,15 @@ export async function reportContent(req: Request, res: Response) {
   // 27 Sep 2026 (migration 108): so are wall posts and wall comments.
   // N-RWG2-9 (launch test plan, migration 158): and teams — an offensive team
   // name or logo had no way to reach a moderator.
-  let resolvedType: 'post' | 'comment' | 'user' | 'message' | 'profile_post' | 'profile_comment' | 'team' | null = null;
+  // Phase 5 store rules (12 Dec 2026): and a tournament — an offensive tournament name or description (Apple 1.2).
+  let resolvedType: 'post' | 'comment' | 'user' | 'message' | 'profile_post' | 'profile_comment' | 'team' | 'tournament' | null = null;
   let resolvedId: string | null = null;
   if (target_type && target_id) {
-    if (!['post', 'comment', 'user', 'message', 'profile_post', 'profile_comment', 'team'].includes(target_type)) {
-      return res.status(400).json({ error: 'target_type must be post, comment, user, message, profile_post, profile_comment or team' });
+    if (!['post', 'comment', 'user', 'message', 'profile_post', 'profile_comment', 'team', 'tournament'].includes(target_type)) {
+      return res.status(400).json({ error: 'target_type must be post, comment, user, message, profile_post, profile_comment, team or tournament' });
     }
     // N-RWG2-9: an id the table can't hold was a 500 at the lookup.
-    if (target_type === 'team' && !isUuid(target_id)) return res.status(404).json({ error: 'Reported content not found' });
+    if ((target_type === 'team' || target_type === 'tournament') && !isUuid(target_id)) return res.status(404).json({ error: 'Reported content not found' });
     resolvedType = target_type;
     resolvedId = target_id;
   } else if (comment_id) {
@@ -1435,6 +1437,12 @@ export async function reportContent(req: Request, res: Response) {
     if (team?.deleted_at) return res.status(410).json(teamGone(team));
     exists = !!team && team.kind !== 'entry';
     if (exists && (await getTeamRole(resolvedId, userId)) === 'captain') ownerId = userId;
+  } else if (resolvedType === 'tournament') {
+    // Phase 5 store rules: the admin queue already shows a tournament row (migration 167 allows the type). Its
+    // organisers (creator or co-organiser) can't report their own tournament.
+    const { data: t } = await supabase.from('tournaments').select('id').eq('id', resolvedId).maybeSingle();
+    exists = !!t;
+    if (exists && (await isTournamentOrganiser(resolvedId, userId))) ownerId = userId;
   } else {
     const { data: t } = await supabase.from('users').select('id').eq('id', resolvedId).maybeSingle();
     exists = !!t; ownerId = (t as { id?: string } | null)?.id ?? null;

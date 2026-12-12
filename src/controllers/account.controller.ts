@@ -125,6 +125,7 @@ export async function deleteAccountCore(userId: string): Promise<{ ok: true; del
     gender: null,
     dob: null,
     link: null,
+    local_area: null, // W-6 (12 Dec 2026): the typed local area is personal too (it was never cleared)
     // Sign-in is already refused for a deleted account; neither is needed.
     password_hash: null,
     google_id: null,
@@ -235,6 +236,7 @@ export function tombstoneFields(userId: string, nowIso: string) {
     dob: null,
     city_id: null,
     state: null,
+    local_area: null, // W-6
     referral_code: null,
     referred_by: null,
     coin_balance: 0,

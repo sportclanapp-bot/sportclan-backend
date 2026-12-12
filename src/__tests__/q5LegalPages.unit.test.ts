@@ -35,7 +35,7 @@ it('delete page: the app’s steps and what happens, nothing to cancel, a way wi
   expect(t).toContain('Type DELETE, tap “Delete my account”, then confirm it’s you with your password or a sign-in code.');
   expect(t).toContain('Your account is deleted straight away.');
   expect(t).toContain('Your phone number is held for 30 days so nobody can sign back in to the account.');
-  expect(t).toContain('Posts and messages you wrote stay, shown as “Deleted User”');
+  expect(t).toContain('Posts, comments and messages you wrote stay, shown as “Deleted User”'); // W-6 (12 Dec 2026): comments named too
   expect(t).toContain('SportClan has no payments and no paid plans: there is nothing to cancel or refund.');
   expect(t).toMatch(/Can’t open the app\?/);
   expect(t).not.toMatch(/within 30 days|72 hours|support@sportclan\.in/);

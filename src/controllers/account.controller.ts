@@ -98,10 +98,25 @@ export async function deleteAccount(req: Request, res: Response) {
   if (re && re.body.code === 'REAUTH_REQUIRED' && isOlderApp(req)) { const u = updateRequired('delete your account'); return res.status(u.status).json(u.body); }
   if (re) return res.status(re.status).json(re.body);
 
+  const done = await deleteAccountCore(userId);
+  if (!done.ok) return res.status(500).json({ error: 'Could not deactivate account' });
+  return res.json({
+    success: true,
+    message: 'Your account has been permanently deleted and your personal data scrubbed. This cannot be undone. Any remaining records are purged after 30 days.',
+  });
+}
+
+/**
+ * The one deletion pipeline (Delete account, and since W-4 a parent's withdrawal of an under-18 account): personal
+ * fields scrubbed now, signed out everywhere, push tokens gone, captaincy / groups / tournaments handed on; the hourly
+ * purge tombstones the row 30 days after `deleted_at`. Returns when it ran (`deleted_at` set) and the purge date.
+ */
+export async function deleteAccountCore(userId: string): Promise<{ ok: true; deletedAt: string; purgeOn: string } | { ok: false }> {
+  const deletedAt = new Date().toISOString();
   // Scrub identifiable fields immediately.
   const shortId = userId.slice(0, 8);
   const { error } = await supabase.from('users').update({
-    deleted_at: new Date().toISOString(),
+    deleted_at: deletedAt,
     name: 'Deleted User',
     username: `deleted_${shortId}`,
     email: null,
@@ -115,7 +130,7 @@ export async function deleteAccount(req: Request, res: Response) {
     google_id: null,
   }).eq('id', userId);
 
-  if (error) return res.status(500).json({ error: 'Could not deactivate account' });
+  if (error) return { ok: false };
 
   // Revoke all sessions so the user can't keep using the app on other devices
   // during the 30-day grace.
@@ -158,10 +173,7 @@ export async function deleteAccount(req: Request, res: Response) {
   // none, into the admin queue for the app admin to decide.
   try { await handTournamentsOnDelete(userId); } catch { /* best-effort */ }
 
-  return res.json({
-    success: true,
-    message: 'Your account has been permanently deleted and your personal data scrubbed. This cannot be undone. Any remaining records are purged after 30 days.',
-  });
+  return { ok: true, deletedAt, purgeOn: new Date(Date.parse(deletedAt) + NUMBER_HOLD_MS).toISOString() };
 }
 
 // POST /account/purge-expired — cron-callable endpoint (must include

@@ -193,17 +193,44 @@ describe('PD-5 · the parent approves on their own account (spec 3, 7)', () => {
 });
 
 describe('PD-5 · the parent withdraws (spec 5)', () => {
-  test('withdrawn: the child is signed out, locked (PARENT_WITHDREW), logged; the parent can approve again', async () => {
+  test('W-4: a withdrawal logs, signs the child out and STARTS the normal account deletion; the parent sees the date', async () => {
     db = seed([{ ...pending, status: 'approved', parent_id: PARENT }]);
+    db.t('push_tokens').push({ user_id: CHILD, token: 'ExponentPushToken[x]' });
+    const before = Date.now();
     const r = await call(withdrawChild, PARENT, {}, { childId: CHILD });
     expect(r.statusCode).toBe(200);
     expect(db.t('parental_consents')[0]!.status).toBe('withdrawn');
     expect(revoked).toEqual([CHILD]);
     expect(db.t('parental_consent_events')).toEqual([expect.objectContaining({ action: 'withdrawn', parent_id: PARENT })]);
-    expect((await guard(refuseLimitedMinor, CHILD)).r.body.code).toBe('PARENT_WITHDREW');
+    // The same pipeline as Delete account: deleted now, personal fields scrubbed, push tokens gone.
+    const kid = db.t('users').find((u) => u.id === CHILD)!;
+    expect(kid.deleted_at).toBe(r.body.deleted_at);
+    expect(Date.parse(kid.deleted_at)).toBeGreaterThanOrEqual(before);
+    expect(kid).toEqual(expect.objectContaining({ name: 'Deleted User', username: `deleted_${CHILD.slice(0, 8)}`, dob: null, email: null }));
+    expect(db.t('push_tokens')).toEqual([]);
+    expect(Date.parse(r.body.purge_on) - Date.parse(r.body.deleted_at)).toBe(30 * 86_400_000);
+    // The parent's list keeps the closed account with its date; nothing left to approve or withdraw.
+    const list = await call(listMyChildren, PARENT);
+    expect(list.body.children).toEqual([expect.objectContaining({ child_id: CHILD, status: 'withdrawn', name: 'Deleted User', purge_on: r.body.purge_on })]);
     expect((await call(withdrawChild, PARENT, {}, { childId: CHILD })).body.code).toBe('NOTHING_TO_WITHDRAW');
-    expect((await call(approveChild, PARENT, { adult: true, guardian: true, consent_version: 'draft-0', reauth_code: '1' }, { childId: CHILD })).statusCode).toBe(200);
-    expect((await guard(refuseLimitedMinor, CHILD)).passed).toBe(true);
+    const again = await call(approveChild, PARENT, { adult: true, guardian: true, consent_version: 'draft-0', reauth_code: '1' }, { childId: CHILD });
+    expect(again.statusCode).toBe(410);
+    expect(again.body.code).toBe('CHILD_ACCOUNT_CLOSED');
+  });
+  test('W-4: a withdrawal whose deletion didn’t run can be sent again (logged once)', async () => {
+    db = seed([{ ...pending, status: 'withdrawn', parent_id: PARENT, withdrawn_at: '2026-12-12T00:00:00Z' }]);
+    const r = await call(withdrawChild, PARENT, {}, { childId: CHILD });
+    expect(r.statusCode).toBe(200);
+    expect(r.body.withdrawn_at).toBe('2026-12-12T00:00:00Z');
+    expect(db.t('parental_consent_events')).toEqual([]);
+    expect(db.t('users').find((u) => u.id === CHILD)!.deleted_at).toBeTruthy();
+  });
+  test('W-4: Delete account and the withdrawal share one pipeline (no second one)', () => {
+    const acc = readFileSync(join(__dirname, '..', 'controllers/account.controller.ts'), 'utf8');
+    expect(acc).toMatch(/export async function deleteAccount\(req[\s\S]{0,1200}const done = await deleteAccountCore\(userId\);/);
+    const pc = readFileSync(join(__dirname, '..', 'controllers/parentalConsent.controller.ts'), 'utf8');
+    expect(pc).toMatch(/const done = await deleteAccountCore\(got\.row\.child_id\);/);
+    expect(pc).not.toMatch(/from\('users'\)\.update/);
   });
   test('another number can’t withdraw', async () => {
     db = seed([{ ...pending, status: 'approved' }]);

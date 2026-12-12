@@ -13,7 +13,8 @@ import { canonicalisePhone, phoneVariants } from '../utils/phone';
 import { reauthRefusal } from '../utils/reauth';
 import { isUuid } from '../utils/uuid';
 import { notifyUser } from '../utils/notify';
-import { revokeSessionsNow } from '../utils/sessionRevocation';
+import { deleteAccountCore } from './account.controller';
+import { NUMBER_HOLD_MS } from '../utils/deletedNumber';
 import {
   CONSENT_VERSION_RE, consentState, enforced, forgetConsent, isMinorDob, noTable,
 } from '../utils/parentalConsent';
@@ -115,14 +116,19 @@ export async function listMyChildren(req: Request, res: Response) {
   const list = (rows ?? []) as Array<Pick<ConsentRow, 'child_id' | 'status' | 'requested_at' | 'approved_at' | 'withdrawn_at'>>;
   const ids = list.map((r) => r.child_id).filter((id) => id !== req.userId);
   const { data: users } = ids.length
-    ? await supabase.from('users').select('id, name, username, profile_picture_url').in('id', ids).is('deleted_at', null)
+    ? await supabase.from('users').select('id, name, username, profile_picture_url, deleted_at').in('id', ids)
     : { data: [] };
-  const byId = new Map(((users ?? []) as Array<{ id: string; name: string; username: string; profile_picture_url?: string | null }>).map((u) => [u.id, u]));
+  type U = { id: string; name: string; username: string; profile_picture_url?: string | null; deleted_at?: string | null };
+  // W-4: a child closed by a withdrawal stays on the list (scrubbed: "Deleted User") with the date it's fully deleted;
+  // an account closed any other way drops off.
+  const rowsById = new Map(list.map((r) => [r.child_id, r]));
+  const byId = new Map(((users ?? []) as U[]).filter((u) => !u.deleted_at || rowsById.get(u.id)?.status === 'withdrawn').map((u) => [u.id, u]));
   return res.json({
     children: list.filter((r) => byId.has(r.child_id)).map((r) => ({
       child_id: r.child_id, name: byId.get(r.child_id)!.name, username: byId.get(r.child_id)!.username,
       profile_picture_url: byId.get(r.child_id)!.profile_picture_url ?? null,
       status: r.status, requested_at: r.requested_at, approved_at: r.approved_at, withdrawn_at: r.withdrawn_at,
+      purge_on: byId.get(r.child_id)!.deleted_at ? new Date(Date.parse(byId.get(r.child_id)!.deleted_at!) + NUMBER_HOLD_MS).toISOString() : null,
     })),
   });
 }
@@ -152,6 +158,8 @@ export async function approveChild(req: Request, res: Response) {
   if (!got) return undefined;
   if (got.dob && isMinorDob(got.dob)) return res.status(403).json({ error: 'A parent or guardian must be 18 or over.', code: 'NOT_ADULT' });
   if (got.row.status === 'approved') return res.status(409).json({ error: 'You have already approved this account.', code: 'ALREADY_APPROVED' });
+  // W-4: after a withdrawal the account is closed (deleted) — there's nothing left to approve.
+  if ((await childDeletion(got.row.child_id)).deletedAt) return res.status(410).json({ error: 'This account was closed.', code: 'CHILD_ACCOUNT_CLOSED' });
   // A-4: an OTP to the parent's own number — a password is not enough for this.
   if ((req.body ?? {}).current_password) return res.status(400).json({ error: 'Use the code we text to your number.', code: 'PARENT_OTP_REQUIRED' });
   const re = await reauthRefusal(req, parentId);
@@ -170,22 +178,43 @@ export async function approveChild(req: Request, res: Response) {
   return res.json({ ok: true, status: 'approved', approved_at: now });
 }
 
+/** The child's deletion state: deleted_at (set by the deletion pipeline) and the 30-day purge date. */
+async function childDeletion(childId: string): Promise<{ deletedAt: string | null; purgeOn: string | null }> {
+  const { data } = await supabase.from('users').select('deleted_at').eq('id', childId).maybeSingle();
+  const at = (data as { deleted_at?: string | null } | null)?.deleted_at ?? null;
+  return { deletedAt: at, purgeOn: at ? new Date(Date.parse(at) + NUMBER_HOLD_MS).toISOString() : null };
+}
+
+/**
+ * W-4 (Dipak, 12 Dec 2026): a parent's withdrawal STARTS the normal account deletion — the same pipeline as Delete
+ * account (deleteAccountCore: personal data scrubbed now, signed out everywhere, the row purged 30 days later). The
+ * parent is told the date it is fully deleted (`purge_on`). A withdrawal whose deletion didn't run can be sent again.
+ */
 export async function withdrawChild(req: Request, res: Response) {
   const parentId = req.userId!;
   const got = await rowForParent(req, res);
   if (!got) return undefined;
-  if (got.row.status !== 'approved' && got.row.status !== 'pending') {
+  const del = await childDeletion(got.row.child_id);
+  if (del.deletedAt) {
+    return res.status(409).json({ error: 'This account is already closed.', code: 'NOTHING_TO_WITHDRAW', purge_on: del.purgeOn });
+  }
+  const retry = got.row.status === 'withdrawn';
+  if (got.row.status !== 'approved' && got.row.status !== 'pending' && !retry) {
     return res.status(409).json({ error: 'There is no approval to withdraw.', code: 'NOTHING_TO_WITHDRAW' });
   }
   const now = new Date().toISOString();
-  const ev = await logEvent({ child_id: got.row.child_id, parent_id: parentId, parent_phone: got.phone, action: 'withdrawn', method: 'parent_account' });
-  if (ev.error) return res.status(500).json({ error: 'Could not save the withdrawal.' });
-  const { error } = await supabase.from('parental_consents').update({ status: 'withdrawn', parent_id: parentId, withdrawn_at: now, updated_at: now })
-    .eq('child_id', got.row.child_id);
-  if (error) return res.status(500).json({ error: 'Could not save the withdrawal.' });
+  if (!retry) {
+    const ev = await logEvent({ child_id: got.row.child_id, parent_id: parentId, parent_phone: got.phone, action: 'withdrawn', method: 'parent_account' });
+    if (ev.error) return res.status(500).json({ error: 'Could not save the withdrawal.' });
+    const { error } = await supabase.from('parental_consents').update({ status: 'withdrawn', parent_id: parentId, withdrawn_at: now, updated_at: now })
+      .eq('child_id', got.row.child_id);
+    if (error) return res.status(500).json({ error: 'Could not save the withdrawal.' });
+  }
   forgetConsent(got.row.child_id);
-  // A-6: the child is signed out everywhere; on signing back in every limited route answers PARENT_WITHDREW.
-  await revokeSessionsNow(got.row.child_id).catch(() => 0);
-  await supabase.from('refresh_tokens').delete().eq('user_id', got.row.child_id);
-  return res.json({ ok: true, status: 'withdrawn', withdrawn_at: now });
+  // A-6 + W-4: the normal deletion — the child is signed out everywhere and the account closed.
+  const done = await deleteAccountCore(got.row.child_id);
+  if (!done.ok) {
+    return res.status(500).json({ error: 'Approval withdrawn, but the account couldn’t be closed. Try again.', code: 'DELETION_FAILED' });
+  }
+  return res.json({ ok: true, status: 'withdrawn', withdrawn_at: retry ? got.row.withdrawn_at : now, deleted_at: done.deletedAt, purge_on: done.purgeOn });
 }

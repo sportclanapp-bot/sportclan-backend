@@ -198,8 +198,18 @@ export async function withdrawChild(req: Request, res: Response) {
   if (del.deletedAt) {
     return res.status(409).json({ error: 'This account is already closed.', code: 'NOTHING_TO_WITHDRAW', purge_on: del.purgeOn });
   }
+  // A declined REQUEST (never approved) isn't a withdrawal: the number the child typed may not be their parent's, and a
+  // stranger must not be able to close a child's account. The request is dropped (logged); the child can ask again.
+  if (got.row.status === 'pending') {
+    const ev = await logEvent({ child_id: got.row.child_id, parent_id: parentId, parent_phone: got.phone, action: 'withdrawn', method: 'parent_declined' });
+    if (ev.error) return res.status(500).json({ error: 'Could not save the answer.' });
+    const { error } = await supabase.from('parental_consents').delete().eq('child_id', got.row.child_id).eq('status', 'pending');
+    if (error) return res.status(500).json({ error: 'Could not save the answer.' });
+    forgetConsent(got.row.child_id);
+    return res.json({ ok: true, status: 'declined' });
+  }
   const retry = got.row.status === 'withdrawn';
-  if (got.row.status !== 'approved' && got.row.status !== 'pending' && !retry) {
+  if (got.row.status !== 'approved' && !retry) {
     return res.status(409).json({ error: 'There is no approval to withdraw.', code: 'NOTHING_TO_WITHDRAW' });
   }
   const now = new Date().toISOString();

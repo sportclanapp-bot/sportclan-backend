@@ -225,6 +225,16 @@ describe('PD-5 · the parent withdraws (spec 5)', () => {
     expect(db.t('parental_consent_events')).toEqual([]);
     expect(db.t('users').find((u) => u.id === CHILD)!.deleted_at).toBeTruthy();
   });
+  test('declining a request (never approved) drops it — nothing is closed; the child can ask again', async () => {
+    db = seed([pending]);
+    const r = await call(withdrawChild, PARENT, {}, { childId: CHILD });
+    expect(r.body).toEqual({ ok: true, status: 'declined' });
+    expect(db.t('parental_consents')).toEqual([]);
+    expect(db.t('parental_consent_events')).toEqual([expect.objectContaining({ action: 'withdrawn', method: 'parent_declined' })]);
+    expect(db.t('users').find((u) => u.id === CHILD)!.deleted_at).toBeUndefined();
+    expect(revoked).toEqual([]);
+    expect((await call(requestParentApproval, CHILD, { parent_phone: '9833333333' })).statusCode).toBe(200);
+  });
   test('W-4: Delete account and the withdrawal share one pipeline (no second one)', () => {
     const acc = readFileSync(join(__dirname, '..', 'controllers/account.controller.ts'), 'utf8');
     expect(acc).toMatch(/export async function deleteAccount\(req[\s\S]{0,1200}const done = await deleteAccountCore\(userId\);/);

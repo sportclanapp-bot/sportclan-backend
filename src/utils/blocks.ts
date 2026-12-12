@@ -1,5 +1,6 @@
 import { supabase } from './supabase';
 import { excludeDeleted } from './activeUser';
+import { isUuid } from './uuid';
 
 /**
  * SC-81/82 — hide BLOCKED users (either direction) from a viewer's read paths.
@@ -47,6 +48,11 @@ export function excludeIds<Q>(q: Q, column: string, ids: Set<string>): Q {
  */
 export async function isBlockedBetween(userA?: string, userB?: string): Promise<boolean> {
   if (!userA || !userB || userA === userB) return false;
+  // Phase 5 security S-1: both ids go into the `.or()` filter STRING below, and some callers pass an id
+  // straight from the request body (kudos toUserId, invite receiver_id, match opponent_id …). A crafted
+  // value with commas / parentheses rewrote the filter. A value that isn't a uuid can't be a user, so
+  // there is no block to find — answer without building the filter.
+  if (!isUuid(userA) || !isUuid(userB)) return false;
   const { data } = await supabase
     .from('user_blocks')
     .select('id')

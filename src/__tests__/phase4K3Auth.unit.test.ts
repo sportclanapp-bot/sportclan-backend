@@ -39,6 +39,8 @@ jest.mock('axios', () => ({ __esModule: true, default: { get: (url: string, opts
 jest.mock('bcryptjs', () => ({ hash: jest.fn(async () => 'hash'), compare: jest.fn(async () => false) }));
 
 // eslint-disable-next-line import/first
+// W-3 (12 Dec 2026): sign-up now requires a date of birth by default; this suite tests other sign-up rules.
+process.env.SIGNUP_REQUIRE_DOB = 'off';
 import * as auth from '../controllers/auth.controller';
 
 const res = () => {

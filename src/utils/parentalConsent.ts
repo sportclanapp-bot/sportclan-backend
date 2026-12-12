@@ -148,9 +148,13 @@ export function dobChangeRefusal(currentDob: unknown, nextDob: unknown, now: Dat
   return { error: 'Your date of birth can’t be changed while you’re under 18. Ask support if it’s wrong.', code: 'DOB_LOCKED_MINOR' };
 }
 
-/** W-3: sign-up asks for a date of birth only when SIGNUP_REQUIRE_DOB=on (OFF until Dipak says). */
+/**
+ * W-3 (Dipak, 12 Dec 2026: YES) · a date of birth is required at sign-up — ON by default. SIGNUP_REQUIRE_DOB=off turns
+ * it off (the local test backend, for device kits that sign up without one).
+ */
+export const signupDobRequired = (): boolean => process.env.SIGNUP_REQUIRE_DOB !== 'off';
 export function signupDobRefusal(dob: unknown) {
-  if (process.env.SIGNUP_REQUIRE_DOB !== 'on') return null;
+  if (!signupDobRequired()) return null;
   if (typeof dob === 'string' && dob.trim()) return null;
   return { error: 'Please add your date of birth.', code: 'DOB_REQUIRED' };
 }

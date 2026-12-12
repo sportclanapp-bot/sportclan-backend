@@ -223,7 +223,10 @@ describe('PD-5 · DOB lock (A-7) and DOB at sign-up (W-3)', () => {
     delete process.env.PARENT_APPROVAL_ENFORCED;
     expect(dobChangeRefusal(yearsAgo(14), yearsAgo(30))).toBeNull();
   });
-  test('sign-up asks for a DOB only with SIGNUP_REQUIRE_DOB=on', () => {
+  test('W-3 (Dipak: YES): sign-up requires a DOB by default; SIGNUP_REQUIRE_DOB=off (the local test backend) turns it off', () => {
+    expect(signupDobRefusal(undefined)).toEqual({ error: 'Please add your date of birth.', code: 'DOB_REQUIRED' });
+    expect(signupDobRefusal('')?.code).toBe('DOB_REQUIRED');
+    process.env.SIGNUP_REQUIRE_DOB = 'off';
     expect(signupDobRefusal(undefined)).toBeNull();
     process.env.SIGNUP_REQUIRE_DOB = 'on';
     expect(signupDobRefusal(undefined)?.code).toBe('DOB_REQUIRED');

@@ -30,7 +30,7 @@ jest.mock('../utils/tournamentAuth', () => ({ ...jest.requireActual('../utils/to
 // eslint-disable-next-line import/first
 import { addPlayersEntry } from '../controllers/pairEntries.controller';
 // eslint-disable-next-line import/first
-import { updateTournament } from '../controllers/tournaments.controller';
+import { updateTournament, getTournament } from '../controllers/tournaments.controller';
 // eslint-disable-next-line import/first
 import { categoryProblem } from '../utils/tournamentSettings';
 
@@ -82,4 +82,13 @@ test('once the first entry exists the limits are locked; a non-eligibility part 
   expect(gender.body.code).toBe('ELIGIBILITY_LOCKED');
   const rating = await run(updateTournament, ORG, { settings: { category: { underAge: 13, maxRating: 1500 } } });
   expect(rating.statusCode).toBe(200);
+});
+
+test('the organiser’s tournament says eligibility_locked (the edit screen says so up front)', async () => {
+  db = mkDb({ v: 1, category: { underAge: 13 } }, [{ id: 'e1', tournament_id: EV, team_id: 't1', status: 'approved' }]);
+  const r = await run(getTournament, ORG);
+  expect(r.statusCode).toBe(200);
+  expect(r.body.tournament.eligibility_locked).toBe(true);
+  db = mkDb();
+  expect((await run(getTournament, ORG)).body.tournament.eligibility_locked).toBe(false);
 });

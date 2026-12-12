@@ -978,6 +978,8 @@ export async function getTournament(req: Request, res: Response) {
     // Audit #37: whether the viewer organises it (the creator or a co-organiser)
     // comes with the tournament, so a co-organiser's controls show at once.
     Object.assign(tournament as object, follow); // E64-023: is_following / follower_count
+    // SEC-W-3: an organiser's edit screen says up front that who can play (age / birth date / gender) is fixed now
+    if (organiser === true) (tournament as { eligibility_locked?: boolean }).eligibility_locked = await eligibilityLocked({ id: String(id), settings: (tournament as { settings?: unknown }).settings }).catch(() => false);
     return res.json({ tournament: { ...tournament, can_manage: organiser === true }, entries: entries || [], can_open_chat, ...family, ...(paged ? { entries_paged: true, entry_summary } : {}) });
   } catch (e) {
     return res.status(500).json({ error: 'Internal server error' });

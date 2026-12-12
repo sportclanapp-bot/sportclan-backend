@@ -205,7 +205,7 @@ describe('F5 · a chat is checked before it is made', () => {
   test('an unknown member → 404; a block among members → 403 BLOCKED_FROM_GROUP', async () => {
     mockNext = (q) => ({ data: q[0] === 'from:users' ? [{ id: C }] : null });
     expect((await call(msgs.createGroup, { body: { name: 'P3', member_ids: [C, D] } })).statusCode).toBe(404);
-    mockNext = (q) => ({ data: q[0] === 'from:users' ? [{ id: C }, { id: D }] : q[0] === 'from:user_blocks' ? [{ id: 'b' }] : null });
+    mockNext = (q) => ({ data: q[0] === 'from:users' ? [{ id: C }, { id: D }] : q[0] === 'from:user_blocks' ? [{ id: 'b', blocked_id: D }] : null });
     const r = await call(msgs.createGroup, { body: { name: 'P3', member_ids: [C, D] } });
     expect(r.statusCode).toBe(403);
     expect(r.body.code).toBe('BLOCKED_FROM_GROUP');

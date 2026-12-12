@@ -643,12 +643,14 @@ async function mendDm<T extends { id: string; deleted_at?: string | null }>(chat
 // Returns the refusal for the first person the adder may not add, or null.
 async function groupAddRefusal(adderId: string, targetIds: string[]): Promise<{ error: string; code: string } | null> {
   if (targetIds.length === 0) return null;
-  const [{ data: users }, { data: follows }] = await Promise.all([
-    supabase.from('users').select('id, name, message_privacy').in('id', targetIds),
-    supabase.from('follow_relationships').select('following_id').eq('follower_id', adderId).in('following_id', targetIds),
+  // Phase 5 security S-4: read in chunks, and a failed read throws (a 500, nothing made) — one `.in()` of a few
+  // hundred ids was past the gateway's URL limit, the read came back an error with no rows, and nobody was refused.
+  const [users, follows] = await Promise.all([
+    selectAllIn<{ id: string; name: string | null; message_privacy: string | null }>(targetIds, (c, f, t) => supabase.from('users').select('id, name, message_privacy').in('id', c).order('id').range(f, t)),
+    selectAllIn<{ following_id: string }>(targetIds, (c, f, t) => supabase.from('follow_relationships').select('following_id').eq('follower_id', adderId).in('following_id', c).order('following_id').range(f, t)),
   ]);
-  const followed = new Set((follows ?? []).map((f: { following_id: string }) => f.following_id));
-  for (const u of (users ?? []) as Array<{ id: string; name: string | null; message_privacy: string | null }>) {
+  const followed = new Set(follows.map((f) => f.following_id));
+  for (const u of users) {
     const who = u.name?.trim() || 'This person';
     const privacy = u.message_privacy ?? 'everyone';
     if (privacy === 'nobody') {
@@ -691,9 +693,12 @@ export async function createGroup(req: Request, res: Response) {
   }
   // addMember's block gate (SC-96), for every pair in the new group.
   const everyone = [userId, ...member_ids];
-  const { data: blocks } = await supabase
-    .from('user_blocks').select('id').in('blocker_id', everyone).in('blocked_id', everyone).limit(1);
-  if ((blocks ?? []).length > 0) {
+  // Phase 5 security S-4: every block any of them made, in chunks (a failed read throws: nothing is made). The one
+  // query with the whole list twice in its URL failed for a few hundred people and read as "no blocks".
+  const inGroup = new Set(everyone);
+  const blocks = await selectAllIn<{ id: string; blocked_id: string }>(everyone, (c, f, t) => supabase
+    .from('user_blocks').select('id, blocked_id').in('blocker_id', c).order('id').range(f, t));
+  if (blocks.some((b) => inGroup.has(b.blocked_id))) {
     return res.status(403).json({ error: 'Can’t create this group — a block exists between some of its members.', code: 'BLOCKED_FROM_GROUP' });
   }
   const privacyRefusal = await groupAddRefusal(userId, member_ids);

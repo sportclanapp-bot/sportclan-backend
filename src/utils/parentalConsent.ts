@@ -12,6 +12,7 @@
  */
 import type { NextFunction, Request, Response } from 'express';
 import { supabase } from './supabase';
+import { IN_CHUNK } from './inChunks';
 
 export type ConsentStatus = 'none' | 'pending' | 'approved' | 'withdrawn';
 export interface ConsentState {
@@ -87,8 +88,10 @@ export async function limitedAmong(ids: string[], now: Date = new Date()): Promi
   const out = new Set<string>();
   if (!enforced() || ids.length === 0) return out;
   const uniq = [...new Set(ids)];
-  for (let i = 0; i < uniq.length; i += 500) {
-    const part = uniq.slice(i, i + 500);
+  // Phase 5 security S-4: IN_CHUNK ids a read (500 uuids were past the gateway's URL limit: the read failed, and
+  // a failed read found no minors).
+  for (let i = 0; i < uniq.length; i += IN_CHUNK) {
+    const part = uniq.slice(i, i + IN_CHUNK);
     const { data: users } = await supabase.from('users').select('id, dob').in('id', part);
     const minors = ((users ?? []) as Array<{ id: string; dob?: string | null }>).filter((u) => isMinorDob(u.dob, now)).map((u) => u.id);
     if (minors.length === 0) continue;

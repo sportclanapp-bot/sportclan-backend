@@ -3081,6 +3081,7 @@ export async function setMatchOfficials(req: Request, res: Response) {
       return res.status(409).json({ error: `This match is over, so its ${offLc} and scorer can’t change.`, code: 'MATCH_FINISHED' });
     }
     const named = fields.map((k) => body[k]).filter((v): v is string => typeof v === 'string');
+    const blockedWithMe = await blockedUserIds(userId); // S-12: people blocked either way with the one naming
     if (named.length) {
       const { data: people } = await supabase.from('users').select('id, deleted_at').in('id', named);
       for (const k of fields) {
@@ -3088,6 +3089,9 @@ export async function setMatchOfficials(req: Request, res: Response) {
         if (typeof v !== 'string') continue;
         const u = (people ?? []).find((p: { id: string }) => p.id === v) as { deleted_at?: string | null } | undefined;
         if (!u || u.deleted_at) return res.status(404).json({ error: `${k === 'umpire_id' ? `That ${offLc}` : 'That scorer'} isn’t on SportClan.`, code: 'OFFICIAL_NOT_FOUND', field: k });
+        // Phase 5 security S-12: not someone blocked either way — being named puts them in the match's chat and
+        // sends them a push, and switching the seat back and forth sent a push each time.
+        if (v !== userId && blockedWithMe.has(v)) return res.status(403).json({ error: 'You can’t name this person.', code: 'BLOCKED', field: k });
       }
       if (match.is_ranked) {
         const { data: parts } = await supabase.from('match_participants').select('user_id').eq('match_id', id);
@@ -3157,6 +3161,7 @@ export async function setMatchOfficials(req: Request, res: Response) {
       const was = before[k];
       if (typeof was !== 'string' || was === body[k]) continue;
       if (was === userId) continue;
+      if (blockedWithMe.has(was)) continue; // S-12: no push across a block (it was one per switch of the seat)
       try {
         await notifyUser({
           userId: was,

@@ -30,7 +30,8 @@ describe('it is initialised before anything can throw', () => {
 
   it('and they flush before the process exits', () => {
     // The whole point is to get the event out before the process dies.
-    expect(code('utils/sentry.ts')).toMatch(/Sentry\.flush\(\d+\)[\s\S]{0,60}process\.exit\(1\)/);
+    // Phase 5 (12 Dec 2026): the alert goes out with the flush, then the exit (both awaited, ~5 s at most).
+    expect(code('utils/sentry.ts')).toMatch(/Sentry\.flush\(\d+\)[\s\S]{0,400}\.then\(\(\) => process\.exit\(1\)\)/);
   });
 });
 

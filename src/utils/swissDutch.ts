@@ -30,6 +30,18 @@
  * into a corner. The search inside a bracket is bounded; on a pathological
  * field it keeps the best pairing found so far, which still meets every
  * absolute rule.
+ *
+ * Phase 4 scale fix 0b (12 Dec 2026): the scale run's 256- and 1000-player
+ * events froze the server for 20 s to minutes — every node of the bracket
+ * search ran a fresh O(n³) matching on the whole rest of the field (and again
+ * for every number of pairs tried). The answers are unchanged (the same
+ * pairings, exactly) but the work isn't: one matching per bracket is kept and
+ * repaired as the search pairs two players (their old partners usually pair
+ * each other, or swap with one pair; a full matching only when that fails,
+ * after a cheap count of who must have one colour); a number of pairs the
+ * bracket can't make, or that leaves those below unpairable on colours, isn't
+ * searched; the matching starts greedy; compatibility is worked out once per
+ * pair. dutchWork counts the work (tests hold it to a bound).
  */
 
 export type DutchHistory = {
@@ -81,8 +93,20 @@ export function colourPreference(h: DutchHistory | undefined): Pref {
   return { colour: last === 'w' ? 'b' : 'w', strength: 1 };
 }
 
+/**
+ * P4 scale 0b: how much work pairing has done — the matchings' loop steps, the bracket searches'
+ * nodes, and how many times a pair's compatibility was worked out from the rules — counts, not a clock, so a test can hold the
+ * work to a bound on any machine.
+ */
+export const dutchWork = { steps: 0, rules: 0, nodes: 0 };
+
 /** Edmonds' blossom: a maximum matching on a general graph (n ≤ a few hundred). Returns mate[] (−1 unmatched). */
 export function maxMatching(n: number, adj: boolean[][]): number[] {
+  return matchCore(n, (i, j) => adj[i]![j]!);
+}
+
+/** The matching itself, the graph read through `has` (P4 scale 0b: no n×n table built per call). */
+function matchCore(n: number, has: (i: number, j: number) => boolean): number[] {
   const mate = new Array<number>(n).fill(-1);
   const p = new Array<number>(n);
   const base = new Array<number>(n);
@@ -103,15 +127,18 @@ export function maxMatching(n: number, adj: boolean[][]): number[] {
     }
   };
   const findPath = (root: number): number => {
+    dutchWork.steps += n;
     used.fill(false); p.fill(-1);
     for (let i = 0; i < n; i++) base[i] = i;
     used[root] = true; q.length = 0; q.push(root);
     let qh = 0;
     while (qh < q.length) {
       const v = q[qh++]!;
+      dutchWork.steps += n;
       for (let to = 0; to < n; to++) {
-        if (!adj[v]![to] || base[v] === base[to] || mate[v] === to) continue;
+        if (base[v] === base[to] || mate[v] === to || !has(v, to)) continue;
         if (to === root || (mate[to] !== -1 && p[mate[to]!] !== -1)) {
+          dutchWork.steps += 3 * n;
           const cur = lca(v, to);
           blossom.fill(false);
           markPath(v, cur, to); markPath(to, cur, v);
@@ -127,6 +154,20 @@ export function maxMatching(n: number, adj: boolean[][]): number[] {
     }
     return -1;
   };
+  // P4 scale 0b: a greedy start — the fewest-choices player first, with the partner of fewest
+  // choices — then augmenting paths only from who's left. The size found is the maximum either way.
+  {
+    dutchWork.steps += 2 * n * n;
+    const deg = new Array<number>(n).fill(0);
+    for (let i = 0; i < n; i++) { let d = 0; for (let j = 0; j < n; j++) if (j !== i && has(i, j)) d++; deg[i] = d; }
+    const order = Array.from({ length: n }, (_, i) => i).sort((x, y) => deg[x]! - deg[y]! || x - y);
+    for (const i of order) {
+      if (mate[i] !== -1) continue;
+      let pick = -1;
+      for (let j = 0; j < n; j++) if (j !== i && mate[j] === -1 && (pick === -1 || deg[j]! < deg[pick]!) && has(i, j)) pick = j;
+      if (pick !== -1) { mate[i] = pick; mate[pick] = i; }
+    }
+  }
   for (let i = 0; i < n; i++) {
     if (mate[i] !== -1) continue;
     const v = findPath(i);
@@ -162,7 +203,33 @@ function pairOnce(inp: DutchInput, hardClub: boolean): { round: DutchRound; rela
   // Audit #62: rules are relaxed one at a time, in FIDE's order — level 0 all
   // rules; level 1 colours dropped; level 2 rematches allowed too. (It used to
   // drop both at once, so a rematch could be chosen when colours alone would do.)
+  // P4 scale 0b: each pair's answer is worked out once a level (a flat table by player index).
+  const index = new Map(inp.players.map((id, i) => [id, i]));
+  const np = inp.players.length;
+  const memos: Uint8Array[] = []; // per level, made when first asked: 0 unknown, 1 yes, 2 no
+  const memoOf = (level: number) => (memos[level] ??= new Uint8Array(np * np));
   const compatible = (a: string, b: string, level = 0): boolean => {
+    const ia = index.get(a); const ib = index.get(b);
+    if (ia == null || ib == null) return compatibleRaw(a, b, level);
+    const m = memoOf(level); const k = ia * np + ib;
+    if (m[k]) return m[k] === 1;
+    const v = compatibleRaw(a, b, level);
+    m[k] = v ? 1 : 2; m[ib * np + ia] = v ? 1 : 2;
+    return v;
+  };
+  /** `ids`' compatibility by position, straight from the table. */
+  const hasOf = (ids: string[], level: number) => {
+    const g = ids.map((id) => index.get(id) ?? -1);
+    const m = memoOf(level);
+    return (i: number, j: number): boolean => {
+      const gi = g[i]!; const gj = g[j]!;
+      if (gi < 0 || gj < 0) return compatibleRaw(ids[i]!, ids[j]!, level);
+      const v = m[gi * np + gj];
+      return v ? v === 1 : compatible(ids[i]!, ids[j]!, level);
+    };
+  };
+  function compatibleRaw(a: string, b: string, level: number): boolean {
+    dutchWork.rules++;
     if (a === b) return false;
     if (level < 2 && hist(a)?.opponents.has(b)) return false;
     if (hardClub) { const ca = inp.clubOf!(a); if (ca && ca === inp.clubOf!(b)) return false; }
@@ -171,14 +238,17 @@ function pairOnce(inp: DutchInput, hardClub: boolean): { round: DutchRound; rela
       if (pa.strength === 3 && pb.strength === 3 && pa.colour === pb.colour && !(topscorer(a) || topscorer(b))) return false;
     }
     return true;
+  }
+  /** The colour a player MUST have (absolute preference, not a topscorer), else null. */
+  const mustHave = (id: string): 'w' | 'b' | null => { const pr = pref.get(id)!; return pr.strength === 3 && !topscorer(id) ? pr.colour : null; };
+  /** A perfect matching of `ids` (each id to its partner), or null when there's none. */
+  const matchingOf = (ids: string[], level: number): Map<string, string> | null => {
+    if (ids.length % 2 === 1) return null;
+    const mate = matchCore(ids.length, hasOf(ids, level));
+    if (!mate.every((m) => m !== -1)) return null;
+    return new Map(ids.map((id, i) => [id, ids[mate[i]!]!]));
   };
-  const feasible = (ids: string[], level = 0): boolean => {
-    if (ids.length % 2 === 1) return false;
-    if (!ids.length) return true;
-    const adj = ids.map((a) => ids.map((b) => compatible(a, b, level)));
-    const mate = maxMatching(ids.length, adj);
-    return mate.every((m) => m !== -1);
-  };
+  const feasible = (ids: string[], level = 0): boolean => matchingOf(ids, level) !== null;
 
   // Ranking: points, then pairing number.
   const ranked = inp.players.slice().sort((a, b) => pts(b) - pts(a) || tpn.get(a)! - tpn.get(b)!);
@@ -225,18 +295,78 @@ function pairOnce(inp: DutchInput, hardClub: boolean): { round: DutchRound; rela
 
   function pairBracket(bracket: string[], mdps: string[], lower: string[], isLast: boolean): { pairs: Array<[string, string]>; left: string[] } {
     const ok = (a: string, b: string) => compatible(a, b, level);
-    const restFeasible = (left: string[]) => level === 2 || feasible([...left, ...lower], level);
     const n = bracket.length;
+    // P4 scale 0b: one perfect matching of everyone still to pair (this bracket and below) proves the
+    // rest pairable; the search repairs it as it pairs (null: level 2 needs none — everything pairs).
+    const rest = level === 2 ? null : matchingOf([...bracket, ...lower], level);
+    // Nothing pairs here or below: no number of pairs is possible (each search would refuse at its root).
+    if (level !== 2 && !rest) return { pairs: [], left: bracket };
+    // More pairs than the bracket can make among itself (151 who must have Black and 54 others make
+    // at most 54), or than leave enough players to meet those below who must have one colour: not
+    // searched (each such search would come back empty, after its whole node budget).
+    const most = colourCap(bracket, lower);
     // Most pairs first; the last bracket must pair everyone.
-    for (let want = Math.floor(n / 2); want >= 0; want--) {
+    for (let want = Math.min(Math.floor(n / 2), most); want >= 0; want--) {
       if (isLast && want * 2 !== n) continue;
-      const found = searchBracket(bracket, mdps, want, ok, restFeasible);
+      const found = searchBracket(bracket, mdps, want, ok, rest);
       if (found) return found;
     }
     return { pairs: [], left: bracket };
   }
 
-  function searchBracket(bracket: string[], mdps: string[], want: number, ok: (a: string, b: string) => boolean, restFeasible: (left: string[]) => boolean): { pairs: Array<[string, string]>; left: string[] } | null {
+  /**
+   * P4 scale 0b: players who MUST have one colour (absolute, not a topscorer) can't meet each other
+   * while colours count (level 0): a pair holds at most one of them, so the bracket makes at most
+   * (bracket − them) pairs; and in any pairing at most half of a group is them. `want` pairs in
+   * the bracket take at most one of them each (two never meet), so the rest — the bracket's unpaired
+   * and everyone below — still holds (those below + max(0, those in the bracket − want)) of them, in
+   * (bracket + below − 2·want) players. The most pairs that leaves room for them (∞ when colours
+   * don't count). Exact as a bound: a search for more could only come back empty.
+   */
+  function colourCap(bracket: string[], lower: string[]): number {
+    if (!(level < 1 && inp.colours)) return Infinity;
+    const B = bracket.length; const L = lower.length;
+    let cap = Math.floor(B / 2);
+    for (const c of ['w', 'b'] as const) {
+      const inB = bracket.filter((id) => mustHave(id) === c).length;
+      const inL = lower.filter((id) => mustHave(id) === c).length;
+      cap = Math.min(cap, B - inB);
+      while (cap >= 0 && 2 * (inL + Math.max(0, inB - cap)) > B + L - 2 * cap) cap--;
+    }
+    return cap;
+  }
+
+  /**
+   * P4 scale 0b: `a` and `b` are paired — keep `mate` a perfect matching of the rest without them
+   * (exact: true when one exists). Their partners usually pair each other, or swap into one pair;
+   * else a full matching decides. Returns how to put `mate` back, or null (not pairable; unchanged).
+   */
+  function dropPair(mate: Map<string, string>, a: string, b: string, ok: (x: string, y: string) => boolean): (() => void) | null {
+    const a2 = mate.get(a)!; const b2 = mate.get(b)!;
+    const link = (x: string, y: string) => { mate.set(x, y); mate.set(y, x); };
+    if (a2 === b) { mate.delete(a); mate.delete(b); return () => link(a, b); }
+    mate.delete(a); mate.delete(b); mate.delete(a2); mate.delete(b2);
+    const restore = () => { link(a, a2); link(b, b2); };
+    if (ok(a2, b2)) { link(a2, b2); return () => { mate.delete(a2); mate.delete(b2); restore(); }; }
+    for (const [x, y] of mate) {
+      if (ok(a2, x) && ok(y, b2)) { link(a2, x); link(y, b2); return () => { link(x, y); mate.delete(a2); mate.delete(b2); restore(); }; }
+    }
+    const ids = [...mate.keys(), a2, b2];
+    // More than half of them must have one colour: they can't all be paired (exact, and cheap — a
+    // search that pairs too many others leaves this on every node it tries).
+    if (level < 1 && inp.colours) {
+      for (const c of ['w', 'b'] as const) if (2 * ids.filter((id) => mustHave(id) === c).length > ids.length) { restore(); return null; }
+    }
+    const m = matchingOf(ids, level);
+    if (!m) { restore(); return null; }
+    restore();
+    const before = new Map(mate);
+    mate.clear();
+    for (const [x, y] of m) mate.set(x, y);
+    return () => { mate.clear(); for (const [x, y] of before) mate.set(x, y); };
+  }
+
+  function searchBracket(bracket: string[], mdps: string[], want: number, ok: (a: string, b: string) => boolean, rest: Map<string, string> | null): { pairs: Array<[string, string]>; left: string[] } | null {
     // S1 = the top `want` players (MDPs first, as ranked), S2 the rest — Dutch order.
     const s1 = bracket.slice(0, want);
     const s2 = bracket.slice(want);
@@ -276,11 +406,16 @@ function pairOnce(inp: DutchInput, hardClub: boolean): { round: DutchRound; rela
     const cur: Array<[string, string]> = [];
     let nodes = 0;
     const s1Index = new Map(s1.map((id, k) => [id, k]));
-    const rec = (): boolean => {
+    // Everyone not yet paired or floated must still be pairable — here or below: `rest` is kept a
+    // perfect matching of them (checked as each pair is made; floating someone changes nobody's rest).
+    const rec = (paired?: [string, string]): boolean => {
       if (tries > LIMIT || nodes > LIMIT * 10) return true;
-      nodes++;
-      // Everyone not yet paired or floated must still be pairable — here or below.
-      if (!restFeasible(bracket.filter((id) => !used.has(id)))) return false;
+      nodes++; dutchWork.nodes++;
+      const undo = paired && rest ? dropPair(rest, paired[0], paired[1], ok) : null;
+      if (paired && rest && !undo) return false;
+      try { return step(); } finally { undo?.(); }
+    };
+    const step = (): boolean => {
       if (cur.length === want) {
         tries++;
         const left = bracket.filter((id) => !used.has(id));
@@ -299,7 +434,7 @@ function pairOnce(inp: DutchInput, hardClub: boolean): { round: DutchRound; rela
       for (const b of order) {
         if (used.has(b) || floated.has(b) || !ok(a, b)) continue;
         used.add(a); used.add(b); cur.push([a, b]);
-        const stop = rec();
+        const stop = rec([a, b]);
         cur.pop(); used.delete(a); used.delete(b);
         if (stop) return true;
       }

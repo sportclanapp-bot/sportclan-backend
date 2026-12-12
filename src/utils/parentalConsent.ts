@@ -14,7 +14,8 @@ import type { NextFunction, Request, Response } from 'express';
 import { supabase } from './supabase';
 import { IN_CHUNK } from './inChunks';
 
-export type ConsentStatus = 'none' | 'pending' | 'approved' | 'withdrawn';
+/** SEC-W-6: 'declined' — the number's owner said no to a PENDING request (the child can name another number). */
+export type ConsentStatus = 'none' | 'pending' | 'approved' | 'withdrawn' | 'declined';
 export interface ConsentState {
   minor: boolean;
   status: ConsentStatus;
@@ -55,7 +56,7 @@ export function stateOf(dob: unknown, status: ConsentStatus, now: Date = new Dat
   return { minor, status, limited: minor && status !== 'approved' };
 }
 
-const asStatus = (s: unknown): ConsentStatus => (s === 'pending' || s === 'approved' || s === 'withdrawn' ? s : 'none');
+const asStatus = (s: unknown): ConsentStatus => (s === 'pending' || s === 'approved' || s === 'withdrawn' || s === 'declined' ? s : 'none');
 
 // A-9: 60 s in memory a user, cleared by every write on this server.
 export const CACHE_MS = 60_000;
@@ -103,9 +104,10 @@ export async function limitedAmong(ids: string[], now: Date = new Date()): Promi
 }
 
 export function limitedBody(state: ConsentState) {
-  return state.status === 'withdrawn'
-    ? { error: 'Your parent has withdrawn their approval, so this account is locked.', code: 'PARENT_WITHDREW' }
-    : { error: 'A parent needs to approve your account first. Open Settings → Parent approval.', code: 'PARENT_APPROVAL_NEEDED' };
+  if (state.status === 'withdrawn') return { error: 'Your parent has withdrawn their approval, so this account is locked.', code: 'PARENT_WITHDREW' };
+  // SEC-W-6: a declined request — the same code as no approval yet (the app opens Parent approval), its own words
+  if (state.status === 'declined') return { error: 'That number declined your request. Ask another parent or guardian: open Settings → Parent approval.', code: 'PARENT_APPROVAL_NEEDED' };
+  return { error: 'A parent needs to approve your account first. Open Settings → Parent approval.', code: 'PARENT_APPROVAL_NEEDED' };
 }
 
 /** Route guard: the signed-in user may not do this while limited. Mount after authenticateToken. */

@@ -5,7 +5,7 @@
  *   POST /parental/request          { parent_phone } the child asks a parent (by mobile)
  *   GET  /parental/children                          the parent: requests made to their number
  *   POST /parental/children/:childId/approve        { adult: true, guardian: true, consent_version, reauth_code }
- *   POST /parental/children/:childId/withdraw
+ *   POST /parental/children/:childId/withdraw     approved → withdrawn (locked); pending → declined (SEC-W-6)
  */
 import type { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
@@ -30,8 +30,9 @@ export function maskPhone(p: string | null | undefined): string | null {
 }
 
 type ConsentRow = {
-  child_id: string; parent_phone: string; parent_id: string | null; status: 'pending' | 'approved' | 'withdrawn';
+  child_id: string; parent_phone: string; parent_id: string | null; status: 'pending' | 'approved' | 'withdrawn' | 'declined';
   requested_at: string | null; approved_at: string | null; withdrawn_at: string | null; consent_version: string | null;
+  /** SEC-W-6 (migration 188) */ declined_at?: string | null;
 };
 
 /**
@@ -43,7 +44,7 @@ export const APPROVER_MIN_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 async function logEvent(e: {
-  child_id: string; parent_id: string | null; parent_phone: string; action: 'requested' | 'approved' | 'withdrawn';
+  child_id: string; parent_id: string | null; parent_phone: string; action: 'requested' | 'approved' | 'withdrawn' | 'declined';
   method?: string | null; consent_version?: string | null; adult_confirmed?: boolean | null; guardian_confirmed?: boolean | null;
   /** SEC-W-5 (migration 188): the approving account's creation and age in whole days, at the approval */
   approver_account_created_at?: string | null; approver_account_age_days?: number | null;
@@ -58,9 +59,9 @@ export async function getMyParentalState(req: Request, res: Response) {
   forgetConsent(userId);
   const s = await consentState(userId);
   const { data: row, error } = await supabase.from('parental_consents')
-    .select('parent_phone, status, requested_at, approved_at, withdrawn_at').eq('child_id', userId).maybeSingle();
+    .select('*').eq('child_id', userId).maybeSingle();
   if (error && !noTable(error)) return res.status(500).json({ error: 'Could not load parent approval.' });
-  const r = (row ?? null) as Pick<ConsentRow, 'parent_phone' | 'status' | 'requested_at' | 'approved_at' | 'withdrawn_at'> | null;
+  const r = (row ?? null) as Pick<ConsentRow, 'parent_phone' | 'status' | 'requested_at' | 'approved_at' | 'withdrawn_at' | 'declined_at'> | null;
   return res.json({
     enforced: enforced(),
     minor: s.minor,
@@ -70,6 +71,7 @@ export async function getMyParentalState(req: Request, res: Response) {
     requested_at: r?.requested_at ?? null,
     approved_at: r?.approved_at ?? null,
     withdrawn_at: r?.withdrawn_at ?? null,
+    declined_at: r?.declined_at ?? null, // SEC-W-6
   });
 }
 
@@ -90,11 +92,15 @@ export async function requestParentApproval(req: Request, res: Response) {
   if (c?.status === 'approved') return res.status(409).json({ error: 'Your parent has already approved your account.', code: 'ALREADY_APPROVED' });
   // A-6: after a withdrawal only the same parent can approve again; the child can't move the request elsewhere.
   if (c?.status === 'withdrawn') return res.status(409).json({ error: 'Your parent withdrew their approval. Only they can approve again.', code: 'CONSENT_WITHDRAWN' });
+  // SEC-W-6: after a decline the child names another number (asking the same one again isn't sent)
+  if (c?.status === 'declined' && c.parent_phone === parentPhone) {
+    return res.status(409).json({ error: 'That number declined your request. Ask another parent or guardian.', code: 'PARENT_DECLINED' });
+  }
   const now = new Date().toISOString();
   const ev = await logEvent({ child_id: userId, parent_id: null, parent_phone: parentPhone, action: 'requested' });
   if (ev.error) return noTable(ev.error) ? res.status(503).json(NOT_READY) : res.status(500).json({ error: 'Could not save the request.' });
   const write = c
-    ? supabase.from('parental_consents').update({ parent_phone: parentPhone, parent_id: null, requested_at: now, updated_at: now }).eq('child_id', userId)
+    ? supabase.from('parental_consents').update({ parent_phone: parentPhone, parent_id: null, status: 'pending', requested_at: now, ...(c.status === 'declined' ? { declined_at: null } : {}), updated_at: now }).eq('child_id', userId)
     : supabase.from('parental_consents').insert({ child_id: userId, parent_phone: parentPhone, status: 'pending', requested_at: now, updated_at: now });
   const { error } = await write;
   if (error) return res.status(500).json({ error: 'Could not save the request.' });
@@ -208,6 +214,20 @@ export async function withdrawChild(req: Request, res: Response) {
     return res.status(409).json({ error: 'There is no approval to withdraw.', code: 'NOTHING_TO_WITHDRAW' });
   }
   const now = new Date().toISOString();
+  // Phase 5 security SEC-W-6 (S-19, Dipak 12 Dec 2026): whoever holds the typed number could lock a child for good
+  // while the request was only PENDING. Now "withdraw" on a pending request is a decline: logged, the child is told,
+  // stays signed in (still limited) and can name another number. Only withdrawing an APPROVED account locks it.
+  if (got.row.status === 'pending') {
+    const dv = await logEvent({ child_id: got.row.child_id, parent_id: parentId, parent_phone: got.phone, action: 'declined', method: 'parent_account' });
+    if (dv.error) return res.status(500).json({ error: 'Could not save the answer.' });
+    const { error: dErr } = await supabase.from('parental_consents').update({ status: 'declined', parent_id: parentId, declined_at: now, updated_at: now })
+      .eq('child_id', got.row.child_id).eq('status', 'pending');
+    if (dErr) return res.status(500).json({ error: 'Could not save the answer.' });
+    forgetConsent(got.row.child_id);
+    await notifyUser({ userId: got.row.child_id, type: 'parent_approval_declined', title: 'Parent approval declined',
+      body: 'The number you asked declined. You can ask another parent or guardian in Settings → Parent approval.', data: { screen: 'ParentApproval' } });
+    return res.json({ ok: true, status: 'declined', declined_at: now });
+  }
   const ev = await logEvent({ child_id: got.row.child_id, parent_id: parentId, parent_phone: got.phone, action: 'withdrawn', method: 'parent_account' });
   if (ev.error) return res.status(500).json({ error: 'Could not save the withdrawal.' });
   const { error } = await supabase.from('parental_consents').update({ status: 'withdrawn', parent_id: parentId, withdrawn_at: now, updated_at: now })

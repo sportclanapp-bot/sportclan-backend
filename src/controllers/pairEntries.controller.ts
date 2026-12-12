@@ -393,6 +393,12 @@ export async function answerPairInvite(req: Request, res: Response) {
       if (!entry || !['pending', 'approved', 'waitlisted'].includes((entry as { status: string }).status)) return res.status(409).json({ error: 'That entry is no longer in the event.', code: 'INVITE_CLOSED' });
       const teamId = (entry as { team_id: string }).team_id;
       const { data: members } = await supabase.from('team_members').select('user_id').eq('team_id', teamId);
+      // Phase 5 security S-6: the one who asked must still be in this pair. A partner who was changed out kept their
+      // old request; accepted later, it removed the pair's current players and left the newcomer alone in the entry.
+      if (!((members ?? []) as Array<{ user_id: string }>).some((m) => m.user_id === inv.inviter_id)) {
+        await supabase.from('tournament_pair_invites').update({ status: 'cancelled', responded_at: now }).eq('id', inv.id);
+        return res.status(409).json({ error: 'This request isn’t open any more — the pair has changed.', code: 'INVITE_CLOSED' });
+      }
       const old = ((members ?? []) as Array<{ user_id: string }>).map((m) => m.user_id).filter((u) => u !== inv.inviter_id);
       if (old.length) await deleteMatching('team_members', (q) => q.eq('team_id', teamId).in('user_id', old), userId, 'pair partner replaced'); // audit #23
       // E-088 (Round 6): either partner may start a change. When the co-captain
@@ -403,6 +409,9 @@ export async function answerPairInvite(req: Request, res: Response) {
       await supabase.from('team_members').insert({ team_id: teamId, user_id: userId, role: 'vice_captain' });
       await supabase.from('teams').update({ name: entryTeamName([nameOf(ppl.get(inv.inviter_id)), nameOf(ppl.get(userId))]) }).eq('id', teamId);
       await supabase.from('tournament_pair_invites').update({ status: 'accepted', responded_at: now }).eq('id', inv.id);
+      // S-6: the pair has changed, so every other open change request for this entry is over.
+      await supabase.from('tournament_pair_invites').update({ status: 'cancelled', responded_at: now })
+        .eq('entry_id', inv.entry_id).neq('id', inv.id).in('status', ['open', 'pending']);
       for (const o of old) {
         void notifyUnlessBlocked(inv.inviter_id, {
           userId: o, type: 'partner_changed', title: 'Partner changed',

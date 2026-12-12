@@ -1,6 +1,7 @@
 import { supabase } from './supabase';
 import { excludeDeleted } from './activeUser';
 import { isUuid } from './uuid';
+import { limitedAmong } from './parentalConsent';
 
 /**
  * SC-81/82 — hide BLOCKED users (either direction) from a viewer's read paths.
@@ -75,10 +76,15 @@ export async function isBlockedBetween(userA?: string, userB?: string): Promise<
 export async function targetUserHidden(targetId: string, viewerId?: string): Promise<boolean> {
   // Both checks together — one round-trip, not two, in front of every profile
   // sub-resource (sport profile, heatmap, recap, rating history…).
-  const [{ data }, blocked] = await Promise.all([
+  const other = viewerId !== targetId;
+  const [{ data }, blocked, limited] = await Promise.all([
     excludeDeleted(supabase.from('users').select('id').eq('id', targetId)).maybeSingle(),
-    viewerId && viewerId !== targetId ? isBlockedBetween(viewerId, targetId) : Promise.resolve(false),
+    viewerId && other ? isBlockedBetween(viewerId, targetId) : Promise.resolve(false),
+    // Phase 5 security S-9: PD-5 (A-5) — an under-18 account waiting for a parent's approval has no public profile,
+    // so none of its parts either (followers, sport profile, heatmap, ratings, badges, kudos, honours …), as
+    // getUserById already answers. Free when the limits are off.
+    other ? limitedAmong([targetId]).then((s) => s.has(targetId)) : Promise.resolve(false),
   ]);
   if (!data) return true;
-  return blocked;
+  return blocked || limited;
 }

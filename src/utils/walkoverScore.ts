@@ -93,7 +93,10 @@ export function withWalkoverScore(
   // the beach 21–0, as VOLLEYBALL_FOR_DIPAK.md), so it counts in the points ratio like a played match.
   const straight = !!tournamentSettings && typeof tournamentSettings === 'object' && (tournamentSettings as { walkoverScore?: unknown }).walkoverScore === 'straight';
   // PB-7 (pickleball, 5 Dec 2026): USA Pickleball 2026 Rule 22.K — a forfeited match is every game at its target to 0 (11–0, 11–0).
-  if (straight && (lengthKey(sport) === 'volleyball' || lengthKey(sport) === 'pickleball') && !tieSpecOf(sport, rules)) {
+  // AS-9 A (carrom, Dipak 12 Dec 2026): a carrom walkover in straight games is each game at the tournament's target to 0 (25–0, 25–0;
+  // the junior game 21–0) — board carrom only: point carrom's games have no target (its walkover is the games alone).
+  const carromBoards = lengthKey(sport) === 'carrom' && rules.carromMode !== 'points';
+  if (straight && (lengthKey(sport) === 'volleyball' || lengthKey(sport) === 'pickleball' || carromBoards) && !tieSpecOf(sport, rules)) {
     const to = rules.target ?? (lengthKey(sport) === 'pickleball' ? 11 : 25);
     ss[winnerSide] = { ...ss[winnerSide], sets: Array.from({ length: goals }, () => to) };
     ss[loser] = { ...ss[loser], sets: Array.from({ length: goals }, () => 0) };

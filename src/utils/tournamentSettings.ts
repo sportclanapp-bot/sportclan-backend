@@ -989,11 +989,12 @@ export const WALKOVER_MAX = Number.MAX_SAFE_INTEGER; // Stage 13 · CR3: no top
  * The usual walkover for a new tournament: basketball 20–0 (FIBA), table tennis / volleyball / chess a straight win (ITTF 3–0, FIVB 3–0, a forfeit 1–0).
  * TN-6 (Dipak, 4 Dec 2026: A): tennis too — the sets a win needs (2–0 in a best of 3), no games counted; the organiser can change or clear it.
  * Football keeps its match rules (3–0 / 5–0).
+ * AS-9 A for carrom (Dipak, 12 Dec 2026): carrom too — the games a win needs, each game at the target to 0 (25–0, 25–0); new tournaments only (the create form's start), the organiser can change it.
  */
 export function walkoverPresetFor(sport: string | null | undefined): number | 'straight' | null {
   switch (sportKeyOf(sport)) {
     case 'basketball': return 20;
-    case 'tabletennis': case 'volleyball': case 'chess': case 'tennis': case 'pickleball': return 'straight'; // PB-7 A (pickleball, 5 Dec 2026)
+    case 'tabletennis': case 'volleyball': case 'chess': case 'tennis': case 'pickleball': case 'carrom': return 'straight'; // PB-7 A (pickleball, 5 Dec 2026) · AS-9 A (carrom, 12 Dec 2026)
     default: return null;
   }
 }

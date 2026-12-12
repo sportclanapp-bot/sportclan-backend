@@ -17,6 +17,7 @@ import { settingsOf, usesFedRatings, type CategoryPlayer } from '../utils/tourna
 import { federationOf } from '../utils/boardFederation';
 import { prizesOf, prizesRefusal, storedPrizes, suggestPrizes, type PrizeCandidate, type PrizeWinner } from '../utils/categoryPrizes';
 import { boardEntries, sportclanRatings } from './boardFederation.controller';
+import { confirmedPrizeAwards, type PrizeAward } from '../utils/prizeAwards';
 
 const BOARD = new Set(['chess', 'carrom']);
 type TRow = { id: string; sport_id: string | null; format: string | null; status?: string | null; start_date?: string | null; settings: unknown; tiebreaker_rules?: unknown };
@@ -41,6 +42,22 @@ async function finalTable(t: TRow, slug: string) {
   const sw = settingsOf(t).swiss;
   const final = t.status === 'completed' || (table.length > 0 && !table.some((m) => m.team_b_id && m.status !== 'completed' && m.status !== 'abandoned') && (!sw || (sw.paired ?? 0) >= sw.rounds));
   return { entries, order, level: detail.level.map((cl) => cl.filter((x) => !gone.has(x))).filter((cl) => cl.length > 1), final };
+}
+
+/**
+ * Follow-up gap 4 (12 Dec 2026): the confirmed prizes for the awards poster and the certificates (GET /awards), with
+ * each winning entry's name and players. [] when none are confirmed (no reads then).
+ */
+export async function prizeAwardsFor(tournamentId: string, settings: unknown): Promise<PrizeAward[]> {
+  const list = prizesOf(settings);
+  const won = [...new Set((list?.confirmed ?? []).map((w) => w.team_id).filter((x): x is string => !!x))];
+  if (!list || !won.length) return [];
+  const names = new Map((await boardEntries(tournamentId)).map((e) => [e.team_id, e.name]));
+  const mem = (await selectAllIn(won, (c, f, to) => supabase.from('team_members').select('id, team_id, user_id').in('team_id', c).order('id').range(f, to))) as Array<{ team_id: string; user_id: string }>;
+  const users = (await selectAllIn([...new Set(mem.map((m) => m.user_id))], (c, f, to) => supabase.from('users').select('id, name').in('id', c).order('id').range(f, to))) as Array<{ id: string; name: string | null }>;
+  const userName = new Map(users.map((u) => [u.id, u.name ?? 'Player']));
+  const players = new Map(won.map((tid) => [tid, mem.filter((m) => m.team_id === tid && userName.has(m.user_id)).map((m) => ({ id: m.user_id, name: userName.get(m.user_id)! }))]));
+  return confirmedPrizeAwards(list, names, players);
 }
 
 /** GET /tournaments/:id/prizes */

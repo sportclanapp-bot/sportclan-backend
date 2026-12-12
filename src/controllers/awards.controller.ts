@@ -24,6 +24,7 @@ import { rankExtrasFor } from '../utils/rankExtras';
 import { plural } from '../utils/plural';
 import { detectProfanity } from '../utils/profanity';
 import { writeSettings } from '../utils/settingsKeys';
+import { prizeAwardsFor } from './categoryPrizes.controller'; // follow-up gap 4
 
 export type Placing = { place: 1 | 2 | 3 | 4; title: string; team_id: string; name: string; players: Array<{ id: string; name: string }> };
 type M = { id: string; team_a_id: string | null; team_b_id: string | null; team_a_name: string | null; team_b_name: string | null; winner_team_id: string | null; status: string; round: number | null; group_label: string | null; third_place?: boolean | null; voided_at: string | null; score_summary?: unknown; overs?: number | null; bracket?: string | null; result_type?: string | null; match_no?: number | null };
@@ -246,7 +247,9 @@ export async function getAwards(req: Request, res: Response) {
     if (!t) return res.status(404).json({ error: 'Tournament not found' });
     const picked = await pickedView(settingsOf(t as { settings?: unknown }).awards ?? []);
     const canEdit = await isTournamentOrganiser(id, userId);
-    if ((t as { is_parent?: boolean }).is_parent) return res.json({ computed: [], picked, can_edit: canEdit });
+    // Follow-up gap 4 (board group, 12 Dec 2026): the confirmed category prizes (chess / carrom), for the poster and the certificates.
+    const prizes = await prizeAwardsFor(id, (t as { settings?: unknown }).settings).catch(() => []);
+    if ((t as { is_parent?: boolean }).is_parent) return res.json({ computed: [], picked, prizes, can_edit: canEdit });
     const L = await loadLeaders(id);
     if (!L) return res.status(404).json({ error: 'Tournament not found' });
     let fair: Map<string, number> | null = null;
@@ -255,7 +258,7 @@ export async function getAwards(req: Request, res: Response) {
       fair = fairPlayPoints((evs ?? []) as CardEvent[], new Map(L.played.map((m) => [m.id, { A: m.team_a_id, B: m.team_b_id }])));
     }
     const playedTeams = [...new Set(L.played.flatMap((m) => [m.team_a_id, m.team_b_id]).filter((x): x is string => !!x))];
-    return res.json({ computed: computedAwards(L.slug, L.boards, fair, playedTeams, L.teamMap), picked, can_edit: canEdit });
+    return res.json({ computed: computedAwards(L.slug, L.boards, fair, playedTeams, L.teamMap), picked, prizes, can_edit: canEdit });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }

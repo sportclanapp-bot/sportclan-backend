@@ -30,6 +30,7 @@ import { isTournamentOrganiser, swissTakesLateEntries } from '../utils/tournamen
 import { notifyUnlessBlocked } from '../utils/notify';
 import { tellOrganisers } from '../utils/organiserNotices';
 import { isBlockedBetween, blockedUserIds } from '../utils/blocks';
+import { noteOrganiserCheck } from '../utils/eligibilityLock';
 import { settingsOf, entryCategory, categoryProblem, amateurDeclarationRefusal, waitlistOn } from '../utils/tournamentSettings';
 import { syncTournamentChatMembers, syncAfterSuccess } from '../utils/tournamentChat';
 import { ENTER_AN_EVENT } from '../utils/tournamentEvents';
@@ -43,7 +44,7 @@ export type T = {
   settings: unknown; start_date: string | null; is_parent: boolean | null; parent_id: string | null; entry_kind: string | null;
 };
 const T_COLS = 'id, name, status, sport_id, max_teams, registration_deadline, fixtures_generated, created_by, settings, start_date, is_parent, parent_id, entry_kind, format';
-type Person = { id: string; name: string | null; username: string | null; gender: string | null; dob: string | null; deleted_at?: string | null };
+type Person = { id: string; name: string | null; username: string | null; gender: string | null; dob: string | null; show_dob?: boolean | null; deleted_at?: string | null };
 type Refusal = { status: number; body: { error: string; code: string; user_id?: string } };
 
 const no = (status: number, code: string, error: string, user_id?: string): Refusal => ({ status, body: { error, code, ...(user_id ? { user_id } : {}) } });
@@ -57,7 +58,7 @@ export async function loadTournament(id: string): Promise<T | null> {
 
 async function people(ids: string[]): Promise<Map<string, Person>> {
   if (ids.length === 0) return new Map();
-  const { data } = await supabase.from('users').select('id, name, username, gender, dob, deleted_at').in('id', ids);
+  const { data } = await supabase.from('users').select('id, name, username, gender, dob, show_dob, deleted_at').in('id', ids);
   return new Map(((data ?? []) as Person[]).map((p) => [p.id, p]));
 }
 
@@ -88,7 +89,7 @@ const needed = (kind: string | null | undefined) => (kind === 'doubles' ? 2 : 1)
  *  `except`: an entry being changed (its own players aren't "already entered").
  */
 export async function playersRefusal(
-  t: T, userIds: string[], opts: { asOrganiser: boolean; except?: string | null; capCounts?: Array<'pending' | 'approved'>; partial?: boolean; allowFull?: boolean; replacement?: boolean; late?: boolean;
+  t: T, userIds: string[], opts: { asOrganiser: boolean; /** SEC-W-3: the organiser checking (their own birth date isn't private to them) */ organiser?: string; except?: string | null; capCounts?: Array<'pending' | 'approved'>; partial?: boolean; allowFull?: boolean; replacement?: boolean; late?: boolean;
     /** review SF-5: the event's entered players, already read (a pasted list checks many lines against one read) */ entered?: Map<string, { entry_id: string; team_id: string; status: string }> },
 ): Promise<Refusal | null> {
   if (t.is_parent) return { status: 409, body: ENTER_AN_EVENT };
@@ -129,7 +130,8 @@ export async function playersRefusal(
       const { data: profs } = await supabase.from('user_sport_profiles').select('user_id, rating').eq('sport_id', t.sport_id).in('user_id', userIds);
       for (const r of (profs ?? []) as Array<{ user_id: string; rating: number | null }>) if (r.rating != null) ratings.set(r.user_id, Number(r.rating));
     }
-    const players = userIds.map((id) => { const p = ppl.get(id)!; return { name: nameOf(p), gender: p.gender, dob: p.dob, rating: ratings.get(id) ?? null }; });
+    const players = userIds.map((id) => { const p = ppl.get(id)!; return { name: nameOf(p), gender: p.gender, dob: p.dob, rating: ratings.get(id) ?? null, dobPrivate: p.show_dob !== true, isSelf: id === opts.organiser }; }); // SEC-W-3
+    if (opts.organiser) await noteOrganiserCheck(t, category, players); // SEC-W-3: an organiser's check of a private birth date locks the limits
     const on = t.start_date && Number.isFinite(Date.parse(t.start_date)) ? new Date(t.start_date) : new Date();
     const why = categoryProblem(category, players, on);
     if (why) return no(400, 'CATEGORY', why.replace('on the team', 'in the pair'));
@@ -262,7 +264,7 @@ export async function addPlayersEntry(req: Request, res: Response) {
     for (const id of ids) {
       if (id !== userId && (await isBlockedBetween(userId, id))) return res.status(403).json({ error: 'You can’t add this player.', code: 'BLOCKED' });
     }
-    const bad = await playersRefusal(t, ids, { asOrganiser: true });
+    const bad = await playersRefusal(t, ids, { asOrganiser: true, organiser: userId });
     if (bad) return res.status(bad.status).json(bad.body);
     const made = await makeEntry(t, ids, 'approved', userId);
     if (!made.entry) return res.status(500).json({ error: made.error });
@@ -315,13 +317,16 @@ export async function createPairInvite(req: Request, res: Response) {
     } else if (mine) {
       return res.status(409).json({ error: 'You’re already entered in this event.', code: 'ALREADY_ENTERED' });
     }
+    // SEC-W-3: an organiser inviting a partner into their own event checks the partner's birth date against limits
+    // they can edit — as their add does, it locks those limits.
+    const organiser = invitee && (await isTournamentOrganiser(t.id, userId)) ? userId : undefined;
     if (!entryId) {
       // Could I enter at all? (closed, drawn, full, my category …) — checked
       // with a stand-in partner where one isn't named yet.
-      const probe = await playersRefusal(t, invitee ? [userId, invitee] : [userId], { asOrganiser: false, partial: !invitee, allowFull: waitlistOn(t) });
+      const probe = await playersRefusal(t, invitee ? [userId, invitee] : [userId], { asOrganiser: false, organiser, partial: !invitee, allowFull: waitlistOn(t) });
       if (probe) return res.status(probe.status).json(probe.body);
     } else {
-      const probe = await playersRefusal(t, [userId, invitee!], { asOrganiser: false, except: entryId });
+      const probe = await playersRefusal(t, [userId, invitee!], { asOrganiser: false, organiser, except: entryId });
       if (probe) return res.status(probe.status).json(probe.body);
     }
     if (invitee && (await isBlockedBetween(userId, invitee))) return res.status(403).json({ error: 'You can’t invite this player.', code: 'BLOCKED' });

@@ -22,7 +22,7 @@ const mkDb = () => fakeDb({
     { id: RAVI, name: 'Ravi K', username: 'ravi', gender: 'male', dob: '1995-05-01' },
     { id: AMIT, name: 'Amit S', username: 'amit', gender: 'male', dob: '1996-05-01' },
     { id: PRIYA, name: 'Priya', username: 'priya', gender: 'female', dob: '1997-05-01' },
-    { id: NEHA, name: 'Neha', username: 'neha', gender: 'female', dob: '2015-05-01' },
+    { id: NEHA, name: 'Neha', username: 'neha', gender: 'female', dob: '2015-05-01', show_dob: true }, // SEC-W-3: shown, so the reason is named
   ],
   tournaments: [
     { id: MS, name: 'Open · MS', status: 'upcoming', sport_id: SID, max_teams: 2, created_by: ORG, settings: { v: 1, category: { gender: 'men' } }, start_date: '2026-11-07', parent_id: 'aaaaaaaa-aaaa-4aaa-8aaa-000000000010', entry_kind: 'singles', fixtures_generated: false },

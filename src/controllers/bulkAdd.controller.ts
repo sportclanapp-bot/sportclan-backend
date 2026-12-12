@@ -260,7 +260,7 @@ export async function bulkEntries(req: Request, res: Response) {
       for (const pid of ids) if (pid !== userId && (await isBlockedBetween(userId, pid))) { blocked = true; break; }
       if (blocked) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'You can’t add this player.', team_name: label, players }); continue; }
       // review SF-5: the event read once for the whole list; the event's size is counted here (room)
-      const bad = await playersRefusal(t, ids, { asOrganiser: true, entered: inEvent, allowFull: true });
+      const bad = await playersRefusal(t, ids, { asOrganiser: true, organiser: userId, entered: inEvent, allowFull: true });
       // the same player / pair already in is no error (pasting the list again adds nothing twice); a pair with one player
       // already in another entry is (playersRefusal names who)
       const inIt = ids.map((pid) => inEvent.get(pid)?.entry_id ?? null);

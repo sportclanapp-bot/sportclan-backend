@@ -62,6 +62,7 @@ import {
   getTournamentOfficials,
 } from '../controllers/features.controller';
 import { authenticateToken } from '../middleware/auth.middleware';
+import { refuseLimitedMinor } from '../utils/parentalConsent'; // PD-5
 import { getPlacings, getAwards, setAwards } from '../controllers/awards.controller';
 import { getCourtBoard, nextToCourt, runningLate } from '../controllers/courtBoard.controller';
 import { enterSelf, addPlayersEntry, createPairInvite, answerPairInvite, getPairs, relatedEntries } from '../controllers/pairEntries.controller';
@@ -74,9 +75,9 @@ const router = Router();
 // SC-397: 400 on a malformed id instead of letting it reach Postgres and 500.
 guardIdParams(router);
 
-router.post('/', authenticateToken, createTournament);
+router.post('/', authenticateToken, refuseLimitedMinor, createTournament);
 router.get('/', authenticateToken, listTournaments);
-router.post('/join', authenticateToken, joinByCode);
+router.post('/join', authenticateToken, refuseLimitedMinor, joinByCode);
 // 6 Oct 2026: a code's tournament, and which teams can enter it (before picking one).
 router.get('/code/:code', authenticateToken, tournamentByCode);
 router.get('/code/:code/teams', authenticateToken, joinOptions);
@@ -127,7 +128,7 @@ router.post('/:id/entries/:entryId/paid/confirm', authenticateToken, confirmPaid
 router.post('/:id/entries/:entryId/paid/reject', authenticateToken, rejectPaid); // P2C-17
 router.put('/:id/watch', authenticateToken, setWatchLink); // P2C-19
 router.post('/:id/entries/approve', authenticateToken, approveEntries); // E64-007: approve many at once
-router.post('/:id/entries', authenticateToken, createEntry);
+router.post('/:id/entries', authenticateToken, refuseLimitedMinor, createEntry);
 router.patch('/:id/entries/:entryId', authenticateToken, updateEntry);
 // Stage 9 · T7: lucky losers from the qualifying draws.
 router.get('/:id/lucky-losers', authenticateToken, getLuckyLosers);
@@ -137,11 +138,11 @@ router.post('/:id/ladder/challenges', authenticateToken, createLadderChallenge);
 router.post('/:id/box/next-round', authenticateToken, nextBoxRound);
 router.post('/:id/lucky-losers', authenticateToken, addLuckyLoser);
 // Badminton gap 2: singles and pair entries.
-router.post('/:id/enter-self', authenticateToken, enterSelf);
-router.post('/:id/entries/players', authenticateToken, addPlayersEntry);
+router.post('/:id/enter-self', authenticateToken, refuseLimitedMinor, enterSelf);
+router.post('/:id/entries/players', authenticateToken, refuseLimitedMinor, addPlayersEntry);
 router.get('/:id/pairs', authenticateToken, getPairs);
-router.post('/:id/pair-invites', authenticateToken, createPairInvite);
-router.post('/:id/pair-invites/:inviteId/:action', authenticateToken, answerPairInvite);
+router.post('/:id/pair-invites', authenticateToken, refuseLimitedMinor, createPairInvite);
+router.post('/:id/pair-invites/:inviteId/:action', authenticateToken, refuseLimitedMinor, answerPairInvite);
 // Badminton gap 5: the court board, sending the next match to a free court, running late.
 router.get('/:id/court-board', authenticateToken, getCourtBoard);
 // Badminton gap 8: winner, runner-up, semi-finalists (per event), with the players.

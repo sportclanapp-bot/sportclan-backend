@@ -1,5 +1,6 @@
 import { eventsAsStood } from '../utils/correctionMask'; // audit D3 v2
 import { reauthMethods } from '../utils/reauth';
+import { dobChangeRefusal, enforced as parentApprovalEnforced, forgetConsent, limitedAmong } from '../utils/parentalConsent';
 import { ballBowled } from '../utils/tournamentLeaders'; // P2C-28
 import { inBackground } from '../utils/background';
 import { matchReminderBody } from '../utils/matchReminder';
@@ -375,6 +376,8 @@ export async function getUserById(req: Request, res: Response) {
   if (error) return res.status(500).json({ error: error.message });
   if (!data) return res.status(404).json({ error: 'User not found' });
   if (blocked) return res.status(404).json({ error: 'User not found' });
+  // PD-5 (A-5): an under-18 account waiting for a parent's approval has no public profile.
+  if (other && (await limitedAmong([id])).has(id)) return res.status(404).json({ error: 'User not found' });
   // Counts (followers/following): they need to know whether test accounts are hidden.
   // N-RWG4-6: deleted accounts are not counted (the lists already hide them).
   const [followersRes, followingRes] = await Promise.all([
@@ -773,6 +776,13 @@ export async function updateMe(req: Request, res: Response) {
     const why = dobProblem(patch.dob);
     if (why) return res.status(400).json({ error: why });
   }
+  // PD-5 (A-7): an under-18 account can't change or clear its own date of birth.
+  if ('dob' in patch && parentApprovalEnforced()) {
+    const { data: cur } = await supabase.from('users').select('dob').eq('id', userId).maybeSingle();
+    const lock = dobChangeRefusal((cur as { dob?: string | null } | null)?.dob ?? null, patch.dob);
+    if (lock) return res.status(403).json(lock);
+  }
+  if ('dob' in patch) forgetConsent(userId);
   // SC-365: the display NAME could be saved empty or as pure whitespace, which
   // left a profile with no visible name anywhere it's rendered.
   if ('name' in patch) {
@@ -1292,7 +1302,9 @@ export async function discoverPlayers(req: Request, res: Response) {
   const { data: users } = await usersQ;
 
   const userMap = new Map<string, any>();
-  for (const u of users || []) userMap.set(u.id, u);
+  // PD-5 (A-5): an under-18 account waiting for a parent's approval isn't suggested.
+  const limited = await limitedAmong((users || []).map((u) => u.id));
+  for (const u of users || []) if (!limited.has(u.id)) userMap.set(u.id, u);
 
   // SC-A1 · "who can find me" — hide 'nobody'; 'followers' only shows to my
   // own followers.
@@ -1532,7 +1544,9 @@ export async function getRival(req: Request, res: Response) {
     .in('id', candidateIds)
     .is('deleted_at', null); // SC-77: a deleted account can't be surfaced as a rival
   const userMap = new Map<string, any>();
-  for (const u of users || []) userMap.set(u.id, u);
+  // PD-5 (A-5): an under-18 account waiting for a parent's approval isn't suggested.
+  const limited = await limitedAmong((users || []).map((u) => u.id));
+  for (const u of users || []) if (!limited.has(u.id)) userMap.set(u.id, u);
 
   // Helper: resolve a candidate's state from their city.
   const stateCache = new Map<string, string | null>();

@@ -41,6 +41,7 @@ import availabilityRoutes from './routes/availability.routes';
 import giftsRoutes from './routes/gifts.routes';
 import transactionsRoutes from './routes/transactions.routes';
 import accountRoutes from './routes/account.routes';
+import parentalRoutes from './routes/parental.routes';
 import badgesRoutes from './routes/badges.routes';
 import challengesRoutes from './routes/challenges.routes';
 import seasonsRoutes from './routes/seasons.routes';
@@ -302,6 +303,7 @@ app.use('/availability', availabilityRoutes);
 app.use('/gifts', cacheFor(3600), giftsRoutes);         // 1h
 app.use('/transactions', transactionsRoutes);
 app.use('/account', accountRoutes);
+app.use('/parental', parentalRoutes); // PD-5 parent approval
 app.use('/badges', badgesRoutes);
 app.use('/challenges', challengesRoutes);
 app.use('/seasons', seasonsRoutes);

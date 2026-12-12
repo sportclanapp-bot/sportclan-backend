@@ -5,6 +5,7 @@ import { disbandedTeamIds } from '../utils/teamVisibility';
 import { NUMBER_HOLD_MS } from '../utils/deletedNumber';
 import { findSessionByToken, hashRefreshToken } from '../utils/refreshTokenStore';
 import { reauthRefusal } from '../utils/reauth';
+import { noTable as noConsentTable } from '../utils/parentalConsent';
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
 import { revokeSessionsNow } from '../utils/sessionRevocation';
@@ -529,6 +530,10 @@ export async function exportData(req: Request, res: Response) {
     ['sessions', exportAll('refresh_tokens', 'id, device_name, device_os, app_version, created_at, last_used_at, revoked', (q) => q.eq('user_id', userId))],
     ['comments', exportAll('post_comments', 'id, post_id, parent_id, content, created_at, deleted_at', (q) => q.eq('author_id', userId))],
     ['profile_post_comments', exportAll('profile_post_comments', 'id, post_id, content, created_at, deleted_at', (q) => q.eq('author_id', userId))],
+    // PD-5: an under-18 account's parent-approval record (requests, approvals, withdrawals). Before migration 186 the
+    // table is missing: an empty section, not a failed one.
+    ['parent_approval', exportAll('parental_consent_events', 'action, method, consent_version, adult_confirmed, guardian_confirmed, created_at', (q) => q.eq('child_id', userId))
+      .then((r) => (noConsentTable(r.error as { code?: string } | null) ? { rows: [], error: null } : r))],
   ];
 
   // Tournament entries are keyed by TEAM, so they have to be resolved through

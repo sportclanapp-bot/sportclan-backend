@@ -24,13 +24,14 @@ import {
 import { listExpenses, addExpense, updateExpense, deleteExpense, getExpenseSummary, listExpenseLog } from '../controllers/teamExpenses.controller';
 import { getTeamInsights } from '../controllers/advancedStats.controller';
 import { authenticateToken } from '../middleware/auth.middleware';
+import { refuseLimitedMinor, refuseLimitedTarget } from '../utils/parentalConsent'; // PD-5
 
 const router = Router();
 // SC-397: 400 on a malformed id instead of letting it reach Postgres and 500.
 guardIdParams(router);
 
-router.post('/', authenticateToken, createTeam);
-router.post('/join', authenticateToken, joinTeamByCode);
+router.post('/', authenticateToken, refuseLimitedMinor, createTeam);
+router.post('/join', authenticateToken, refuseLimitedMinor, joinTeamByCode);
 router.get('/', authenticateToken, listTeams);
 router.get('/:id', authenticateToken, getTeam);
 router.post('/:id/bulk-players', authenticateToken, bulkPlayers); // P2C-1
@@ -45,7 +46,7 @@ router.delete('/:id/follow', authenticateToken, unfollowTeam);
 // and withdrawing your own pending join request.
 // SC-275: Team insights (PREMIUM + member-gated inside the handler). Additive.
 router.get('/:id/insights', authenticateToken, refuseDisbandedTeam, getTeamInsights);
-router.post('/:id/members', authenticateToken, refuseDisbandedTeam, refuseEntryTeam, refuseClosedTeam, addTeamMember); // Q39: a closed team takes nobody
+router.post('/:id/members', authenticateToken, refuseLimitedTarget('user_id'), refuseDisbandedTeam, refuseEntryTeam, refuseClosedTeam, addTeamMember); // Q39: a closed team takes nobody
 router.delete('/:id/members/:userId', authenticateToken, refuseDisbandedTeam, refuseEntryTeam, removeTeamMember);
 // SC-359 · removed-member (ban) visibility + undo. Managers only.
 router.get('/:id/bans', authenticateToken, refuseDisbandedTeam, listTeamBans);
@@ -53,7 +54,7 @@ router.delete('/:id/bans/:userId', authenticateToken, refuseDisbandedTeam, unban
 router.patch('/:id/members/:userId/role', authenticateToken, refuseDisbandedTeam, refuseEntryTeam, updateMemberRole);
 router.patch('/:id', authenticateToken, refuseDisbandedTeam, refuseEntryTeam, updateTeam);
 router.delete('/:id', authenticateToken, refuseDisbandedTeam, refuseEntryTeam, disbandTeam);
-router.post('/:id/join-requests', authenticateToken, refuseDisbandedTeam, refuseEntryTeam, refuseClosedTeam, requestToJoin);
+router.post('/:id/join-requests', authenticateToken, refuseLimitedMinor, refuseDisbandedTeam, refuseEntryTeam, refuseClosedTeam, requestToJoin);
 router.get('/:id/join-requests', authenticateToken, refuseDisbandedTeam, listJoinRequests);
 router.patch('/:id/join-requests/:userId', authenticateToken, refuseDisbandedTeam, refuseEntryTeam, refuseClosedTeam, decideJoinRequest);
 router.delete('/:id/join-requests/me', authenticateToken, withdrawJoinRequest);

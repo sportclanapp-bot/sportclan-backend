@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
+import { limitedAmong } from '../utils/parentalConsent'; // PD-5
 import { deletedMemberCounts, liveCount } from '../utils/teamMemberCount';
 import { clientHas } from '../utils/tournamentEvents';
 import { excludeDeleted, excludeDeletedEmbed } from '../utils/activeUser';
@@ -121,10 +122,13 @@ async function applyDiscoverability<T extends { id: string; discoverability?: st
       .in('following_id', restricted);
     followed = new Set((data || []).map((f) => f.following_id));
   }
+  // PD-5 (A-5): an under-18 account waiting for a parent's approval can't be found by others.
+  const limited = await limitedAmong(rows.map((r) => r.id).filter((id) => id !== callerId));
   return rows
     .filter((r) => {
       const d = r.discoverability ?? 'everyone';
       if (r.id === callerId) return true; // always find yourself
+      if (limited.has(r.id)) return false;
       if (d === 'nobody') return false;
       if (d === 'followers') return followed.has(r.id);
       return true;

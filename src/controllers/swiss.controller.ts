@@ -15,6 +15,7 @@
  * club in the last round) but lets the arbiter decide.
  */
 import { deleteMatching } from '../utils/softDelete';
+import { swissProgress } from '../utils/swissFinished'; // follow-up gap 3
 import type { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
 import { writeSettings } from '../utils/settingsKeys';
@@ -78,7 +79,8 @@ export async function getSwiss(req: Request, res: Response) {
   const can = await canManagePairings(id, userId);
   const ctx = can ? await swissRepairDraft(found, id) : found; // N-R7-S106
   const sw = ctx.sw;
-  const base = { rounds: sw.rounds, paired: sw.paired ?? 0, check: sw.check === true, late_entry: sw.lateEntry ?? 'zero', colours: ctx.colours, can_manage: can };
+  // Follow-up gap 3 (12 Dec 2026): whether every round is paired and every game played (the TRF button waits for it).
+  const base = { rounds: sw.rounds, paired: sw.paired ?? 0, check: sw.check === true, late_entry: sw.lateEntry ?? 'zero', colours: ctx.colours, can_manage: can, ...swissProgress(sw, ctx.ms) };
   if (!can) return res.json(base);
   // A late entrant's missed rounds count as they will once the round is published (the pairing counts them already).
   // N-R7-126: over scoreIds (Audit #58), so a win over a player who has since withdrawn still counts on the desk.

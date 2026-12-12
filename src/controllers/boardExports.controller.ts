@@ -22,6 +22,7 @@ import { allRows } from '../utils/selectAll';
 import { getSport, normSportSlug } from '../utils/sportCache';
 import { settingsOf } from '../utils/tournamentSettings';
 import { roundSheet } from '../utils/boardSheets';
+import { swissProgress } from '../utils/swissFinished';
 import { boardEntries, canRunBoards } from './boardFederation.controller';
 
 /** A moment as its date in India (IST, UTC+5:30), 'YYYY-MM-DD'. */
@@ -43,8 +44,7 @@ export async function exportTrf(req: Request, res: Response) {
   if (ctx.slug !== 'chess') return res.status(400).json({ error: 'A rating report is for chess.', code: 'NOT_CHESS' });
   if (ctx.ms.some((m) => Array.isArray(m.score_summary?.rubbers))) return res.status(400).json({ error: 'A rating report is for a Swiss of single players, not team matches.', code: 'TEAM_EVENT' });
   const rounds = ctx.sw.rounds;
-  const unfinished = (ctx.sw.paired ?? 0) < rounds || ctx.ms.some((m) => m.team_b_id && m.status !== 'completed' && m.status !== 'abandoned');
-  if (unfinished) return res.status(409).json({ error: 'The Swiss isn’t finished — every round played first.', code: 'NOT_FINISHED' });
+  if (!swissProgress(ctx.sw, ctx.ms).finished) return res.status(409).json({ error: 'The Swiss isn’t finished — every round played first.', code: 'NOT_FINISHED' });
 
   const { data: tRow } = await supabase.from('tournaments').select('id, name, start_date, end_date, city_id, venue, settings, tiebreaker_rules, match_rules, sport_id').eq('id', id).maybeSingle();
   const t = (tRow ?? ctx.t) as Record<string, any>;

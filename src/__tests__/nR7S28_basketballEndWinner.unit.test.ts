@@ -20,3 +20,11 @@ test('the leader, or a result with no play at all, is fine', () => {
   expect(basketballEndRefusal({}, 'A', names)).toBeNull();
   expect(basketballEndRefusal({ A: { score: 0 }, B: { score: 0 }, periods: [] }, 'B', names)).toBeNull();
 });
+
+// TG-C06D (team group phone batch): a venue desk's basketball result that disagrees with the play is held for Results to decide (AD-22), not refused by this guard first
+// (the desk showed "The score says … won" with a Try again that never worked) — as F-B-10 did for the best-of sports. The umpire's own phone is still refused.
+test('the basketball end guard leaves a venue desk result to the held clash', () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const src: string = require('fs').readFileSync(require('path').join(__dirname, '../controllers/matches.controller.ts'), 'utf8');
+  expect(src).toContain("normSportSlug(sportRow?.slug) === 'basketball' && !deskSent && !tieSpecOf('basketball'");
+});

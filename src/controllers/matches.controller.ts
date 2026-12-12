@@ -2579,6 +2579,18 @@ export async function updateMatch(req: Request, res: Response) {
         return res.status(400).json({ error: 'A team can’t play itself — pick two different teams.', code: 'SAME_TEAM' });
       }
     }
+    // Phase 5 security S-13: audit #6 on the edit too. A casual match between registered teams is set up by someone
+    // on one of them; changing a team id afterwards let a creator (or the umpire) make two teams they aren't in play,
+    // and finish it with any result on both teams' records.
+    if (!isTournamentMatch && ('team_a_id' in update || 'team_b_id' in update)) {
+      const effective = [
+        'team_a_id' in update ? update.team_a_id || null : match.team_a_id ?? null,
+        'team_b_id' in update ? update.team_b_id || null : match.team_b_id ?? null,
+      ].filter((t): t is string => typeof t === 'string' && !!t);
+      if (effective.length && !(await isOnAnyTeam(userId, effective))) {
+        return res.status(403).json({ error: 'You can only set up a match for a team you’re in.', code: 'NOT_ON_TEAM' });
+      }
+    }
     update.updated_at = new Date().toISOString();
     const { data, error } = await supabase.from('matches').update(update).eq('id', id).select('*').single();
     if (error) return res.status(500).json({ error: sanitizeError(error) });

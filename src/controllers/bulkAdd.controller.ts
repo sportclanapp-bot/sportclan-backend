@@ -22,7 +22,8 @@ import { cleanTeamName, generateJoinCode } from './teams.controller';
 import { normalizeShortName } from '../utils/validation';
 import { selectAllIn } from '../utils/selectAll';
 import { isUuid } from '../utils/uuid';
-import { isBlockedBetween } from '../utils/blocks';
+import { isBlockedBetween, blockedUserIds } from '../utils/blocks';
+import { IN_CHUNK } from '../utils/inChunks';
 import { limitedAmong } from '../utils/parentalConsent';
 import { addPlayersEntry, loadTournament, playersRefusal, entryTeamName, enteredPlayers } from './pairEntries.controller';
 import { ENTER_AN_EVENT } from '../utils/tournamentEvents';
@@ -42,10 +43,51 @@ export function pasteLines(text: unknown): Array<{ n: number; raw: string; field
     .filter((l) => l.raw.length > 0);
 }
 
-type Line = { n: number; raw: string; status: string; error?: string; team_name?: string; players?: Array<{ id: string; name: string }>; entry_id?: string; short_name?: string | null; captain?: { id: string; name: string } | null; player?: { id: string; name: string } | null; phone?: string | null; team_id?: string | null };
-async function usersByPhone(phones: string[]): Promise<Map<string, { id: string; name: string }>> {
-  const rows = (await selectAllIn(phones, (c, f, to) => supabase.from('users').select('id, name, phone').in('phone', c).is('deleted_at', null).order('id').range(f, to))) as Array<{ id: string; name: string | null; phone: string }>;
-  return new Map(rows.map((r) => [r.phone, { id: r.id, name: r.name ?? 'Player' }]));
+type Line = { /** SEC-W-2: internal — the account found (never sent; `player` / `captain` / `players` say only what may be shown) */ _ids?: string[]; _known?: boolean; on_sportclan?: boolean; n: number; raw: string; status: string; error?: string; team_name?: string; players?: Array<{ id: string; name: string }>; entry_id?: string; short_name?: string | null; captain?: { id: string; name: string } | null; player?: { id: string; name: string } | null; phone?: string | null; team_id?: string | null };
+/**
+ * Phase 5 security SEC-W-2 (S-3, Dipak 12 Dec 2026): the bulk previews were a phone → account (id + name) lookup at
+ * any scale, ignoring "Who can find you", blocks and suspension. Now:
+ *  - a number whose owner can't be found by this caller (Who can find you: No one; Followers and the caller doesn't
+ *    follow them; a block either way; a suspended account) reads `not_findable` — "can't be added by phone, share the
+ *    join link" — exactly like a number with no account: nothing says an account exists;
+ *  - a findable account the caller doesn't already know (they follow each other either way, or share a team) shows
+ *    only "on SportClan" (`on_sportclan: true`, no id, no name) until it is added.
+ * No cap on lines (Dipak's no-caps rule).
+ */
+export const NOT_FINDABLE = 'Can’t be added by phone — share the join link.';
+type Found = { id: string; name: string; known: boolean };
+async function usersByPhone(phones: string[], callerId: string): Promise<{ found: Map<string, Found>; hidden: Set<string> }> {
+  const rows = (await selectAllIn(phones, (c, f, to) => supabase.from('users').select('id, name, phone, discoverability, suspended_at').in('phone', c).is('deleted_at', null).order('id').range(f, to))) as Array<{ id: string; name: string | null; phone: string; discoverability?: string | null; suspended_at?: string | null }>;
+  const ids = [...new Set(rows.map((r) => r.id).filter((id) => id !== callerId))];
+  const [iFollow, followMe, blocked, myTeams] = ids.length ? await Promise.all([
+    selectAllIn<{ following_id: string }>(ids, (c, f, to) => supabase.from('follow_relationships').select('following_id').eq('follower_id', callerId).in('following_id', c).order('following_id').range(f, to)).then((r) => new Set(r.map((x) => x.following_id))),
+    selectAllIn<{ follower_id: string }>(ids, (c, f, to) => supabase.from('follow_relationships').select('follower_id').eq('following_id', callerId).in('follower_id', c).order('follower_id').range(f, to)).then((r) => new Set(r.map((x) => x.follower_id))),
+    blockedUserIds(callerId),
+    supabase.from('team_members').select('team_id').eq('user_id', callerId).then(({ data }) => [...new Set(((data ?? []) as Array<{ team_id: string }>).map((m) => m.team_id))]),
+  ]) : [new Set<string>(), new Set<string>(), new Set<string>(), [] as string[]];
+  const mates = new Set<string>();
+  for (let i = 0; i < myTeams.length && ids.length; i += IN_CHUNK) {
+    const teams = myTeams.slice(i, i + IN_CHUNK);
+    const r = await selectAllIn<{ user_id: string }>(ids, (c, f, to) => supabase.from('team_members').select('user_id').in('team_id', teams).in('user_id', c).order('user_id').range(f, to));
+    for (const m of r) mates.add(m.user_id);
+  }
+  const found = new Map<string, Found>(); const hidden = new Set<string>();
+  for (const r of rows) {
+    const self = r.id === callerId;
+    const d = r.discoverability ?? 'everyone';
+    const findable = self || (!blocked.has(r.id) && !r.suspended_at && d !== 'nobody' && (d !== 'followers' || iFollow.has(r.id)));
+    if (!findable) { hidden.add(r.phone); continue; }
+    found.set(r.phone, { id: r.id, name: r.name ?? 'Player', known: self || iFollow.has(r.id) || followMe.has(r.id) || mates.has(r.id) });
+  }
+  return { found, hidden };
+}
+/** SEC-W-2: what a line may show — an account the caller doesn't know is "on SportClan" only (no id, no name). */
+function shown(lines: Line[]): Line[] {
+  return lines.map(({ _ids, _known, ...l }) => {
+    void _ids;
+    if (_known !== false || l.status === 'added') return l;
+    return { ...l, on_sportclan: true, ...('player' in l ? { player: null } : {}), ...('captain' in l ? { captain: null } : {}), ...('players' in l ? { players: undefined } : {}) };
+  });
 }
 
 export async function bulkTeams(req: Request, res: Response) {
@@ -61,7 +103,7 @@ export async function bulkTeams(req: Request, res: Response) {
     if (!lines.length) return res.status(400).json({ error: 'Paste one team a line: name, short name, captain’s phone.', code: 'NOTHING_PASTED' });
     const out: Line[] = [];
     const phones = lines.map((l) => normalizePhone(l.fields[2] ?? '')).filter((p): p is string => !!p);
-    const found = await usersByPhone([...new Set(phones)]);
+    const { found, hidden } = await usersByPhone([...new Set(phones)], userId);
     const seen = new Set<string>();
     const { data: entered } = await supabase.from('tournament_entries').select('team_id, team:teams!team_id(name, short_name)').eq('tournament_id', id).in('status', ['pending', 'approved', 'waitlisted']);
     const enteredRows = (entered ?? []) as Array<{ team_id: string; team: { name?: string; short_name?: string | null } | null }>;
@@ -86,6 +128,7 @@ export async function bulkTeams(req: Request, res: Response) {
       if (enteredNames.has(key)) { out.push({ n: l.n, raw: l.raw, status: 'already_entered', team_name: name.value }); continue; }
       const sk = short.value ? short.value.toLowerCase() : null;
       const cap = found.get(phone) ?? null;
+      if (hidden.has(phone)) { out.push({ n: l.n, raw: l.raw, status: 'not_findable', error: NOT_FINDABLE, team_name: name.value, phone }); continue; } // SEC-W-2
       // a new team's short name (it is chosen now) mustn't be one already used here; not found by phone: as before
       const shortTaken = () => (sk && shortsTaken.has(sk) ? { n: l.n, raw: l.raw, status: 'error', error: `The short name ${short.value} is already ${possessive(shortsTaken.get(sk)!)} here — pick another.`, team_name: name.value } : null);
       if (!cap) { const st = shortTaken(); if (st) { out.push(st); continue; } if (sk) shortsTaken.set(sk, name.value!); out.push({ n: l.n, raw: l.raw, status: 'not_on_sportclan', team_name: name.value, phone }); continue; }
@@ -103,9 +146,9 @@ export async function bulkTeams(req: Request, res: Response) {
         const st = shortTaken(); if (st) { out.push(st); continue; }
         if (sk) shortsTaken.set(sk, name.value!);
       }
-      out.push({ n: l.n, raw: l.raw, status: mine ? 'existing_team' : 'new_team', team_name: name.value, short_name: short.value ?? null, captain: cap, team_id: mine?.team_id ?? null });
+      out.push({ n: l.n, raw: l.raw, status: mine ? 'existing_team' : 'new_team', team_name: name.value, short_name: short.value ?? null, captain: { id: cap.id, name: cap.name }, team_id: mine?.team_id ?? null, _known: cap.known });
     }
-    if (!req.body?.apply) return res.json({ lines: out, code: t.entry_code ?? null });
+    if (!req.body?.apply) return res.json({ lines: shown(out), code: t.entry_code ?? null });
     let added = 0;
     for (const l of out.filter((x) => x.status === 'new_team' || x.status === 'existing_team')) {
       let teamId = l.team_id ?? null;
@@ -122,7 +165,7 @@ export async function bulkTeams(req: Request, res: Response) {
       l.status = 'added'; l.team_id = teamId; added++;
       try { await notifyUsers([l.captain!.id], { type: 'tournament_updated', title: 'Your team was added', body: `${l.team_name} is in ${t.name ?? 'a tournament'}.`, data: { tournamentId: id, teamId: teamId as string } }, { actorId: userId }); } catch { /* best effort */ }
     }
-    return res.json({ lines: out, added, code: t.entry_code ?? null });
+    return res.json({ lines: shown(out), added, code: t.entry_code ?? null });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }
@@ -134,7 +177,7 @@ export async function bulkPlayers(req: Request, res: Response) {
   try {
     const teamId = String(req.params.id);
     if (!isUuid(teamId)) return res.status(404).json({ error: 'Team not found' });
-    const { data: team } = await supabase.from('teams').select('id, name, join_code, deleted_at').eq('id', teamId).maybeSingle();
+    const { data: team } = await supabase.from('teams').select('id, name, join_code, deleted_at, is_public').eq('id', teamId).maybeSingle();
     if (!team) return res.status(404).json({ error: 'Team not found' });
     if (team.deleted_at) return res.status(410).json({ error: 'This team is disbanded.', code: 'TEAM_DISBANDED' });
     // the team's captain / co-captain, or an organiser of a tournament it's in
@@ -147,7 +190,7 @@ export async function bulkPlayers(req: Request, res: Response) {
     const lines = pasteLines(req.body?.text);
     if (!lines.length) return res.status(400).json({ error: 'Paste one player a line: name, phone.', code: 'NOTHING_PASTED' });
     const phones = lines.map((l) => normalizePhone(l.fields[1] ?? '')).filter((p): p is string => !!p);
-    const found = await usersByPhone([...new Set(phones)]);
+    const { found, hidden } = await usersByPhone([...new Set(phones)], userId);
     const { data: mem } = await supabase.from('team_members').select('user_id').eq('team_id', teamId);
     const members = new Set(((mem ?? []) as Array<{ user_id: string }>).map((m) => m.user_id));
     // a player on another team in the same tournament can't join this one (SC-240)
@@ -182,17 +225,22 @@ export async function bulkPlayers(req: Request, res: Response) {
       if (!phone) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'The phone number is missing or isn’t one.' }); continue; }
       if (seen.has(phone)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'This phone is in the list twice.' }); continue; }
       seen.add(phone);
-      const u = found.get(phone) ?? null;
-      if (!u) { out.push({ n: l.n, raw: l.raw, status: 'not_on_sportclan', phone, team_name: nameIn || undefined }); continue; }
-      if (members.has(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'already_member', player: u }); continue; }
-      if (!manager && u.id === userId) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'Only the team’s captain can add you to this team.', player: u }); continue; }
-      if (banned.has(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'The team’s captain removed this player — only the captain can add them back.', player: u }); continue; }
-      if (blockedWithTeam(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'You can’t add this person.', player: u }); continue; }
-      if (limited.has(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'This player can’t be added yet.', player: u }); continue; }
-      if (otherMembers.has(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: `Plays for ${otherMembers.get(u.id)} in the same tournament.`, player: u }); continue; }
-      out.push({ n: l.n, raw: l.raw, status: 'add', player: u });
+      if (hidden.has(phone)) { out.push({ n: l.n, raw: l.raw, status: 'not_findable', error: NOT_FINDABLE, phone, team_name: nameIn || undefined }); continue; } // SEC-W-2
+      const f = found.get(phone) ?? null;
+      if (!f) { out.push({ n: l.n, raw: l.raw, status: 'not_on_sportclan', phone, team_name: nameIn || undefined }); continue; }
+      const u = { id: f.id, name: f.name };
+      const k = { _known: f.known };
+      if (members.has(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'already_member', player: u, ...k }); continue; }
+      if (!manager && u.id === userId) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'Only the team’s captain can add you to this team.', player: u, ...k }); continue; }
+      if (banned.has(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'The team’s captain removed this player — only the captain can add them back.', player: u, ...k }); continue; }
+      if (blockedWithTeam(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'You can’t add this person.', player: u, ...k }); continue; }
+      if (limited.has(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'This player can’t be added yet.', player: u, ...k }); continue; }
+      if (otherMembers.has(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: `Plays for ${otherMembers.get(u.id)} in the same tournament.`, player: u, ...k }); continue; }
+      out.push({ n: l.n, raw: l.raw, status: 'add', player: u, ...k });
     }
-    if (!req.body?.apply) return res.json({ lines: out, code: team.join_code ?? null });
+    // SEC-W-1: a private team's join code only to the people who run it
+    const code = manager || (team as { is_public?: boolean | null }).is_public !== false ? team.join_code ?? null : null;
+    if (!req.body?.apply) return res.json({ lines: shown(out), code });
     let added = 0;
     for (const l of out.filter((x) => x.status === 'add')) {
       const { error } = await supabase.from('team_members').insert({ team_id: teamId, user_id: l.player!.id, role: 'player' });
@@ -201,7 +249,7 @@ export async function bulkPlayers(req: Request, res: Response) {
     }
     const addedIds = out.filter((l) => l.status === 'added').map((l) => l.player!.id);
     if (addedIds.length) try { await notifyUsers(addedIds, { type: 'team_member_added', title: 'Added to a team', body: `You’re in ${team.name ?? 'a team'}.`, data: { teamId } }, { actorId: userId }); } catch { /* best effort */ }
-    return res.json({ lines: out, added, code: team.join_code ?? null });
+    return res.json({ lines: shown(out), added, code });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }
@@ -230,7 +278,7 @@ export async function bulkEntries(req: Request, res: Response) {
     const { data: codeRow } = await supabase.from('tournaments').select('entry_code').eq('id', id).maybeSingle();
     const code = (codeRow as { entry_code?: string | null } | null)?.entry_code ?? null;
     const phones = lines.flatMap((l) => [l.fields[1], pair ? l.fields[3] : undefined]).map((f) => normalizePhone(f ?? '')).filter((p): p is string => !!p);
-    const found = await usersByPhone([...new Set(phones)]);
+    const { found, hidden } = await usersByPhone([...new Set(phones)], userId);
     const { count: approvedNow } = await supabase.from('tournament_entries').select('id', { count: 'exact', head: true }).eq('tournament_id', id).eq('status', 'approved');
     let room = t.max_teams ? t.max_teams - (approvedNow ?? 0) : Number.POSITIVE_INFINITY;
     const inEvent = await enteredPlayers(id);
@@ -247,6 +295,7 @@ export async function bulkEntries(req: Request, res: Response) {
       const twice = (ph as string[]).find((p) => seen.has(p));
       if (twice) { out.push({ n: l.n, raw: l.raw, status: 'error', error: twice === ph[0] ? 'This player is in the list twice.' : 'The partner is in the list twice.', team_name: typed }); continue; }
       (ph as string[]).forEach((p) => seen.add(p));
+      if ((ph as string[]).some((p) => hidden.has(p))) { out.push({ n: l.n, raw: l.raw, status: 'not_findable', error: NOT_FINDABLE, team_name: typed, phone: (ph as string[]).find((p) => hidden.has(p)) ?? null }); continue; } // SEC-W-2
       const users = (ph as string[]).map((p) => found.get(p) ?? null);
       if (users.some((u) => !u)) {
         const missing = users.map((u, i) => (u ? null : names[i]?.trim() || (ph[i] as string))).filter(Boolean) as string[];
@@ -254,30 +303,35 @@ export async function bulkEntries(req: Request, res: Response) {
         continue;
       }
       const ids = users.map((u) => u!.id);
-      const label = entryTeamName(users.map((u) => u!.name));
+      // SEC-W-2: a player the organiser doesn't know is named as they typed it (no account name) until added
+      const knownAll = users.every((u) => u!.known);
+      const label = knownAll ? entryTeamName(users.map((u) => u!.name)) : (typed ?? 'On SportClan');
       const players = users.map((u) => ({ id: u!.id, name: u!.name }));
+      const k = { _known: knownAll };
+      const unname = (e: string) => (knownAll ? e : users.reduce((acc, u, i) => (u!.name ? acc.split(u!.name).join(names[i]?.trim() || 'This player') : acc), e));
       let blocked = false;
       for (const pid of ids) if (pid !== userId && (await isBlockedBetween(userId, pid))) { blocked = true; break; }
-      if (blocked) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'You can’t add this player.', team_name: label, players }); continue; }
+      if (blocked) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'You can’t add this player.', team_name: label, players, ...k }); continue; }
       // review SF-5: the event read once for the whole list; the event's size is counted here (room)
       const bad = await playersRefusal(t, ids, { asOrganiser: true, organiser: userId, entered: inEvent, allowFull: true });
       // the same player / pair already in is no error (pasting the list again adds nothing twice); a pair with one player
       // already in another entry is (playersRefusal names who)
       const inIt = ids.map((pid) => inEvent.get(pid)?.entry_id ?? null);
-      if (inIt[0] && inIt.every((e) => e === inIt[0])) { out.push({ n: l.n, raw: l.raw, status: 'already_entered', team_name: label, players }); continue; }
-      if (bad) { out.push({ n: l.n, raw: l.raw, status: 'error', error: bad.body.error, team_name: label, players }); continue; }
-      if (room <= 0) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'This event is full.', team_name: label, players }); continue; }
+      if (inIt[0] && inIt.every((e) => e === inIt[0])) { out.push({ n: l.n, raw: l.raw, status: 'already_entered', team_name: label, players, ...k }); continue; }
+      if (bad) { out.push({ n: l.n, raw: l.raw, status: 'error', error: unname(bad.body.error), team_name: label, players, ...k }); continue; }
+      if (room <= 0) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'This event is full.', team_name: label, players, ...k }); continue; }
       room--;
-      out.push({ n: l.n, raw: l.raw, status: 'add', team_name: label, players });
+      out.push({ n: l.n, raw: l.raw, status: 'add', team_name: label, players, ...k });
     }
-    if (!req.body?.apply) return res.json({ lines: out, code });
+    if (!req.body?.apply) return res.json({ lines: shown(out), code });
     let added = 0;
     for (const l of out.filter((x) => x.status === 'add')) {
       const r = await invokeController<{ entry?: { id?: string }; error?: string }>(addPlayersEntry, { userId, params: { id }, body: { user_ids: l.players!.map((p) => p.id) } });
-      if (r.status !== 200) { l.status = 'refused'; l.error = (r.body as { error?: string })?.error ?? 'Not added.'; continue; }
+      if (r.status !== 200) { l.status = 'refused'; l.error = l._known === false ? 'Couldn’t be added — check the line and try again.' : (r.body as { error?: string })?.error ?? 'Not added.'; continue; } // SEC-W-2: no account name
       l.status = 'added'; l.entry_id = (r.body as { entry?: { id?: string } }).entry?.id; added++;
+      if (l._known === false) l.team_name = entryTeamName((l.players ?? []).map((p) => p.name)); // SEC-W-2: named once added
     }
-    return res.json({ lines: out, added, code });
+    return res.json({ lines: shown(out), added, code });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }

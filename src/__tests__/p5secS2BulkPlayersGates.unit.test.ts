@@ -45,6 +45,8 @@ beforeEach(() => {
       return { data: [] };
     }
     if (q[0] === 'from:parental_consents') return { data: [] };
+    // SEC-W-2: the organiser follows everyone here, so the preview may name them
+    if (q[0] === 'from:follow_relationships') return { data: Object.keys(phoneOf).map((id) => ({ following_id: id, follower_id: id })) };
     return { data: [] };
   };
 });

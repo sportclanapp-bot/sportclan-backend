@@ -1,6 +1,8 @@
 /**
  * Board group · an entry's typed federation details (boardFederation.ts):
- *   GET /tournaments/:id/federation          every entry (approved and withdrawn, for the sheets) with its details
+ *   GET /tournaments/:id/federation          every entry (approved and withdrawn, for the sheets; pending too, so the
+ *                                            organiser can type an ID before approving) with its details, and per row
+ *                                            `mine` (the viewer's own entry) and `can_edit` (the viewer may change it)
  *   PUT /tournaments/:id/federation/:teamId  { fed_id? } — the organiser or an arbiter, any entry; a player (a team:
  *                                            its captain or co-captain) their own entry's, until the draw is made
  *                                            { fed_rating? } (chess) — CH-5: with typed ratings in use, one outside
@@ -28,15 +30,20 @@ export async function canRunBoards(tournamentId: string, userId: string): Promis
   return (await isTournamentOrganiser(tournamentId, userId)) || isPairingsArbiter(tournamentId, userId);
 }
 
-/** The tournament's entries (approved and withdrawn) with their names, in entry order. */
-export async function boardEntries(tournamentId: string): Promise<Array<{ team_id: string; name: string; withdrawn: boolean; seed: number | null; entered_at: string | null }>> {
+/**
+ * The tournament's entries (approved and withdrawn) with their names, in entry order.
+ * Follow-up gap 2 (12 Dec 2026): `{ pending: true }` adds the entries waiting for approval (after the approved ones,
+ * before the withdrawn) — the federation list only; the sheets, prizes and TRF keep approved and withdrawn.
+ */
+export async function boardEntries(tournamentId: string, opts: { pending?: boolean } = {}): Promise<Array<{ team_id: string; name: string; withdrawn: boolean; pending: boolean; seed: number | null; entered_at: string | null }>> {
+  const statuses = opts.pending ? ['approved', 'pending', 'withdrawn'] : ['approved', 'withdrawn'];
   const rows = ((await allRows(() => supabase.from('tournament_entries').select('id, team_id, status, seed, entered_at')
-    .eq('tournament_id', tournamentId).in('status', ['approved', 'withdrawn']))) ?? []) as Array<{ team_id: string; status: string; seed?: number | null; entered_at?: string | null }>;
+    .eq('tournament_id', tournamentId).in('status', statuses))) ?? []) as Array<{ team_id: string; status: string; seed?: number | null; entered_at?: string | null }>;
   const teams = (await selectAllIn(rows.map((r) => r.team_id), (c, f, to) => supabase.from('teams').select('id, name').in('id', c).order('id').range(f, to))) as Array<{ id: string; name: string | null }>;
   const nm = new Map(teams.map((t) => [t.id, t.name ?? 'Player']));
   return rows
-    .map((r) => ({ team_id: r.team_id, name: nm.get(r.team_id) ?? 'Player', withdrawn: r.status === 'withdrawn', seed: r.seed ?? null, entered_at: r.entered_at ?? null }))
-    .sort((a, b) => Number(a.withdrawn) - Number(b.withdrawn) || (a.seed ?? Infinity) - (b.seed ?? Infinity) || String(a.entered_at ?? '').localeCompare(String(b.entered_at ?? '')) || a.name.localeCompare(b.name));
+    .map((r) => ({ team_id: r.team_id, name: nm.get(r.team_id) ?? 'Player', withdrawn: r.status === 'withdrawn', pending: r.status === 'pending', seed: r.seed ?? null, entered_at: r.entered_at ?? null }))
+    .sort((a, b) => Number(a.withdrawn) - Number(b.withdrawn) || Number(a.pending) - Number(b.pending) || (a.seed ?? Infinity) - (b.seed ?? Infinity) || String(a.entered_at ?? '').localeCompare(String(b.entered_at ?? '')) || a.name.localeCompare(b.name));
 }
 
 /**
@@ -56,6 +63,17 @@ export async function sportclanRatings(teamIds: string[], sportId: string | null
   return out;
 }
 
+/** A player's own entry: any member of a singles / pairs entry; a team entry's captain or co-captain. */
+export function ownsEntry(roles: ReadonlyArray<{ role?: string | null }>, entryKind: string | null | undefined): boolean {
+  const kind = entryKind ?? 'team';
+  return roles.some((m) => kind !== 'team' || m.role === 'captain' || m.role === 'vice_captain');
+}
+
+/** Follow-up gap 1: may this viewer change this row? The organiser / an arbiter any; a player their own, until the draw. */
+export function fedRowEditable(runner: boolean, mine: boolean, drawMade: boolean): boolean {
+  return runner || (mine && !drawMade);
+}
+
 /** GET /tournaments/:id/federation */
 export async function getFederation(req: Request, res: Response) {
   if (!req.userId) return res.status(401).json({ error: 'Unauthorized' });
@@ -63,10 +81,18 @@ export async function getFederation(req: Request, res: Response) {
   const t = await loadTournament(id);
   if (!t) return res.status(404).json({ error: 'Tournament not found' });
   const fed = federationOf(t.settings);
-  const list = await boardEntries(id);
-  const app = await sportclanRatings(list.map((e) => e.team_id), t.sport_id);
-  const entries = list.map((e) => ({ team_id: e.team_id, name: e.name, withdrawn: e.withdrawn, ...fedFields(fed[e.team_id]), sportclan_rating: app.get(e.team_id) ?? null }));
-  return res.json({ entries, rating_source: usesFedRatings(t) ? 'federation' : 'sportclan', can_edit: await canRunBoards(id, req.userId) });
+  const list = await boardEntries(id, { pending: true });
+  const ids = list.map((e) => e.team_id);
+  const app = await sportclanRatings(ids, t.sport_id);
+  const runner = await canRunBoards(id, req.userId);
+  // Follow-up gap 1 (12 Dec 2026): the viewer's own entries, by the same rule the PUT checks.
+  const memberRows = ids.length ? ((await selectAllIn(ids, (c, f, to) => supabase.from('team_members').select('id, team_id, role').eq('user_id', req.userId!).in('team_id', c).order('id').range(f, to))) as Array<{ team_id: string; role: string | null }>) : [];
+  const mine = new Set(ids.filter((tid) => ownsEntry(memberRows.filter((m) => m.team_id === tid), t.entry_kind)));
+  const entries = list.map((e) => ({
+    team_id: e.team_id, name: e.name, withdrawn: e.withdrawn, pending: e.pending, ...fedFields(fed[e.team_id]), sportclan_rating: app.get(e.team_id) ?? null,
+    mine: mine.has(e.team_id), can_edit: fedRowEditable(runner, mine.has(e.team_id), !!t.fixtures_generated),
+  }));
+  return res.json({ entries, rating_source: usesFedRatings(t) ? 'federation' : 'sportclan', can_edit: runner });
 }
 
 /** PUT /tournaments/:id/federation/:teamId */
@@ -86,8 +112,7 @@ export async function setFederation(req: Request, res: Response) {
   if (!(await canRunBoards(id, userId))) {
     // A player: their own entry only (a team's: its captain or co-captain), and only until the draw.
     const { data: mine } = await supabase.from('team_members').select('team_id, role').eq('team_id', team).eq('user_id', userId);
-    const kind = t.entry_kind ?? 'team';
-    const own = ((mine ?? []) as Array<{ role: string }>).some((m) => kind !== 'team' || m.role === 'captain' || m.role === 'vice_captain');
+    const own = ownsEntry((mine ?? []) as Array<{ role: string }>, t.entry_kind);
     if (!own) return res.status(403).json({ error: 'Only the organiser, an arbiter or the player can change this.', code: 'NOT_YOURS' });
     if (t.fixtures_generated) return res.status(403).json({ error: 'The draw is made — ask the organiser or an arbiter to change it.', code: 'DRAW_MADE' });
   }

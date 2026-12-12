@@ -79,9 +79,10 @@ describe('BG-10 · the endpoints', () => {
     const g = res();
     await getFederation({ userId: 'U2', params: { id: T } } as never, g);
     expect(g.body.entries).toEqual([
-      { team_id: 'P1', name: 'Asha', withdrawn: false, fed_id: '25012345', fed_rating: null, fed_title: null, fed_country: null, sportclan_rating: null }, // CH-5 added the two ratings
-      { team_id: 'P2', name: 'Bina', withdrawn: false, fed_id: null, fed_rating: null, fed_title: null, fed_country: null, sportclan_rating: null },
-      { team_id: 'P3', name: 'Chet', withdrawn: true, fed_id: null, fed_rating: null, fed_title: null, fed_country: null, sportclan_rating: null },
+      // CH-5 added the two ratings; the follow-up (12 Dec) pending / mine / can_edit (U2 is Bina's captain)
+      { team_id: 'P1', name: 'Asha', withdrawn: false, pending: false, fed_id: '25012345', fed_rating: null, fed_title: null, fed_country: null, sportclan_rating: null, mine: false, can_edit: false },
+      { team_id: 'P2', name: 'Bina', withdrawn: false, pending: false, fed_id: null, fed_rating: null, fed_title: null, fed_country: null, sportclan_rating: null, mine: true, can_edit: true },
+      { team_id: 'P3', name: 'Chet', withdrawn: true, pending: false, fed_id: null, fed_rating: null, fed_title: null, fed_country: null, sportclan_rating: null, mine: false, can_edit: false },
     ]);
     expect(g.body.can_edit).toBe(false);
   });

@@ -4913,13 +4913,17 @@ export async function advanceTournamentWinner(matchId: string): Promise<void> {
   const { data: tm } = await supabase.from('matches').select('tournament_id').eq('id', matchId).maybeSingle();
   const tid = (tm as { tournament_id?: string } | null)?.tournament_id ?? null;
   const { data: before } = tid ? await supabase.from('tournaments').select('status').eq('id', tid).maybeSingle() : { data: null };
-  await advanceTournamentWinnerInner(matchId);
+  const moved = await advanceTournamentWinnerInner(matchId);
   if (tid && (before as { status?: string } | null)?.status === 'completed') await storeAwardsAtCompletion(tid);
   // Badminton gap 7: whoever moved on is in the next fixture's line-up.
-  if (tid) await fillEntryLineups(tid);
+  // P4 scale 0c: not when the result moved nobody into a fixture (a league with fixtures still to
+  // play) — it read every fixture still to play and its line-ups on every result: a singles league's
+  // 4032 fixtures made each result 0.5–0.9 s (a team league's 0.1 s).
+  if (tid && moved !== false) await fillEntryLineups(tid);
 }
 
-async function advanceTournamentWinnerInner(matchId: string): Promise<void> {
+/** Advances what this result decides. false: nobody moved into a fixture (its line-ups need no filling). */
+async function advanceTournamentWinnerInner(matchId: string): Promise<boolean | void> {
   const { data: m } = await supabase
     .from('matches')
     .select('id, tournament_id, winner_team_id, next_match_id, next_slot, group_label, round, match_no, team_a_id, team_b_id, team_a_name, team_b_name, third_place, bracket, loser_next_match_id, loser_next_slot')
@@ -4944,12 +4948,14 @@ async function advanceTournamentWinnerInner(matchId: string): Promise<void> {
     .from('tournaments').select('format, settings').eq('id', m.tournament_id).maybeSingle();
   const fmt = (fmtRow as any)?.format;
   if ((fmt === 'round_robin' || fmt === 'league') && (m as { bracket?: string | null }).bracket !== 'ko') { // P2C-13: a play-off match advances as a bracket
+    // P4 scale 0c: fixtures still to play — nobody is crowned and no play-off drawn (crownLeagueChampion waits too).
+    if (await hasUnplayedFixtures(m.tournament_id)) return false;
     await crownLeagueChampion(m.tournament_id);
     return;
   }
   // Stage 9 · T16: a ladder challenge moves the winner up; a box match waits for the organiser's next round.
   if (fmt === 'ladder') { await ladderAfterResult(m as LadderMatch); return; }
-  if (fmt === 'box') return;
+  if (fmt === 'box') return false; // P4 scale 0c: nothing moves until the organiser's next round
   // BUILD 4.15: a Swiss pairs its next round, or crowns after the last.
   // Stage 13 · CR9: a match of the knockout after the Swiss advances as a bracket.
   if (fmt === 'swiss' && (m as { bracket?: string | null }).bracket !== 'ko') {

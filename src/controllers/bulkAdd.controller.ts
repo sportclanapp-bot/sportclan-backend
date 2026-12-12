@@ -23,6 +23,7 @@ import { normalizeShortName } from '../utils/validation';
 import { selectAllIn } from '../utils/selectAll';
 import { isUuid } from '../utils/uuid';
 import { isBlockedBetween } from '../utils/blocks';
+import { limitedAmong } from '../utils/parentalConsent';
 import { addPlayersEntry, loadTournament, playersRefusal, entryTeamName, enteredPlayers } from './pairEntries.controller';
 import { ENTER_AN_EVENT } from '../utils/tournamentEvents';
 
@@ -137,7 +138,8 @@ export async function bulkPlayers(req: Request, res: Response) {
     if (!team) return res.status(404).json({ error: 'Team not found' });
     if (team.deleted_at) return res.status(410).json({ error: 'This team is disbanded.', code: 'TEAM_DISBANDED' });
     // the team's captain / co-captain, or an organiser of a tournament it's in
-    let allowed = await isTeamManager(teamId, userId);
+    const manager = await isTeamManager(teamId, userId);
+    let allowed = manager;
     const { data: ents } = await supabase.from('tournament_entries').select('tournament_id').eq('team_id', teamId).in('status', ['pending', 'approved', 'waitlisted']);
     const tids = [...new Set(((ents ?? []) as Array<{ tournament_id: string }>).map((e) => e.tournament_id))];
     if (!allowed) for (const tid of tids) if (await isTournamentOrganiser(tid, userId)) { allowed = true; break; }
@@ -155,6 +157,24 @@ export async function bulkPlayers(req: Request, res: Response) {
       const { data: om } = await supabase.from('team_members').select('team_id, user_id').in('team_id', others.map((o) => o.team_id));
       for (const r of (om ?? []) as Array<{ team_id: string; user_id: string }>) otherMembers.set(r.user_id, others.find((o) => o.team_id === r.team_id)?.team?.name ?? 'another team');
     }
+    // Phase 5 security S-2: the rules the one-at-a-time add (addTeamMember) and the join paths keep. An organiser
+    // who doesn't run the team can't add themselves, or put back someone its captain removed; nobody is added
+    // beside a person they blocked (or who blocked them), and a PD-5 limited minor isn't added.
+    const foundIds = [...new Set([...found.values()].map((u) => u.id))];
+    const [banned, limited, blocks] = await Promise.all([
+      manager || !foundIds.length ? Promise.resolve(new Set<string>()) : selectAllIn<{ user_id: string }>(foundIds, (c, f, to) => supabase.from('team_bans').select('user_id').eq('team_id', teamId).in('user_id', c).order('user_id').range(f, to)).then((r) => new Set(r.map((b) => b.user_id))),
+      limitedAmong(foundIds),
+      Promise.all([
+        selectAllIn<{ blocker_id: string; blocked_id: string }>(foundIds, (c, f, to) => supabase.from('user_blocks').select('blocker_id, blocked_id').in('blocker_id', c).order('id').range(f, to)),
+        selectAllIn<{ blocker_id: string; blocked_id: string }>(foundIds, (c, f, to) => supabase.from('user_blocks').select('blocker_id, blocked_id').in('blocked_id', c).order('id').range(f, to)),
+      ]).then(([by, of]) => {
+        const out = new Set<string>(); // found players blocked either way with a current member
+        for (const b of by) if (members.has(b.blocked_id)) out.add(b.blocker_id);
+        for (const b of of) if (members.has(b.blocker_id)) out.add(b.blocked_id);
+        return out;
+      }),
+    ]);
+    const blockedWithTeam = (pid: string) => blocks.has(pid);
     const out: Line[] = []; const seen = new Set<string>();
     for (const l of lines) {
       const [nameIn, rawPhone] = l.fields;
@@ -165,6 +185,10 @@ export async function bulkPlayers(req: Request, res: Response) {
       const u = found.get(phone) ?? null;
       if (!u) { out.push({ n: l.n, raw: l.raw, status: 'not_on_sportclan', phone, team_name: nameIn || undefined }); continue; }
       if (members.has(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'already_member', player: u }); continue; }
+      if (!manager && u.id === userId) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'Only the team’s captain can add you to this team.', player: u }); continue; }
+      if (banned.has(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'The team’s captain removed this player — only the captain can add them back.', player: u }); continue; }
+      if (blockedWithTeam(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'You can’t add this person.', player: u }); continue; }
+      if (limited.has(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'This player can’t be added yet.', player: u }); continue; }
       if (otherMembers.has(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: `Plays for ${otherMembers.get(u.id)} in the same tournament.`, player: u }); continue; }
       out.push({ n: l.n, raw: l.raw, status: 'add', player: u });
     }

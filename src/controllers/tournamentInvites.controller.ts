@@ -22,6 +22,7 @@ import { addTournamentOfficial } from './features.controller';
 import { lateEntry } from './lateEntry.controller';
 import { cleanTeamName, generateJoinCode } from './teams.controller';
 import { selectAllIn } from '../utils/selectAll';
+import { acceptSquadInvite } from './squads.controller';
 
 const KIND_WORDS: Record<string, string> = { entry: 'tournament entry', official: 'official role', organiser: 'co-organiser role', squad: 'squad place' };
 
@@ -102,6 +103,8 @@ async function replay(inv: Invite, userId: string): Promise<{ status: number; bo
       return invokeController(addTournamentOfficial, { userId: by, params: { id: inv.tournament_id }, body: { user_id: userId, role: inv.role ?? '' }, internal });
     case 'organiser':
       return invokeController(addTournamentOrganiser, { userId: by, params: { id: inv.tournament_id }, body: { user_id: userId }, internal });
+    case 'squad':
+      return acceptSquadInvite(inv, userId);
     default:
       return { status: 400, body: { error: 'Unknown invitation.' } };
   }

@@ -26,7 +26,7 @@ import { sanitizeError } from '../utils/response';
 import { LIMITS, firstDisallowedImageUrl, firstInvalidUrl } from '../utils/validation';
 import { blockedUserIds, excludeIds, isBlockedBetween } from '../utils/blocks';
 import { normalizeClientKey } from '../utils/idempotency';
-import { attachLikes, detectProfanity } from './community.controller';
+import { attachLikes, detectProfanity, parseFeedCursor } from './community.controller';
 
 const AUTHOR_SELECT = 'author:users!author_id!inner(id, name, username, profile_picture_url)';
 const MAX_MEDIA = 4;
@@ -112,13 +112,10 @@ export async function listProfilePosts(req: Request, res: Response) {
     defaultLimit: 20,
     maxLimit: 50,
   });
-  const cursor = req.query.cursor as string | undefined;
-  if (cursor !== undefined) {
-    const [cts, cid] = String(cursor).split('|');
-    if (Number.isNaN(Date.parse(cts)) || (cid !== undefined && !isUuid(cid))) {
-      return res.status(400).json({ error: 'Invalid cursor', code: 'INVALID_CURSOR' });
-    }
-  }
+  // Phase 5 security S-15: the community feed's strict parser. Date.parse took text like "2026 (,author_id.neq.x)",
+  // and the cursor goes into the .or() filter string below.
+  const cursor = req.query.cursor === undefined ? null : parseFeedCursor(req.query.cursor);
+  if (cursor === false) return res.status(400).json({ error: 'Invalid cursor', code: 'INVALID_CURSOR' });
 
   // SC-81/82: a blocked author's wall is not readable (either direction).
   if (viewerId && authorId !== viewerId) {
@@ -141,7 +138,7 @@ export async function listProfilePosts(req: Request, res: Response) {
     .limit(pageSize);
 
   if (cursor) {
-    const [cts, cid] = String(cursor).split('|');
+    const { ts: cts, id: cid } = cursor;
     if (cid) q = q.or(`created_at.lt.${cts},and(created_at.eq.${cts},id.lt.${cid})`);
     else q = q.lt('created_at', cts);
   }

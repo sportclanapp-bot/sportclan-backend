@@ -106,6 +106,8 @@ describe('K2-4 / K2-5 · the fire-and-forget @mention insert logs its failures (
     }
     if (q[0] === 'from:messages' && q.some((c) => c.startsWith('insert:'))) return { data: { id: MSG, sender: { name: 'Dipak' } } };
     if (q[0] === 'from:users' && q.some((c) => c.startsWith('in:["username"'))) return { data: [{ id: D, username: 'rahul' }] };
+    // Phase 5 S-7: a mention notifies only the chat's members — rahul is one.
+    if (q[0] === 'from:chat_participants' && q.some((c) => c.startsWith('in:["user_id"'))) return { data: [{ user_id: D }] };
     return { data: null };
   };
   it('K2-4 (703e1a7): a REJECTED insert is handled (logged), not left as an unhandled rejection', async () => {

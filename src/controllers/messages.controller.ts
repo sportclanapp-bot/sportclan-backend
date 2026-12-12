@@ -1245,16 +1245,29 @@ export async function sendMessage(req: Request, res: Response) {
   {
     const mentionMatches = body.match(/@([a-zA-Z0-9_]+)/g);
     if (mentionMatches && mentionMatches.length > 0) {
-      const usernames = mentionMatches.map((m) => m.slice(1).toLowerCase());
-      const { data: mentioned } = await supabase
+      const usernames = [...new Set(mentionMatches.map((m) => m.slice(1).toLowerCase()))];
+      const mentioned = await selectAllIn<{ id: string; username: string }>(usernames, (c, f, t) => supabase
         .from('users')
         .select('id, username')
-        .in('username', usernames);
+        .in('username', c)
+        .is('deleted_at', null)
+        .order('id').range(f, t));
       // B15 (V069): only people whose "Who can tag you" allows this author.
-      const allowed = new Set(await taggableBy(userId, (mentioned ?? []).map((u) => u.id)));
-      for (const u of mentioned ?? []) {
+      const allowed = new Set(await taggableBy(userId, mentioned.map((u) => u.id)));
+      // Phase 5 security S-7: only the chat's own members, and nobody blocked either way. Any username typed in any
+      // chat used to notify its owner — someone who had blocked the sender too, as often as they liked.
+      const ids = mentioned.map((u) => u.id).filter((u) => u !== userId);
+      const [inChat, blocked] = ids.length
+        ? await Promise.all([
+          selectAllIn<{ user_id: string }>(ids, (c, f, t) => supabase.from('chat_participants').select('user_id').eq('chat_id', id).is('left_at', null).in('user_id', c).order('user_id').range(f, t)),
+          blockedUserIds(userId),
+        ])
+        : [[] as Array<{ user_id: string }>, new Set<string>()];
+      const members = new Set(inChat.map((p) => p.user_id));
+      for (const u of mentioned) {
         if (u.id === userId) continue; // don't notify self
         if (!allowed.has(u.id)) continue;
+        if (!members.has(u.id) || blocked.has(u.id)) continue;
         // Unchanged by B13 (decided 27 Sep 2026): a chat @mention keeps its own
         // path — always delivered, not behind the "Chat messages" switch.
         supabase.from('notifications').insert({

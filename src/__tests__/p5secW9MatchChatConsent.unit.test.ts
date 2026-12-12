@@ -17,7 +17,7 @@ jest.mock('../utils/blocks', () => ({ ...jest.requireActual('../utils/blocks'), 
 // eslint-disable-next-line import/first
 import { getMatchChat } from '../controllers/matches.controller';
 // eslint-disable-next-line import/first
-import { leaveGroup } from '../controllers/messages.controller';
+import { leaveGroup, getChat } from '../controllers/messages.controller';
 // eslint-disable-next-line import/first
 import { syncMatchChatMembers } from '../utils/matchChat';
 // eslint-disable-next-line import/first
@@ -110,4 +110,11 @@ test('a gift still goes; its note follows "Who can message you"', async () => {
   await sendGift({ userId: FAN, body: { receiverId: ADDED, giftId: 'gold_trophy', message: 'well played' } } as any, open);
   expect(open.body.message_withheld).toBeUndefined();
   expect(sent.map((a) => a.p_message)).toEqual([null, 'well played']);
+});
+
+test('the chat says it is a casual match’s (the app offers Leave there)', async () => {
+  db.t('chat_participants').push({ id: 'c9', chat_id: C, user_id: ADDED, role: 'member', left_at: null, removed_by: null });
+  const r = res();
+  await getChat({ userId: ADDED, params: { id: C } } as any, r);
+  expect(r.body.chat).toEqual(expect.objectContaining({ match_id: M, match_casual: true }));
 });

@@ -423,7 +423,9 @@ export async function getChat(req: Request, res: Response) {
   const tournamentId = (chat as { is_group?: boolean }).is_group ? await tournamentOfChat(id) : null;
   // Q38: a match's chat says so too (its members follow the match; the app hides the hand controls).
   const matchId = (chat as { is_group?: boolean }).is_group && !tournamentId ? await matchOfChat(id) : null;
-  const full = { ...chat, participants: participants || [], tournament_id: tournamentId, match_id: matchId };
+  // SEC-W-9: a casual match's chat can be left (a tournament fixture's can't) — the app shows Leave on it
+  const matchCasual = matchId ? await casualMatchOfChat(id) : false;
+  const full = { ...chat, participants: participants || [], tournament_id: tournamentId, match_id: matchId, match_casual: matchCasual };
   return res.json({ data: full, chat: full });
 }
 

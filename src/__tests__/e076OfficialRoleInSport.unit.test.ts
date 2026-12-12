@@ -26,7 +26,8 @@ beforeEach(() => {
 const add = async (sport: string, role: string) => {
   slug = sport;
   const r = res();
-  await addTournamentOfficial({ userId: ME, params: { id: T }, body: { user_id: PERSON, role }, query: {} } as any, r);
+  // SEC-W-8: naming someone else is now an invitation; naming yourself still adds at once (the sport check is the same)
+  await addTournamentOfficial({ userId: ME, params: { id: T }, body: { user_id: ME, role }, query: {} } as any, r);
   return r;
 };
 const inserted = () => mock.log.some((q) => q[0] === 'from:tournament_officials' && q.some((c) => c.startsWith('insert')));

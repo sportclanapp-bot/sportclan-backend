@@ -30,3 +30,39 @@ ALTER TABLE public.parental_consent_events ADD CONSTRAINT parental_consent_event
 -- SEC-W-1 (S-2): an organiser who doesn't run a team no longer adds accounts to it in bulk — each is a join
 -- request the captain / co-captain approves, marked with who suggested it (null = the player asked themselves).
 ALTER TABLE public.team_join_requests ADD COLUMN IF NOT EXISTS proposed_by uuid REFERENCES public.users(id) ON DELETE SET NULL;
+
+-- SEC-W-8 (S-21) and SEC-W-4 (S-11): what an organiser or a captain used to do to someone else's account without
+-- their say is now an invitation that person accepts or declines:
+--   kind 'entry'     an organiser enters a team they don't run   → its captain / co-captain accepts (team_id), or
+--                    bulk-teams names a captain with no such team → that captain accepts, and only then is the team
+--                    made in their name (team_id null; team_name / short_name kept here)
+--   kind 'official'  an organiser names a tournament official    → the person accepts the role (role)
+--   kind 'organiser' the creator names a co-organiser            → the person accepts
+--   kind 'squad'     a captain / organiser puts an account from outside the team's roster in its tournament squad
+--                    → the player accepts (team_id, jersey_number, position)
+-- `options` holds what the accept replays (a late entry's mode). One pending invite per (kind, tournament, person,
+-- team). RLS on, no policies: only the server reads it.
+CREATE TABLE IF NOT EXISTS public.tournament_invites (
+  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  kind          text NOT NULL CHECK (kind IN ('entry', 'official', 'organiser', 'squad')),
+  tournament_id uuid NOT NULL REFERENCES public.tournaments(id) ON DELETE CASCADE,
+  user_id       uuid NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+  team_id       uuid REFERENCES public.teams(id) ON DELETE CASCADE,
+  team_name     text,
+  short_name    text,
+  role          text,
+  jersey_number integer,
+  position      text,
+  options       jsonb,
+  invited_by    uuid REFERENCES public.users(id) ON DELETE SET NULL,
+  status        text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'declined', 'cancelled')),
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  decided_at    timestamptz
+);
+CREATE UNIQUE INDEX IF NOT EXISTS tournament_invites_one_pending
+  ON public.tournament_invites (kind, tournament_id, user_id, COALESCE(team_id, '00000000-0000-0000-0000-000000000000'::uuid), COALESCE(role, ''))
+  WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS tournament_invites_user_idx ON public.tournament_invites (user_id, status);
+CREATE INDEX IF NOT EXISTS tournament_invites_team_idx ON public.tournament_invites (team_id, status);
+CREATE INDEX IF NOT EXISTS tournament_invites_tournament_idx ON public.tournament_invites (tournament_id, status);
+ALTER TABLE public.tournament_invites ENABLE ROW LEVEL SECURITY;

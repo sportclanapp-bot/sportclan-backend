@@ -62,6 +62,7 @@ import {
   getTournamentOfficials,
 } from '../controllers/features.controller';
 import { authenticateToken } from '../middleware/auth.middleware';
+import { listMyInvites, answerInvite, cancelInvite, listTournamentInvites } from '../controllers/tournamentInvites.controller'; // SEC-W-8
 import { refuseLimitedMinor } from '../utils/parentalConsent'; // PD-5
 import { getPlacings, getAwards, setAwards } from '../controllers/awards.controller';
 import { getCourtBoard, nextToCourt, runningLate } from '../controllers/courtBoard.controller';
@@ -81,6 +82,11 @@ router.post('/join', authenticateToken, refuseLimitedMinor, joinByCode);
 // 6 Oct 2026: a code's tournament, and which teams can enter it (before picking one).
 router.get('/code/:code', authenticateToken, tournamentByCode);
 router.get('/code/:code/teams', authenticateToken, joinOptions);
+// Phase 5 security SEC-W-8 / SEC-W-4: invitations a person accepts (entry, official, co-organiser, squad place)
+router.get('/invites/mine', authenticateToken, listMyInvites);
+router.post('/invites/:inviteId/:action', authenticateToken, refuseLimitedMinor, answerInvite);
+router.delete('/invites/:inviteId', authenticateToken, cancelInvite);
+router.get('/:id/invites', authenticateToken, listTournamentInvites);
 router.post('/:id/entry-check', authenticateToken, entryCheck);
 router.get('/:id/my-teams', authenticateToken, myTeamsForEntry);
 router.get('/:id', authenticateToken, getTournament);

@@ -27,6 +27,7 @@ import { IN_CHUNK } from '../utils/inChunks';
 import { limitedAmong } from '../utils/parentalConsent';
 import { addPlayersEntry, loadTournament, playersRefusal, entryTeamName, enteredPlayers } from './pairEntries.controller';
 import { ENTER_AN_EVENT } from '../utils/tournamentEvents';
+import { createInvite } from '../utils/tournamentInvites';
 
 /** "98765 43210", "+91 98765-43210", "919876543210" → "+919876543210"; anything else null. */
 export function normalizePhone(s: string): string | null {
@@ -43,7 +44,7 @@ export function pasteLines(text: unknown): Array<{ n: number; raw: string; field
     .filter((l) => l.raw.length > 0);
 }
 
-type Line = { /** SEC-W-2: internal — the account found (never sent; `player` / `captain` / `players` say only what may be shown) */ _ids?: string[]; _known?: boolean; on_sportclan?: boolean; n: number; raw: string; status: string; error?: string; team_name?: string; players?: Array<{ id: string; name: string }>; entry_id?: string; short_name?: string | null; captain?: { id: string; name: string } | null; player?: { id: string; name: string } | null; phone?: string | null; team_id?: string | null };
+type Line = { /** SEC-W-8: the captain is asked (an entry invitation) — someone other than the organiser */ invite?: boolean; /** SEC-W-2: internal — the account found (never sent; `player` / `captain` / `players` say only what may be shown) */ _ids?: string[]; _known?: boolean; on_sportclan?: boolean; n: number; raw: string; status: string; error?: string; team_name?: string; players?: Array<{ id: string; name: string }>; entry_id?: string; short_name?: string | null; captain?: { id: string; name: string } | null; player?: { id: string; name: string } | null; phone?: string | null; team_id?: string | null };
 /**
  * Phase 5 security SEC-W-2 (S-3, Dipak 12 Dec 2026): the bulk previews were a phone → account (id + name) lookup at
  * any scale, ignoring "Who can find you", blocks and suspension. Now:
@@ -146,11 +147,25 @@ export async function bulkTeams(req: Request, res: Response) {
         const st = shortTaken(); if (st) { out.push(st); continue; }
         if (sk) shortsTaken.set(sk, name.value!);
       }
-      out.push({ n: l.n, raw: l.raw, status: mine ? 'existing_team' : 'new_team', team_name: name.value, short_name: short.value ?? null, captain: { id: cap.id, name: cap.name }, team_id: mine?.team_id ?? null, _known: cap.known });
+      // Phase 5 security SEC-W-8 (S-21): a captain other than the organiser is ASKED — an entry invitation; a new team
+      // is made only when that captain accepts (never in a stranger's name). The organiser's own line goes in as before.
+      out.push({ n: l.n, raw: l.raw, status: mine ? 'existing_team' : 'new_team', team_name: name.value, short_name: short.value ?? null, captain: { id: cap.id, name: cap.name }, team_id: mine?.team_id ?? null, _known: cap.known, ...(cap.id !== userId ? { invite: true } : {}) });
     }
     if (!req.body?.apply) return res.json({ lines: shown(out), code: t.entry_code ?? null });
-    let added = 0;
-    for (const l of out.filter((x) => x.status === 'new_team' || x.status === 'existing_team')) {
+    let added = 0; let invited = 0;
+    const by = (await supabase.from('users').select('name').eq('id', userId).maybeSingle()).data as { name?: string } | null;
+    for (const l of out.filter((x) => x.invite && (x.status === 'new_team' || x.status === 'existing_team'))) {
+      // SEC-W-8: the captain's own team → the direct add asks them (entryInviteInstead); a new team → an invitation
+      // that carries its name, made into a team only when they accept
+      const r = l.team_id
+        ? await invokeController<{ invited?: boolean; error?: string }>(directAddTeam, { userId, params: { id }, body: { team_id: l.team_id } })
+        : await (async () => { const x = await createInvite({ kind: 'entry', tournamentId: id, userId: l.captain!.id, invitedBy: userId, teamName: l.team_name ?? null, shortName: l.short_name ?? null,
+          title: 'Tournament entry invitation', body: `${by?.name ?? 'An organiser'} invites you to enter a team, ${l.team_name ?? 'your team'}, in ${t.name ?? 'a tournament'}. Accept or decline under Invitations.` }); return { status: x.status, body: x.body as { invited?: boolean; error?: string } }; })();
+      if (r.status === 200 && (r.body as { entry?: unknown })?.entry) { l.status = 'added'; l.team_id = l.team_id ?? null; added++; continue; } // the organiser runs that team too
+      if (r.status !== 200 || !r.body?.invited) { l.status = 'refused'; l.error = l._known === false ? 'Couldn’t be invited — check the line and try again.' : (r.body as { error?: string })?.error ?? 'Not invited.'; continue; }
+      l.status = 'invited'; invited++;
+    }
+    for (const l of out.filter((x) => !x.invite && (x.status === 'new_team' || x.status === 'existing_team'))) {
       let teamId = l.team_id ?? null;
       if (!teamId) {
         let join_code = generateJoinCode();
@@ -165,7 +180,7 @@ export async function bulkTeams(req: Request, res: Response) {
       l.status = 'added'; l.team_id = teamId; added++;
       try { await notifyUsers([l.captain!.id], { type: 'tournament_updated', title: 'Your team was added', body: `${l.team_name} is in ${t.name ?? 'a tournament'}.`, data: { tournamentId: id, teamId: teamId as string } }, { actorId: userId }); } catch { /* best effort */ }
     }
-    return res.json({ lines: shown(out), added, code: t.entry_code ?? null });
+    return res.json({ lines: shown(out), added, invited, code: t.entry_code ?? null });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }

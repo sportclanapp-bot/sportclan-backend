@@ -1,3 +1,4 @@
+import { createInvite, tournamentName, personName } from '../utils/tournamentInvites'; // SEC-W-8
 import { matchNamesForNotice } from '../utils/matchNames';
 import { BOARD_PREVIEW } from '../utils/sportLeaders';
 import { deleteMatching } from '../utils/softDelete';
@@ -509,6 +510,21 @@ export async function addTournamentOfficial(req: Request, res: Response) {
     }
     const { data: person } = await supabase.from('users').select('id').eq('id', user_id).is('deleted_at', null).maybeSingle();
     if (!person) return res.status(404).json({ error: 'User not found' });
+
+    // Phase 5 security SEC-W-8 (S-21, Dipak 12 Dec 2026): naming someone else an official is an invitation they accept
+    // (Invitations → Accept official role); the role is theirs only then. Never across a block. Naming yourself, and
+    // the accepted invitation's replay, add it at once as before.
+    const accepted = (req as { internal?: { acceptedInvite?: boolean } }).internal?.acceptedInvite === true;
+    if (user_id !== userId && !accepted) {
+      const { data: has } = await supabase.from('tournament_officials').select('id').eq('tournament_id', id).eq('user_id', user_id).eq('role', role).limit(1);
+      if ((has ?? []).length) return res.json({ success: true, alreadyAdded: true });
+      const slug = (await getSport((tournament as { sport_id?: string }).sport_id ?? ''))?.slug ?? null;
+      const roleWords = officialRoleLabel(slug, role);
+      const [tn, by] = await Promise.all([tournamentName(id), personName(userId)]);
+      const inv = await createInvite({ kind: 'official', tournamentId: id, userId: user_id, invitedBy: userId, role,
+        title: 'Be a tournament official?', body: `${by} asks you to be ${/^[AEIOU]/.test(roleWords) ? 'an' : 'a'} ${roleWords.toLowerCase()} for ${tn}. Accept or decline under Invitations.` });
+      return res.status(inv.status).json(inv.body);
+    }
 
     const { data, error } = await supabase
       .from('tournament_officials')

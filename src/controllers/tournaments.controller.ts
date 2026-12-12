@@ -87,7 +87,7 @@ import {
   buildSchedule, timeToMinutes, keyOf, formatSlotIst, absMinutesOf,
   type SchedulingConfig, type FixtureShape, type SlotAssign,
 } from '../utils/scheduleFixtures';
-import { isTournamentOrganiser, authorizeCarveout, logAdminAction, swissTakesLateEntries, swissDeskPeople } from '../utils/tournamentAuth';
+import { isTournamentOrganiser, authorizeCarveout, logAdminAction, swissTakesLateEntries, swissDeskPeople, userIsAdmin } from '../utils/tournamentAuth';
 import { escapeLike } from '../utils/likeSearch';
 import { isUuid } from '../utils/uuid';
 import { ENTRY_CAP_BODY, isEntryCapError } from '../utils/entryCap';
@@ -98,6 +98,7 @@ import { TOURNAMENT_STATUSES, ALL_LIST_ORDER, bucketSlices, listStatusFilter, to
 import { entryCategory } from '../utils/tournamentSettings'; // CH-5 B
 import { typedBandRating, typedDrawRatings } from '../utils/boardFederation'; // CH-5 B
 import { noteOrganiserCheck, eligibilityLocked } from '../utils/eligibilityLock';
+import { createInvite, teamManagers, tournamentName, personName } from '../utils/tournamentInvites'; // SEC-W-8
 import { settingsRefusal, storedSettings, settingsOf, tiebreakRefusal, storedTiebreaks, changedDrawKey, categoryProblem, eligibilityChanged, ELIGIBILITY_LOCKED, swissCreateRefusal, ladderCreateRefusal, swissRoundsProblem, tableInputs, withdrawnRule, deletedWithdrawn, pointsAdjustMap, pointAdjustRefusal, playoffsOn, playoffsDrawn, playoffName, amateurDeclarationRefusal, waitlistOn } from '../utils/tournamentSettings';
 import { CONSOLATION_ONLY, consolationWaiting, drawLinkProblem, enterInto, luckyLosers, onKnockoutDecided, qualifyingPending } from '../utils/drawLinks';
 import { promoteWaitlist } from '../utils/waitlist';
@@ -1477,6 +1478,26 @@ export async function entryCheck(req: Request, res: Response) {
   }
 }
 
+/**
+ * Phase 5 security SEC-W-8 (S-21, Dipak 12 Dec 2026): an organiser entering (or late-adding, or putting in as a
+ * replacement) a team they don't run sends its captain an entry invitation instead; the add replays when a captain /
+ * co-captain accepts (req.internal.acceptedInvite, which no request body can set). Null = go ahead (the organiser
+ * runs the team, or this is the accepted replay). `options` is what the accept replays (late entry, replacement).
+ */
+export async function entryInviteInstead(req: Request, tournamentId: string, teamId: string, organiserId: string, options?: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> } | null> {
+  if ((req as { internal?: { acceptedInvite?: boolean } }).internal?.acceptedInvite === true) return null;
+  if (await isTeamManager(teamId, organiserId)) return null;
+  const mg = await teamManagers(teamId);
+  if (!mg.captain) return { status: 409, body: { error: 'This team has no captain to accept the entry.', code: 'NO_CAPTAIN' } };
+  const [{ data: team }, tn, by] = await Promise.all([
+    supabase.from('teams').select('name').eq('id', teamId).maybeSingle(), tournamentName(tournamentId), personName(organiserId),
+  ]);
+  const teamWords = (team as { name?: string | null } | null)?.name ?? 'your team';
+  const inv = await createInvite({ kind: 'entry', tournamentId, userId: mg.captain, invitedBy: organiserId, teamId, options: options ?? null, notify: mg.all,
+    title: 'Tournament entry invitation', body: `${by} invites ${teamWords} to ${tn}. Accept or decline under Invitations.` });
+  return inv.status === 200 ? { status: 200, body: { ...inv.body, entry: null } } : inv;
+}
+
 export async function directAddTeam(req: Request, res: Response) {
   const userId = req.userId;
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
@@ -1526,6 +1547,10 @@ export async function directAddTeam(req: Request, res: Response) {
         ...(overlap.playerId ? { user_id: overlap.playerId } : {}),
       });
     }
+    // Phase 5 security SEC-W-8 (S-21): a team the organiser doesn't run is entered only when its captain says yes —
+    // an invitation (entry) to the captain and co-captains; the entry is made when one of them accepts.
+    const askCaptain = await entryInviteInstead(req, String(id), String(team_id), userId);
+    if (askCaptain) return res.status(askCaptain.status).json(askCaptain.body);
 
     const { data, error } = existing
       ? await supabase
@@ -1829,6 +1854,10 @@ export async function replaceWithdrawnTeam(req: Request, res: Response) {
     if (out.status !== 'withdrawn') return res.status(409).json({ error: `Only a withdrawn ${who} can be replaced.`, code: 'NOT_WITHDRAWN' });
     if (!newPlayers && out.team_id === team_id) return res.status(400).json({ error: 'Pick another team.', code: 'SAME_TEAM' });
     if (!newPlayers && await isTeamDisbanded(team_id!)) return res.status(410).json(TEAM_DISBANDED);
+    if (!newPlayers) { // SEC-W-8: a replacement team the organiser doesn't run — its captain accepts first
+      const askCaptain = await entryInviteInstead(req, String(id), String(team_id), userId, { replace: String(entryId) });
+      if (askCaptain) return res.status(askCaptain.status).json(askCaptain.body);
+    }
     if (format === 'groups_knockout') {
       const { data: ko1 } = await supabase.from('matches').select('id, team_a_id, team_b_id').eq('tournament_id', id).is('group_label', null).is('bracket', null).eq('round', 1);
       if ((ko1 ?? []).some((k) => k.team_a_id || k.team_b_id)) {
@@ -3187,6 +3216,15 @@ export async function addTournamentOrganiser(req: Request, res: Response) {
     if (user_id === t.created_by) return res.status(400).json({ error: 'That user is already the tournament creator.' });
     const { data: target } = await supabase.from('users').select('id, name').eq('id', user_id).is('deleted_at', null).maybeSingle(); // audit #27: never a deleted account
     if (!target) return res.status(404).json({ error: 'User not found.' });
+    // Phase 5 security SEC-W-8 (S-21): a co-organiser is asked first — an invitation they accept (never across a block);
+    // they become one only then. The accepted invitation's replay adds them below.
+    if (!(req as { internal?: { acceptedInvite?: boolean } }).internal?.acceptedInvite) {
+      const { data: already } = await supabase.from('tournament_organisers').select('user_id').eq('tournament_id', id).eq('user_id', user_id).maybeSingle();
+      if (already) return res.status(409).json({ error: 'That user is already a co-organiser.' });
+      const inv = await createInvite({ kind: 'organiser', tournamentId: id, userId: user_id, invitedBy: userId,
+        title: 'Co-organise a tournament?', body: `${await personName(userId)} asks you to co-organise "${t.name ?? 'a tournament'}". Accept or decline under Invitations.` });
+      return res.status(inv.status).json(inv.body);
+    }
 
     const { error: insErr } = await supabase
       .from('tournament_organisers')
@@ -3275,8 +3313,10 @@ export async function reassignTournamentOrganiser(req: Request, res: Response) {
     if (!user_id || !isUuid(user_id)) return res.status(400).json({ error: 'A valid user_id is required.' });
     const { data: t } = await supabase.from('tournaments').select('created_by, name').eq('id', id).maybeSingle();
     if (!t) return res.status(404).json({ error: 'Tournament not found' });
-    const auth = await authorizeCarveout(t.created_by, userId);
-    if (!auth.ok) return res.status(403).json({ error: 'Only the tournament creator (or a platform admin) can reassign the organiser.' });
+    // Phase 5 security SEC-W-8 (S-21): platform admins only — a creator could make any account the organiser
+    // without its say. The user path is the handover (offered, and accepted by the new organiser).
+    const auth = { ok: await userIsAdmin(userId), viaAdmin: true };
+    if (!auth.ok) return res.status(403).json({ error: 'Only SportClan support can reassign the organiser. Use Hand over the tournament: the new organiser accepts it.', code: 'USE_HANDOVER' });
     const { data: target } = await supabase.from('users').select('id, name').eq('id', user_id).is('deleted_at', null).maybeSingle(); // audit #27: never a deleted account
     if (!target) return res.status(404).json({ error: 'User not found.' });
 

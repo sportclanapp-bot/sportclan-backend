@@ -31,6 +31,8 @@ jest.mock('../utils/tournamentAuth', () => ({
   isTournamentOrganiser: jest.fn(async () => mockOrganiser),
   logAdminAction: jest.fn(),
 }));
+// SEC-W-8: the organiser here runs the teams they add (a stranger's team is an entry invitation — p5secW8InvitesNotForced)
+jest.mock('../utils/teamAuth', () => ({ ...jest.requireActual('../utils/teamAuth'), isTeamManager: jest.fn(async () => true) }));
 const mockDisbanded = new Set<string>();
 jest.mock('../utils/teamVisibility', () => ({ ...jest.requireActual('../utils/teamVisibility'), isTeamDisbanded: jest.fn(async (id: string) => mockDisbanded.has(id)) }));
 jest.mock('../utils/tournamentChat', () => ({ syncTournamentChatMembers: jest.fn(async () => undefined), syncAfterSuccess: jest.fn(), canOpenTournamentChat: jest.fn(async () => false) }));

@@ -98,6 +98,7 @@ import { shootoutApplies, shootoutKicksOf, shootoutProblem, shootoutWinner, shoo
 export { viewerCanPlay } from '../utils/viewerCanPlay';
 import { viewerCanPlay } from '../utils/viewerCanPlay';
 import { possessive } from '../utils/possessive';
+import { addToMatchChat } from '../utils/matchChat'; // SEC-W-9
 import { OFFICIATING_TYPES } from '../constants/accountTypes';
 import { isOlderApp, updateRequired } from '../utils/clientVersion';
 import { undoReplacement } from './matchReplace.controller';
@@ -1270,6 +1271,7 @@ export async function joinOpenMatch(req: Request, res: Response) {
         // SC-260: tell the pickup organiser someone joined — their whole reason
         // to care. Best-effort, 'matches'-gated (see PREF_CATEGORY).
         inBackground(notifyMatchParticipation(id, userId, 'joined'), 'notifyMatchParticipation'); // audit #99
+        await addToMatchChat(String(id), userId); // SEC-W-9: joining it yourself is saying yes — its chat too
         return res.json({ success: true, players_needed: playersNeeded });
       case 'already_joined':
         return res.json({ success: true, alreadyJoined: true, players_needed: playersNeeded });
@@ -3299,6 +3301,8 @@ export async function getMatchChat(req: Request, res: Response) {
     }
     // Q38 (Dipak, 21 Nov 2026: A) · N-R6-E131: the chat holds exactly the match's people (the
     // creator, the umpire and scorer, the line-up) — made so here, and on every change to them.
+    // SEC-W-9: opening it yourself is your say — you're in (even after leaving it), the others as the sync decides.
+    await addToMatchChat(String(id), userId);
     await syncMatchChatMembers(id);
     return res.json({ chat_id: chatId, name: chatName, conversationId: chatId });
   } catch {

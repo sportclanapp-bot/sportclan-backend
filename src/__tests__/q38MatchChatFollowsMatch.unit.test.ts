@@ -14,7 +14,7 @@ jest.mock('../utils/chatPush', () => ({ pushChatMessage: jest.fn() }));
 // eslint-disable-next-line import/first
 import { getMatchChat } from '../controllers/matches.controller';
 // eslint-disable-next-line import/first
-import { addMember, removeMember, leaveGroup, deleteGroup, promoteMember } from '../controllers/messages.controller';
+import { addMember, removeMember, deleteGroup, promoteMember } from '../controllers/messages.controller';
 // eslint-disable-next-line import/first
 import { syncMatchChatMembers } from '../utils/matchChat';
 
@@ -29,6 +29,8 @@ beforeEach(() => {
     tournaments: [],
     users: [{ id: 'org', deleted_at: null }, { id: 'ump', deleted_at: null }, { id: 'p1', deleted_at: null }, { id: 'p2', deleted_at: null }, { id: 'outsider', deleted_at: null }, { id: 'dropped', deleted_at: null }],
     match_participants: [{ id: 'mp1', match_id: M, user_id: 'p1' }, { id: 'mp2', match_id: M, user_id: 'p2' }],
+    // SEC-W-9: in a casual match the line-up joins the chat once they accept ("In"); p1 opens it themselves below
+    match_availability: [{ match_id: M, user_id: 'p1', status: 'available' }, { match_id: M, user_id: 'p2', status: 'available' }],
     user_blocks: [{ blocker_id: 'p1', blocked_id: 'p2' }],
     chat_participants: [
       { id: 'c0', chat_id: C, user_id: 'org', role: 'admin', left_at: null, removed_by: null },
@@ -51,13 +53,13 @@ test('a player taken off the match leaves the chat on the next sync; nothing is 
   expect(live()).not.toContain('p2:member');
   expect(db.t('chat_participants').some((x: any) => x.user_id === 'p2')).toBe(true); // a soft leave
 });
-test('nobody adds, removes, promotes, leaves or deletes it by hand', async () => {
+// SEC-W-9 (Dipak 12 Dec 2026): a casual match's chat can now be left (p5secW9MatchChatConsent); the rest stays as Q38.
+test('nobody adds, removes, promotes or deletes it by hand', async () => {
   await syncMatchChatMembers(M);
   const calls: Array<[any, any]> = [
     [addMember, { userId: 'org', params: { id: C }, body: { user_id: 'outsider' } }],
     [removeMember, { userId: 'org', params: { id: C, memberId: 'p1' } }],
     [promoteMember, { userId: 'org', params: { id: C, memberId: 'p1' } }],
-    [leaveGroup, { userId: 'p1', params: { id: C } }],
     [deleteGroup, { userId: 'org', params: { id: C } }],
   ];
   for (const [fn, req] of calls) {

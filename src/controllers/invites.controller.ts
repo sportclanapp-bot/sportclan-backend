@@ -1,3 +1,4 @@
+import { mayMessage, MESSAGE_WITHHELD } from '../utils/messagePrivacy'; // SEC-W-9
 import { deleteMatching } from '../utils/softDelete';
 import { isRangeError, pageMeta, parsePagination } from '../utils/pagination';
 import { Request, Response } from 'express';
@@ -120,6 +121,9 @@ export async function createInvite(req: Request, res: Response) {
   // Block check — neither side may be blocking the other.
   // E-001 (Round 6): isBlockedBetween — the inline maybeSingle() let a mutual block through.
   if (await isBlockedBetween(userId, receiver_id)) return res.status(403).json({ error: 'Cannot invite a blocked user' });
+  // Phase 5 security SEC-W-9 (S-22): the message follows the receiver's "Who can message you"; the invite still goes.
+  const withheld = !!cleanMessage && !(await mayMessage(userId, receiver_id));
+  const inviteMessage = withheld ? '' : cleanMessage;
 
   // DEDUP: one PENDING invite per (sender, receiver, sport). A resolved
   // (accepted/declined/expired) invite is REOPENED; a FRESH pending one is a clean
@@ -147,7 +151,7 @@ export async function createInvite(req: Request, res: Response) {
     // target the same id, so uq_invites_pending is never violated.
     const { data, error } = await supabase
       .from('invites')
-      .update({ status: 'pending', responded_at: null, message: cleanMessage || null, created_at: nowIso })
+      .update({ status: 'pending', responded_at: null, message: inviteMessage || null, created_at: nowIso })
       .eq('id', decision.id)
       .select(INVITE_COLS)
       .single();
@@ -156,7 +160,7 @@ export async function createInvite(req: Request, res: Response) {
   } else {
     const { data, error } = await supabase
       .from('invites')
-      .insert({ sender_id: userId, receiver_id, sport_id, message: cleanMessage || null })
+      .insert({ sender_id: userId, receiver_id, sport_id, message: inviteMessage || null })
       .select(INVITE_COLS)
       .single();
     if (error) {
@@ -174,8 +178,8 @@ export async function createInvite(req: Request, res: Response) {
     invite = data;
   }
 
-  try { await notifyInviteReceived(invite.id, userId, receiver_id, sport_id, cleanMessage || null); } catch { /* best-effort */ }
-  return res.json({ invite });
+  try { await notifyInviteReceived(invite.id, userId, receiver_id, sport_id, inviteMessage || null); } catch { /* best-effort */ }
+  return res.json({ invite, ...(withheld ? { message_withheld: true, notice: MESSAGE_WITHHELD } : {}) });
 }
 
 // DELETE /invites/:id — the SENDER withdraws their own PENDING invite. Silent

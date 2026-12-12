@@ -5,7 +5,7 @@ import { blockedUserIds } from '../utils/blocks';
 import { isUuid } from '../utils/uuid';
 import { excludeDeletedEmbed } from '../utils/activeUser';
 import { sanitizeError } from '../utils/response';
-import { syncMatchChatMembers } from '../utils/matchChat';
+import { syncMatchChatMembers, addToMatchChat } from '../utils/matchChat';
 import { syncAfterSuccess } from '../utils/tournamentChat';
 
 // SC-279: match join request/approve — the match mirror of the team pattern
@@ -240,6 +240,8 @@ export async function decideMatchJoinRequest(req: Request, res: Response) {
       .update({ status, decided_by: userId, decided_at: new Date().toISOString() })
       .eq('id', reqRow.id);
 
+    // SEC-W-9: they asked to join — its chat too
+    if (status === 'approved') await addToMatchChat(String(id), targetUserId);
     // Notify the requester — ungated. (No creator match_joined notif on approval:
     // the creator IS the approver.)
     try {

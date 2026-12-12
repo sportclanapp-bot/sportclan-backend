@@ -133,7 +133,8 @@ describe('it is actually called', () => {
   });
 
   it('a failure is logged, never thrown into the boot path', () => {
-    expect(index).toMatch(/\[purge-accounts\] failed/);
+    // Phase 5 (12 Dec 2026): jobFailed logs '[purge-accounts] failed' and alerts (utils/alerts).
+    expect(index).toContain("jobFailed('purge-accounts', e);");
   });
 });
 

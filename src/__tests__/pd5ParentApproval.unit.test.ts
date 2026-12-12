@@ -16,7 +16,10 @@ jest.mock('../utils/supabase', () => ({ get supabase() { return { from: (t: stri
 const reauth = jest.fn(async (_req: unknown, _u: string): Promise<unknown> => null);
 jest.mock('../utils/reauth', () => ({ reauthRefusal: (req: unknown, u: string) => reauth(req, u) }));
 const notified: Array<{ userId: string; type: string }> = [];
-jest.mock('../utils/notify', () => ({ notifyUser: jest.fn(async (a: { userId: string; type: string }) => { notified.push(a); }) }));
+jest.mock('../utils/notify', () => ({
+  notifyUser: jest.fn(async (a: { userId: string; type: string }) => { notified.push(a); }),
+  notifyUnlessBlocked: jest.fn(async (_actor: string, a: { userId: string; type: string }) => { notified.push(a); }), // Phase 5 S-8
+}));
 const revoked: string[] = [];
 jest.mock('../utils/sessionRevocation', () => ({ revokeSessionsNow: jest.fn(async (u: string) => { revoked.push(u); return 0; }) }));
 // eslint-disable-next-line import/first

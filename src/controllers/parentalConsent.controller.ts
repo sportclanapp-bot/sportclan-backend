@@ -34,9 +34,19 @@ type ConsentRow = {
   requested_at: string | null; approved_at: string | null; withdrawn_at: string | null; consent_version: string | null;
 };
 
+/**
+ * Phase 5 security SEC-W-5 (S-18, Dipak 12 Dec 2026): a child could approve themselves with a second account on a
+ * number they control. The approving account must have a date of birth on file showing 18 or over, and be older than
+ * the child's first request — or at least APPROVER_MIN_DAYS days old. Its age is logged with the approval.
+ */
+export const APPROVER_MIN_DAYS = 30;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 async function logEvent(e: {
   child_id: string; parent_id: string | null; parent_phone: string; action: 'requested' | 'approved' | 'withdrawn';
   method?: string | null; consent_version?: string | null; adult_confirmed?: boolean | null; guardian_confirmed?: boolean | null;
+  /** SEC-W-5 (migration 188): the approving account's creation and age in whole days, at the approval */
+  approver_account_created_at?: string | null; approver_account_age_days?: number | null;
 }) {
   return supabase.from('parental_consent_events').insert({
     method: null, consent_version: null, adult_confirmed: null, guardian_confirmed: null, ...e, created_at: new Date().toISOString(),
@@ -103,10 +113,10 @@ export async function requestParentApproval(req: Request, res: Response) {
 }
 
 /** The parent's own canonical number, or null (an email-only account can't be a parent here). */
-async function myPhone(userId: string): Promise<{ phone: string | null; dob: string | null }> {
-  const { data } = await supabase.from('users').select('phone, dob').eq('id', userId).maybeSingle();
-  const u = (data ?? {}) as { phone?: string | null; dob?: string | null };
-  return { phone: canonicalisePhone(u.phone), dob: u.dob ?? null };
+async function myPhone(userId: string): Promise<{ phone: string | null; dob: string | null; created_at: string | null }> {
+  const { data } = await supabase.from('users').select('phone, dob, created_at').eq('id', userId).maybeSingle();
+  const u = (data ?? {}) as { phone?: string | null; dob?: string | null; created_at?: string | null };
+  return { phone: canonicalisePhone(u.phone), dob: u.dob ?? null, created_at: u.created_at ?? null };
 }
 
 export async function listMyChildren(req: Request, res: Response) {
@@ -131,17 +141,17 @@ export async function listMyChildren(req: Request, res: Response) {
 }
 
 /** The row for this child, if it was made to the caller's number. */
-async function rowForParent(req: Request, res: Response): Promise<{ row: ConsentRow; phone: string; dob: string | null } | null> {
+async function rowForParent(req: Request, res: Response): Promise<{ row: ConsentRow; phone: string; dob: string | null; created_at: string | null } | null> {
   const childId = req.params.childId;
   if (!isUuid(childId)) { res.status(400).json({ error: 'Invalid id', code: 'INVALID_ID' }); return null; }
   if (childId === req.userId) { res.status(403).json({ error: 'You can’t approve your own account.', code: 'NOT_YOUR_CHILD' }); return null; }
-  const { phone, dob } = await myPhone(req.userId!);
+  const { phone, dob, created_at } = await myPhone(req.userId!);
   const { data, error } = await supabase.from('parental_consents').select('*').eq('child_id', childId).maybeSingle();
   if (error) { if (noTable(error)) res.status(503).json(NOT_READY); else res.status(500).json({ error: 'Could not load the request.' }); return null; }
   const row = data as ConsentRow | null;
   // The same answer for "no such request" and "made to another number": don't confirm who asked whom.
   if (!row || !phone || row.parent_phone !== phone) { res.status(404).json({ error: 'No request from this child to your number.', code: 'NO_REQUEST' }); return null; }
-  return { row, phone, dob };
+  return { row, phone, dob, created_at };
 }
 
 export async function approveChild(req: Request, res: Response) {
@@ -153,15 +163,32 @@ export async function approveChild(req: Request, res: Response) {
   if (typeof version !== 'string' || !CONSENT_VERSION_RE.test(version)) return res.status(400).json({ error: 'consent_version is required.', code: 'CONSENT_VERSION' });
   const got = await rowForParent(req, res);
   if (!got) return undefined;
-  if (got.dob && isMinorDob(got.dob)) return res.status(403).json({ error: 'A parent or guardian must be 18 or over.', code: 'NOT_ADULT' });
+  // SEC-W-5: a date of birth on file showing 18 or over (no date of birth no longer passes)
+  if (!got.dob) return res.status(403).json({ error: 'Add your date of birth to your profile first — a parent or guardian must be 18 or over.', code: 'PARENT_DOB_NEEDED' });
+  if (isMinorDob(got.dob)) return res.status(403).json({ error: 'A parent or guardian must be 18 or over.', code: 'NOT_ADULT' });
   if (got.row.status === 'approved') return res.status(409).json({ error: 'You have already approved this account.', code: 'ALREADY_APPROVED' });
+  // SEC-W-5: older than the child's first request, or at least 30 days old (a new second account can't approve)
+  const nowMs = Date.now();
+  const createdMs = got.created_at ? Date.parse(got.created_at) : NaN;
+  const { data: firstAsk } = await supabase.from('parental_consent_events').select('created_at').eq('child_id', got.row.child_id).eq('action', 'requested').order('created_at', { ascending: true }).limit(1).maybeSingle();
+  const askedMs = Date.parse(String((firstAsk as { created_at?: string } | null)?.created_at ?? got.row.requested_at ?? ''));
+  const oldEnough = Number.isFinite(createdMs) && ((Number.isFinite(askedMs) && createdMs < askedMs) || nowMs - createdMs >= APPROVER_MIN_DAYS * DAY_MS);
+  if (!oldEnough) {
+    const from = Number.isFinite(createdMs) ? new Date(createdMs + APPROVER_MIN_DAYS * DAY_MS).toISOString().slice(0, 10) : null;
+    return res.status(403).json({
+      error: `Your SportClan account is newer than this request. A parent’s account must be older than the child’s request, or at least ${APPROVER_MIN_DAYS} days old${from ? ` — you can approve from ${from}` : ''}.`,
+      code: 'PARENT_ACCOUNT_TOO_NEW', ...(from ? { approve_from: from } : {}),
+    });
+  }
+  const accountAgeDays = Math.floor((nowMs - createdMs) / DAY_MS);
   // A-4: an OTP to the parent's own number — a password is not enough for this.
   if ((req.body ?? {}).current_password) return res.status(400).json({ error: 'Use the code we text to your number.', code: 'PARENT_OTP_REQUIRED' });
   const re = await reauthRefusal(req, parentId);
   if (re) return res.status(re.status).json(re.body);
   const now = new Date().toISOString();
   const ev = await logEvent({ child_id: got.row.child_id, parent_id: parentId, parent_phone: got.phone, action: 'approved',
-    method: APPROVAL_METHOD, consent_version: version, adult_confirmed: true, guardian_confirmed: true });
+    method: APPROVAL_METHOD, consent_version: version, adult_confirmed: true, guardian_confirmed: true,
+    approver_account_created_at: new Date(createdMs).toISOString(), approver_account_age_days: accountAgeDays }); // SEC-W-5
   if (ev.error) return res.status(500).json({ error: 'Could not save the approval.' });
   const { error } = await supabase.from('parental_consents').update({
     status: 'approved', parent_id: parentId, approved_at: now, withdrawn_at: null, method: APPROVAL_METHOD, consent_version: version, updated_at: now,

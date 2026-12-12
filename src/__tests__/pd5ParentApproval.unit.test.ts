@@ -43,13 +43,14 @@ const yearsAgo = (n: number, dayShift = 0) => {
   return d.toISOString().slice(0, 10);
 };
 const res = () => { const r: any = { statusCode: 200, body: null }; r.status = (c: number) => { r.statusCode = c; return r; }; r.json = (b: unknown) => { r.body = b; return r; }; return r; };
+const OLD_ACCOUNT = '2025-01-01T00:00:00Z'; // SEC-W-5: an approver's account older than the request
 const seed = (consents: Array<Record<string, unknown>> = []) => fakeDb({
   users: [
-    { id: CHILD, name: 'Kiran', username: 'kiran', phone: '+919811111111', dob: yearsAgo(14) },
-    { id: PARENT, name: 'Meera', username: 'meera', phone: '9822222222', dob: yearsAgo(40) }, // a legacy 10-digit form
-    { id: OTHER, name: 'Ravi', username: 'ravi', phone: '+919833333333', dob: null },
-    { id: KIDPARENT, name: 'Teen', username: 'teen', phone: '+919844444444', dob: yearsAgo(16) },
-    { id: ADULT, name: 'Asha', username: 'asha', phone: '+919855555555', dob: yearsAgo(25) },
+    { id: CHILD, name: 'Kiran', username: 'kiran', phone: '+919811111111', dob: yearsAgo(14), created_at: OLD_ACCOUNT },
+    { id: PARENT, name: 'Meera', username: 'meera', phone: '9822222222', dob: yearsAgo(40), created_at: OLD_ACCOUNT }, // a legacy 10-digit form
+    { id: OTHER, name: 'Ravi', username: 'ravi', phone: '+919833333333', dob: null, created_at: OLD_ACCOUNT },
+    { id: KIDPARENT, name: 'Teen', username: 'teen', phone: '+919844444444', dob: yearsAgo(16), created_at: OLD_ACCOUNT },
+    { id: ADULT, name: 'Asha', username: 'asha', phone: '+919855555555', dob: yearsAgo(25), created_at: OLD_ACCOUNT },
   ],
   parental_consents: consents,
   parental_consent_events: [],

@@ -5,6 +5,7 @@ import { inBackground } from '../utils/background';
 import { matchSideNames } from '../utils/matchNames';
 import { sportKeyOf, storedPoints, pointsPresetFor, type TournamentSettings, type Replacement, type PointAdjustment } from '../utils/tournamentSettings';
 import { requestKeyOf, isUniqueClash } from '../utils/idempotency';
+import { CODE_BUSY, insertWithFreshCode, randomCode } from '../utils/uniqueCode';
 import { swissMaxRounds, swissDefaultTiebreaks } from '../utils/tournamentSettings';
 import { deleteMatching, deleteWithReason } from '../utils/softDelete';
 import { drawStarted } from './redraw.controller';
@@ -119,11 +120,18 @@ import {
   clientHas, eventsOf, ENTER_AN_EVENT, ENTER_AS_PLAYERS, familyIds, sameSharedValue, rootTournamentId,
 } from '../utils/tournamentEvents';
 
+/** A tournament's entry code (P4 scale 0a: inserted through insertWithFreshCode — a clash tries a fresh one). */
 function generateEntryCode(): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let out = '';
-  for (let i = 0; i < 6; i++) out += chars[Math.floor(Math.random() * chars.length)];
-  return out;
+  return randomCode(6);
+}
+
+/**
+ * P4 scale 0a: events go in with one insert (all or nothing); a clash on any event's entry code
+ * (another tournament made at the same moment) tries the whole insert again with fresh codes.
+ */
+function insertEventRows(rows: Array<Record<string, unknown>>) {
+  return insertWithFreshCode<Array<Record<string, any>>>('entry_code', (i) => supabase.from('tournaments')
+    .insert(i === 0 ? rows : rows.map((r) => ({ ...r, entry_code: generateEntryCode() })), { defaultToNull: false }).select('*'));
 }
 
 // POST /tournaments — Premium required (Change #6)
@@ -579,12 +587,13 @@ export async function createTournament(req: Request, res: Response) {
     const made = await firstTry();
     if (made) return res.json({ tournament: made, replayed: true });
 
-    const entry_code = await freshEntryCode();
-    const { data: tournament, error } = await supabase
+    // P4 scale 0a: an entry-code clash (two made at once, or luck) is tried again with a fresh code.
+    const { data: tournament, error, busy } = await insertWithFreshCode<Record<string, any>>('entry_code', () => supabase
       .from('tournaments')
-      .insert({ ...built.row, entry_code, created_by: userId, ...(clientKey ? { client_key: clientKey } : {}) })
+      .insert({ ...built.row, entry_code: generateEntryCode(), created_by: userId, ...(clientKey ? { client_key: clientKey } : {}) })
       .select('*')
-      .single();
+      .single());
+    if (busy) return res.status(503).json(CODE_BUSY);
     if (error && clientKey && isUniqueClash(error)) {
       const same = await firstTry();
       if (same) return res.json({ tournament: same, replayed: true });
@@ -609,11 +618,12 @@ export async function createTournament(req: Request, res: Response) {
       if ('refusal' in made) return res.status(400).json(made.refusal);
       // N-R7-104: one insert for every event; a key one event leaves out (e.g. qualifiers_per_group
       // set on the groups event only) takes the column default, not NULL.
-      const { data: eventRows, error: evErr } = await supabase.from('tournaments').insert(made.rows, { defaultToNull: false }).select('*');
+      const { data: eventRows, error: evErr, busy: evBusy } = await insertEventRows(made.rows);
       if (evErr || !eventRows) {
         // All or nothing: an event that won't insert takes the parent with it.
         await supabase.from('tournaments').delete().eq('id', tournament.id);
         if ((evErr as { code?: string } | null)?.code === '23514') return res.status(409).json({ error: 'A tournament can’t have more than 100 events yet. Try again later.', code: 'EVENTS_LIMIT_DB' });
+        if (evBusy) return res.status(503).json(CODE_BUSY);
         return res.status(500).json({ error: sanitizeError(evErr) || 'Failed to create the events' });
       }
       const sorted = [...(eventRows as Array<Record<string, any>>)].sort((a, b) => (a.event_order ?? 0) - (b.event_order ?? 0));
@@ -650,7 +660,8 @@ export async function addEvents(req: Request, res: Response) {
     const next = have.reduce((m, e) => Math.max(m, (e.event_order ?? -1) + 1), 0);
     const made = await eventRowsFor(parent as Record<string, any>, events, next);
     if ('refusal' in made) return res.status(400).json(made.refusal);
-    const { data: rows, error } = await supabase.from('tournaments').insert(made.rows, { defaultToNull: false }).select('*'); // N-R7-104
+    const { data: rows, error, busy } = await insertEventRows(made.rows); // N-R7-104; P4 scale 0a
+    if (busy) return res.status(503).json(CODE_BUSY);
     // Until migration 123 is applied the database refuses more than 100 events (no app cap).
     if ((error as { code?: string } | null)?.code === '23514') return res.status(409).json({ error: 'This tournament can’t take more events yet. Try again later.', code: 'EVENTS_LIMIT_DB' });
     if (error || !rows) return res.status(500).json({ error: sanitizeError(error) || 'Failed to add the events' });
@@ -1845,7 +1856,7 @@ export async function replaceWithdrawnTeam(req: Request, res: Response) {
       const bad = pt ? await playersRefusal(pt, newPlayers, { asOrganiser: true, replacement: true }) : { status: 404, body: { error: 'Tournament not found', code: 'NOT_FOUND' } };
       if (bad) return res.status(bad.status).json(bad.body);
       const made = await makeEntryTeam(tournament as { sport_id: string | null }, newPlayers, userId);
-      if (!made.team) return res.status(500).json({ error: made.error ?? 'Couldn’t make the entry.' });
+      if (!made.team) return made.busy ? res.status(503).json(CODE_BUSY) : res.status(500).json({ error: made.error ?? 'Couldn’t make the entry.' });
       madeTeam = made.team.id; team_id = made.team.id;
     }
     const refusal = await entryRefusal(tournament as EntryTournament, team_id!, { capCounts: ['approved'], deadline: false, overlap: false, replacement: true });

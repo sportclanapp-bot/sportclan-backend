@@ -34,7 +34,9 @@ describe('email + password ride on the phone signup as extras', () => {
   const a = code('controllers/auth.controller.ts');
 
   it('register accepts an optional password and hashes it', () => {
-    expect(a).toMatch(/password_hash: password \? await bcrypt\.hash\(password, 10\) : null/);
+    // P4 scale 0a: hashed once before the insert (which may be tried again with a fresh referral code).
+    expect(a).toMatch(/const passwordHash = password \? await bcrypt\.hash\(password, 10\) : null;/);
+    expect(a).toMatch(/password_hash: passwordHash,/);
   });
 
   it('a short password is refused, an absent one is fine', () => {

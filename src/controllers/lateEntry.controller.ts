@@ -15,6 +15,7 @@ import { isTournamentOrganiser } from '../utils/tournamentAuth';
 import { supabase } from '../utils/supabase';
 import { redraw } from './redraw.controller';
 import { directAddTeam, entryCheck, fitLateTeam, generateFixtures } from './tournaments.controller';
+import { CODE_BUSY } from '../utils/uniqueCode';
 import { addPlayersEntry, closePairInvites, loadTournament as loadPairTournament, makeEntryTeam, playersRefusal } from './pairEntries.controller';
 import { isBlockedBetween } from '../utils/blocks';
 
@@ -86,7 +87,7 @@ async function latePlayers(req: Request, res: Response, id: string, userId: stri
     return res.json({ entry: added.body?.entry ?? null, drawn: true });
   }
   const made = await makeEntryTeam(pt, ids, userId);
-  if (!made.team) return res.status(500).json({ error: made.error ?? 'Couldn’t make the entry.' });
+  if (!made.team) return made.busy ? res.status(503).json(CODE_BUSY) : res.status(500).json({ error: made.error ?? 'Couldn’t make the entry.' });
   let fit: { status: number; body: Record<string, unknown> } | null = null;
   try { fit = await fitLateTeam(id, made.team.id, userId); } finally {
     // refused (no bye, no room, the draw started meanwhile) — or it failed outright: the hidden entry made for it is taken back

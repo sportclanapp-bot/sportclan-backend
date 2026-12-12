@@ -218,6 +218,8 @@ export async function bulkPlayers(req: Request, res: Response) {
       }),
     ]);
     const blockedWithTeam = (pid: string) => blocks.has(pid);
+    // SEC-W-1: requests already waiting for the captain (anyone's), so a paste again asks nothing twice
+    const pendingAsk = new Set(manager || !foundIds.length ? [] : (await selectAllIn<{ user_id: string }>(foundIds, (c, f, to) => supabase.from('team_join_requests').select('user_id').eq('team_id', teamId).eq('status', 'pending').in('user_id', c).order('user_id').range(f, to))).map((r) => r.user_id));
     const out: Line[] = []; const seen = new Set<string>();
     for (const l of lines) {
       const [nameIn, rawPhone] = l.fields;
@@ -236,20 +238,49 @@ export async function bulkPlayers(req: Request, res: Response) {
       if (blockedWithTeam(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'You can’t add this person.', player: u, ...k }); continue; }
       if (limited.has(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'This player can’t be added yet.', player: u, ...k }); continue; }
       if (otherMembers.has(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: `Plays for ${otherMembers.get(u.id)} in the same tournament.`, player: u, ...k }); continue; }
-      out.push({ n: l.n, raw: l.raw, status: 'add', player: u, ...k });
+      // Phase 5 security SEC-W-1 (S-2): an organiser who doesn't run the team no longer adds accounts to it — each
+      // becomes a request its captain / co-captain approves (typed guest names elsewhere are unchanged).
+      if (!manager && pendingAsk.has(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'already_requested', player: u, ...k }); continue; }
+      out.push({ n: l.n, raw: l.raw, status: manager ? 'add' : 'request', player: u, ...k });
     }
     // SEC-W-1: a private team's join code only to the people who run it
     const code = manager || (team as { is_public?: boolean | null }).is_public !== false ? team.join_code ?? null : null;
     if (!req.body?.apply) return res.json({ lines: shown(out), code });
-    let added = 0;
+    let added = 0; let requested = 0;
     for (const l of out.filter((x) => x.status === 'add')) {
       const { error } = await supabase.from('team_members').insert({ team_id: teamId, user_id: l.player!.id, role: 'player' });
       if (error) { l.status = 'error'; l.error = 'Couldn’t add them. Try again.'; continue; }
       l.status = 'added'; added++;
     }
+    // SEC-W-1: the organiser's suggestions wait for the captain (team_join_requests, proposed_by = the organiser)
+    const asked: string[] = [];
+    for (const l of out.filter((x) => x.status === 'request')) {
+      const pid = l.player!.id;
+      const { data: prior } = await supabase.from('team_join_requests').select('id, status').eq('team_id', teamId).eq('user_id', pid).maybeSingle();
+      const now = new Date().toISOString();
+      const { error } = prior
+        ? await supabase.from('team_join_requests').update({ status: 'pending', proposed_by: userId, requested_at: now, decided_by: null, decided_at: null }).eq('id', (prior as { id: string }).id)
+        : await supabase.from('team_join_requests').insert({ team_id: teamId, user_id: pid, status: 'pending', proposed_by: userId });
+      if (error) { l.status = 'error'; l.error = 'Couldn’t send the request. Try again.'; continue; }
+      l.status = 'requested'; requested++; asked.push(pid);
+    }
+    if (asked.length) {
+      try {
+        const { data: mgrs } = await supabase.from('team_members').select('user_id').eq('team_id', teamId).in('role', ['captain', 'vice_captain']);
+        const mgrIds = ((mgrs ?? []) as Array<{ user_id: string }>).map((m) => m.user_id).filter((x) => x !== userId);
+        const { data: me } = await supabase.from('users').select('name').eq('id', userId).maybeSingle();
+        const by = (me as { name?: string } | null)?.name ?? 'An organiser';
+        for (const pid of asked) {
+          const line = out.find((x) => x.player?.id === pid);
+          await notifyUsers(mgrIds, { type: 'team_join_requested', title: 'Player suggested for your team',
+            body: `${by} (a tournament organiser) asks to add ${line?.player?.name ?? 'a player'} to ${team.name ?? 'your team'}. Approve or decline under Join requests.`,
+            data: { teamId, requesterId: pid, proposedBy: userId } }, { actorId: userId });
+        }
+      } catch { /* best effort */ }
+    }
     const addedIds = out.filter((l) => l.status === 'added').map((l) => l.player!.id);
     if (addedIds.length) try { await notifyUsers(addedIds, { type: 'team_member_added', title: 'Added to a team', body: `You’re in ${team.name ?? 'a team'}.`, data: { teamId } }, { actorId: userId }); } catch { /* best effort */ }
-    return res.json({ lines: shown(out), added, code });
+    return res.json({ lines: shown(out), added, requested, code });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }

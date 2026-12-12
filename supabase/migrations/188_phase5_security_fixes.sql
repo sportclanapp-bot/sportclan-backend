@@ -26,3 +26,7 @@ ALTER TABLE public.parental_consents ADD CONSTRAINT parental_consents_status_che
   CHECK (status IN ('pending', 'approved', 'withdrawn', 'declined'));
 ALTER TABLE public.parental_consent_events ADD CONSTRAINT parental_consent_events_action_check
   CHECK (action IN ('requested', 'approved', 'withdrawn', 'declined'));
+
+-- SEC-W-1 (S-2): an organiser who doesn't run a team no longer adds accounts to it in bulk — each is a join
+-- request the captain / co-captain approves, marked with who suggested it (null = the player asked themselves).
+ALTER TABLE public.team_join_requests ADD COLUMN IF NOT EXISTS proposed_by uuid REFERENCES public.users(id) ON DELETE SET NULL;

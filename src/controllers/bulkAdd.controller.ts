@@ -246,7 +246,7 @@ export async function bulkPlayers(req: Request, res: Response) {
       const f = found.get(phone) ?? null;
       if (!f) { out.push({ n: l.n, raw: l.raw, status: 'not_on_sportclan', phone, team_name: nameIn || undefined }); continue; }
       const u = { id: f.id, name: f.name };
-      const k = { _known: f.known };
+      const k = { _known: f.known, ...(f.known ? {} : { team_name: nameIn || undefined }) }; // SEC-W-2: an unknown account is shown by the name typed
       if (members.has(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'already_member', player: u, ...k }); continue; }
       if (!manager && u.id === userId) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'Only the team’s captain can add you to this team.', player: u, ...k }); continue; }
       if (banned.has(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'The team’s captain removed this player — only the captain can add them back.', player: u, ...k }); continue; }

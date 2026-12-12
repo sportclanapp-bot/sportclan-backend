@@ -74,7 +74,7 @@ test('can’t be found by this caller → "can’t be added by phone", the same 
 test('an account the caller doesn’t know: "on SportClan", no id, no name; one they follow or play with: named', async () => {
   const b = await preview(CAPTAIN);
   const s = line(b, STRANGER);
-  expect(s).toEqual(expect.objectContaining({ status: 'add', on_sportclan: true, player: null }));
+  expect(s).toEqual(expect.objectContaining({ status: 'add', on_sportclan: true, player: null, team_name: 'x' })); // the name as typed
   expect(JSON.stringify(s)).not.toContain('Stranger Sam');
   expect(JSON.stringify(s)).not.toContain(STRANGER);
   expect(line(b, FRIEND).player).toEqual({ id: FRIEND, name: 'Friend Fia' });

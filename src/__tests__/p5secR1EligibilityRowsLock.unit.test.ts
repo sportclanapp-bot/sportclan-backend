@@ -45,9 +45,13 @@ const run = async (fn: any, userId: string, body: object = {}) => {
 const ev = () => db.t('tournaments').find((t) => t.id === EV)! as { id: string; settings: Record<string, unknown>; start_date: string };
 const dobOf = (u: string) => (db.t('users').find((x: any) => x.id === u) as any)?.dob;
 
-test('PROBE R1: a confirmation made while the stamp fails still locks the limits and the age-on day', async () => {
+test('PROBE R1: a confirmation row locks the limits even when the stamp never landed', async () => {
   db = mkDb();
-  await recordFit(ev(), KID, null, dobOf); // Kiran's own check passed: her record
+  // re-audit round 8 B2 (SEC-W-3m): with the stamp failing, her record is no longer made at all (the day isn't held)
+  expect(await recordFit(ev(), KID, null, dobOf)).toBe(false);
+  expect(db.t('tournament_invites')).toEqual([]);
+  // a confirmation row that exists (made before this round, or with the stamp since cleared) still holds the lock
+  db.t('tournament_invites').push({ id: 'i0', kind: 'eligibility', tournament_id: EV, user_id: KID, invited_by: KID, status: 'accepted', options: null });
   expect(ev().settings.eligibilityLockedAt).toBeUndefined(); // the stamp never landed
   expect(await eligibilityLocked(ev())).toBe(true);
   const edit = await run(updateTournament, ORG, { settings: { category: { underAge: 14 } } });
@@ -74,8 +78,8 @@ test('the lock is written before the record', async () => {
   const realFrom = db.client.from;
   (db.client as any).from = (t: string) => { if (t === 'tournament_invites') order.push('record'); if (t === 'tournaments') order.push('lock'); return realFrom(t); };
   const sk = jest.requireMock('../utils/settingsKeys') as { writeSettings: jest.Mock };
-  sk.writeSettings.mockImplementationOnce(async () => { order.push('lock'); throw new Error('x'); });
-  await recordFit({ ...ev() }, KID, null, dobOf);
+  sk.writeSettings.mockImplementationOnce(async () => { order.push('lock'); return { ok: true, settings: {}, row: { id: EV } }; });
+  expect(await recordFit({ ...ev() }, KID, null, dobOf)).toBe(true);
   expect(order.indexOf('lock')).toBeGreaterThanOrEqual(0);
   expect(order.lastIndexOf('lock')).toBeLessThan(order.lastIndexOf('record'));
 });

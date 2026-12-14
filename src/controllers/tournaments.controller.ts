@@ -98,7 +98,7 @@ import { possessive } from '../utils/possessive';
 import { TOURNAMENT_STATUSES, ALL_LIST_ORDER, bucketSlices, listStatusFilter, tournamentNameRefusal, tournamentDetailsRefusal } from '../utils/tournamentRules';
 import { entryCategory } from '../utils/tournamentSettings'; // CH-5 B
 import { typedBandRating, typedDrawRatings } from '../utils/boardFederation'; // CH-5 B
-import { noteOrganiserCheck, eligibilityLocked, fitConfirmed, recordFit, askToConfirmFit, lockEligibility, fitPair, fitRecords, fitFor } from '../utils/eligibilityLock';
+import { noteOrganiserCheck, eligibilityLocked, fitConfirmed, recordFit, askToConfirmFit, lockEligibility, fitPair, fitRecords, fitFor, ageDayToFreeze, freezeAgeDay } from '../utils/eligibilityLock';
 import { createInvite, teamManagers, tournamentName, personName } from '../utils/tournamentInvites'; // SEC-W-8
 import { hasAgeRule, ageReferenceDate, ageReferenceYmd, confirmFitWords } from '../utils/tournamentSettings';
 import { settingsRefusal, storedSettings, settingsOf, tiebreakRefusal, storedTiebreaks, changedDrawKey, categoryProblem, eligibilityChanged, ELIGIBILITY_LOCKED, swissCreateRefusal, ladderCreateRefusal, swissRoundsProblem, tableInputs, withdrawnRule, deletedWithdrawn, pointsAdjustMap, pointAdjustRefusal, playoffsOn, playoffsDrawn, playoffName, amateurDeclarationRefusal, waitlistOn } from '../utils/tournamentSettings';
@@ -2955,12 +2955,18 @@ export async function updateTournament(req: Request, res: Response) {
     // in between makes it miss: 409, never a silent overwrite).
     let data: Record<string, any> | null = null;
     let error: unknown = null;
+    // SEC-W-3m (re-audit round 8 B2): a tournament's start date moves its events' too (shared details) — each locked,
+    // age-limited event has its day frozen first, from the date it has now; one that can't be frozen stops the edit.
+    if ((fam as { is_parent?: boolean }).is_parent && 'start_date' in update && String(update.start_date ?? '').slice(0, 10) !== String((tournament as { start_date?: string | null }).start_date ?? '').slice(0, 10)) {
+      const evs = await selectAll<{ id: string; settings: unknown; start_date: string | null }>((f, t) => supabase.from('tournaments').select('id, settings, start_date').eq('parent_id', String(id)).order('id').range(f, t));
+      for (const ev of evs) if (!(await freezeAgeDay(ev))) return res.status(503).json({ error: 'That didn’t go through just now — try again.', code: 'TRY_AGAIN' });
+    }
     // SEC-W-3b (audit B1): ages are counted on a date frozen with the limits — the start date can still move, but once
     // the limits are locked it no longer moves the age limit (moving it a day at a time read a private birth date).
     if ('start_date' in update && String(update.start_date ?? '').slice(0, 10) !== String((tournament as { start_date?: string | null }).start_date ?? '').slice(0, 10)) {
-      const s0 = settingsOf(tournament as { settings?: unknown });
-      if (!s0.eligibilityAgeOn && hasAgeRule(s0.category) && (await eligibilityLocked({ id: String(id), settings: s0 }))) {
-        const frozen = ageReferenceYmd(tournament as { start_date?: string | null; settings?: unknown });
+      // SEC-W-3m (re-audit round 8 B2): the one rule every start-date writer uses (ageDayToFreeze)
+      const frozen = await ageDayToFreeze({ id: String(id), settings: (tournament as { settings?: unknown }).settings, start_date: (tournament as { start_date?: string | null }).start_date ?? null });
+      if (frozen) {
         const prev = buildSettings;
         buildSettings = (c) => { const b = prev ? prev(c) : c; return b.eligibilityAgeOn ? b : { ...b, eligibilityAgeOn: frozen }; };
         if (!('settings' in update)) update.settings = undefined; // written through writeSettings (the stored settings, rebuilt)

@@ -151,7 +151,8 @@ async function confirmFit(inv: Invite, userId: string): Promise<{ status: number
   }
   const why = categoryProblem(category, players, ageReferenceDate(t as { start_date?: string | null; settings?: unknown }));
   if (why) return { status: 400, body: { error: why, code: 'CATEGORY' } }; // their own birth date: the reason, to them alone
-  await lockEligibility(t as { id: string; settings?: unknown; start_date?: string | null }); // the limits and their date stay as confirmed
+  // the limits and their date stay as confirmed — SEC-W-3m (re-audit round 8 B2): not stamped, nothing is done
+  if (!(await lockEligibility(t as { id: string; settings?: unknown; start_date?: string | null }))) return { status: 503, body: { error: 'That didn’t go through just now — try again.', code: 'TRY_AGAIN' } };
   // SEC-W-3c: this pair confirmed by them, as the partner's birth date is now (changed, they're asked again).
   // Re-audit round 8 B1 (SEC-W-3l): every confirm is recorded with her own birth date's fingerprint (the accepted ask
   // itself no longer counts — it said nothing of which date it was made on). Not recorded → nothing done, try again.

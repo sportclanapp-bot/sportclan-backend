@@ -26,15 +26,38 @@ import { selectAll } from './selectAll';
 
 type LockTarget = { id: string; settings?: unknown; start_date?: string | null };
 
-/** Stamp the lock (once) and freeze the age reference date with it. Best effort: a failed write never fails the check that asked for it. */
-export async function lockEligibility(tournament: LockTarget | string): Promise<void> {
+/** Stamp the lock (once) and freeze the age reference date with it. Never throws; a failed write never fails a check
+ *  that only notes it. Re-audit round 8 B2 (SEC-W-3m): returns whether the stamp — the lock AND the age-on day — is in
+ *  place. The rows (R1) held the lock when this write failed, but nothing held the DAY: a confirmation made then let a
+ *  later start-date move (a postponement) re-read her private date on a day the organiser chose. A confirmation, an ask
+ *  and a confirm's record are now made only when this returns true (`recordFit`, `askToConfirmFit`, `confirmFit`). */
+export async function lockEligibility(tournament: LockTarget | string): Promise<boolean> {
   try {
     const t = typeof tournament === 'string' ? await loadLockTarget(tournament) : tournament;
-    if (!t) return;
+    if (!t) return false;
     const at = new Date().toISOString();
-    await writeSettings(t.id, (cur) => (cur.eligibilityLockedAt && cur.eligibilityAgeOn ? null
+    const w = await writeSettings(t.id, (cur) => (cur.eligibilityLockedAt && cur.eligibilityAgeOn ? null
       : { ...cur, eligibilityLockedAt: cur.eligibilityLockedAt ?? at, eligibilityAgeOn: cur.eligibilityAgeOn ?? ageReferenceYmd({ start_date: t.start_date ?? null, settings: cur }) }));
-  } catch { /* best effort */ }
+    return w.ok || w.reason === 'declined'; // declined: both were stamped already
+  } catch { return false; }
+}
+
+/** SEC-W-3m: before an event's start date moves (an edit, a postponement, its tournament's shared dates) — the day ages
+ *  are counted on, frozen from the start date it has NOW, when the event is locked and age-limited but the day isn't
+ *  stamped; null when nothing needs freezing. One rule for every start-date writer. */
+export async function ageDayToFreeze(t: LockTarget): Promise<string | null> {
+  const s = settingsOf(t);
+  if (s.eligibilityAgeOn || !hasAgeRule(s.category)) return null;
+  if (!(await eligibilityLocked(t))) return null;
+  return ageReferenceYmd(t);
+}
+/** SEC-W-3m: freeze it as its own write (a writer that can't fold it into the move's own write). False: it had to be
+ *  frozen and wasn't — the move must not go ahead. */
+export async function freezeAgeDay(t: LockTarget): Promise<boolean> {
+  try {
+    if (!(await ageDayToFreeze(t))) return true;
+  } catch { return false; }
+  return lockEligibility(t);
 }
 async function loadLockTarget(id: string): Promise<LockTarget | null> {
   const { data } = await supabase.from('tournaments').select('id, settings, start_date').eq('id', id).maybeSingle();
@@ -149,7 +172,8 @@ export async function recordFit(tournament: LockTarget, userId: string, pair: st
   try {
     if ((await fitConfirmed(tournament.id, [userId], pair, dobOf)).has(userId)) return true;
     const dobs = pair ? Object.fromEntries(pair.filter((x) => x !== userId).map((o) => [o, dobPrint(tournament.id, o, dobOf(o))])) : null;
-    await lockEligibility(tournament); // R1: the lock first, then the record (which holds the lock too)
+    // R1: the lock first, then the record (which holds the lock too). SEC-W-3m: and the day — no record without it.
+    if (!(await lockEligibility(tournament))) return false;
     // SEC-W-3l: bound to her own birth date as this check read it — any change of it lapses the record
     const own = dobPrint(tournament.id, userId, dobOf(userId));
     const { error } = await supabase.from('tournament_invites').insert({ kind: 'eligibility', tournament_id: tournament.id, user_id: userId, invited_by: userId, status: 'accepted', decided_at: new Date().toISOString(), options: pair ? { own, pair, dobs } : { own } });
@@ -167,7 +191,8 @@ export type NotAsked = { status: number; body: { error: string; code: string } }
  *  "sent"; an invitation that couldn't be made (blocked, not saved) was dropped the same way. */
 const TRY_AGAIN: NotAsked = { status: 503, body: { error: 'That didn’t go through just now — try again.', code: 'TRY_AGAIN' } };
 export async function askToConfirmFit(tournament: LockTarget & { name?: string | null }, userIds: string[], invitedBy: string, replay?: Record<string, unknown>, pair?: string[] | null): Promise<NotAsked | null> {
-  await lockEligibility(tournament); // the limits and the reference date stay as they were asked about
+  // the limits and the reference date stay as they were asked about — SEC-W-3m: not stamped, nobody is asked
+  if (!(await lockEligibility(tournament))) return TRY_AGAIN;
   const { data: me } = await supabase.from('users').select('name').eq('id', invitedBy).maybeSingle();
   const by = (me as { name?: string | null } | null)?.name ?? 'Someone';
   for (const u of [...new Set(userIds)]) {

@@ -25,7 +25,7 @@ import { selectAllIn } from '../utils/selectAll';
 import { isUuid } from '../utils/uuid';
 import { isBlockedBetween, blockedUserIds } from '../utils/blocks';
 import { IN_CHUNK } from '../utils/inChunks';
-import { limitedAmong } from '../utils/parentalConsent';
+import { limitedAmong, CANT_ADD_YET } from '../utils/parentalConsent';
 import { addPlayersEntry, loadTournament, playersRefusal, entryTeamName, enteredPlayers, isConfirmFit } from './pairEntries.controller';
 import { ENTER_AN_EVENT } from '../utils/tournamentEvents';
 import { entryCategory, hasAgeRule, settingsOf } from '../utils/tournamentSettings';
@@ -258,8 +258,10 @@ export async function bulkPlayers(req: Request, res: Response) {
       if (members.has(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'already_member', player: u, ...k }); continue; }
       if (!manager && u.id === userId) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'Only the team’s captain can add you to this team.', player: u, ...k }); continue; }
       if (banned.has(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'The team’s captain removed this player — only the captain can add them back.', player: u, ...k }); continue; }
-      if (blockedWithTeam(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'You can’t add this person.', player: u, ...k }); continue; }
-      if (limited.has(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'This player can’t be added yet.', player: u, ...k }); continue; }
+      // re-audit round 10 N10-6: the same line as a player who can't be added yet — it no longer tells a captain who
+      // knows the player that a block exists with someone on his team
+      if (blockedWithTeam(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: CANT_ADD_YET.error, player: u, ...k }); continue; }
+      if (limited.has(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: CANT_ADD_YET.error, player: u, ...k }); continue; }
       if (otherMembers.has(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: `Plays for ${otherMembers.get(u.id)} in the same tournament.`, player: u, ...k }); continue; }
       // Phase 5 security SEC-W-1 (S-2): an organiser who doesn't run the team no longer adds accounts to it — each
       // becomes a request its captain / co-captain approves (typed guest names elsewhere are unchanged).

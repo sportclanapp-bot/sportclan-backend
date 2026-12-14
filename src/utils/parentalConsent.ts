@@ -170,6 +170,14 @@ export async function refuseLimitedMinor(req: Request, res: Response, next: Next
   return next();
 }
 
+/**
+ * One refusal for "this player can't be put in" — a PD-5 limited minor, and (re-audit round 10 N10-6) a captain's add or
+ * approval of someone blocked either way with a team member: the same status, words and code, so a captain who knows
+ * the player can't tell a block from a limited minor (the block line used to say "You can’t add this person." /
+ * "… a block exists with a team member.", telling him a block existed with someone on his team).
+ */
+export const CANT_ADD_YET = { error: 'This player can’t be added yet.', code: 'USER_NEEDS_PARENT_APPROVAL' } as const;
+
 /** Route guard: the user(s) named in the body (a DM, a group / team member) may not be pulled in while limited. */
 export function refuseLimitedTarget(...fields: string[]) {
   return async (req: Request, res: Response, next: NextFunction) => {
@@ -185,7 +193,7 @@ export function refuseLimitedTarget(...fields: string[]) {
     if (others.length === 0) return next();
     try {
       if ((await limitedAmong(others)).size > 0) {
-        return res.status(403).json({ error: 'This player can’t be added yet.', code: 'USER_NEEDS_PARENT_APPROVAL' });
+        return res.status(403).json(CANT_ADD_YET);
       }
     } catch {
       // Re-audit N3-b: a failed read is not "no limited child" — the one action waits (it went ahead before: a DM, a

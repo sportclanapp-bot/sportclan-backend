@@ -161,7 +161,7 @@ describe('group add (SC-96s, a7f0fe6)', () => {
         : { data: [{ user_id: ME }, { user_id: OTHER }] }),
     };
     const r = await call(addMember, { params: { id: POST }, body: { user_id: THEM } });
-    expect([r.statusCode, r.body.code]).toEqual([403, 'BLOCKED_FROM_GROUP']);
+    expect([r.statusCode, r.body.code]).toEqual([403, 'USER_NEEDS_PARENT_APPROVAL']); // re-audit round 10 N10-6: no word of a block
     expect(mockWrites).toEqual([]);
   });
 });

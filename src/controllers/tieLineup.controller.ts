@@ -310,6 +310,13 @@ export async function setTieLineup(req: Request, res: Response) {
         if (why) return res.status(409).json({ error: why, code: 'TOO_FEW_PLAYERS', min_players: need });
       }
     }
+    // F-1c (the tie's analogue, round-4 class sweep): replayed from a confirm, its ask is claimed by compare-and-set
+    // before anything is written — an order set again meanwhile (which cancels the waiting asks) wins; this replay
+    // writes nothing (it used to cancel the new order's asks and save the old order over it)
+    if (fit.fitAsk) {
+      const { data: claimed } = await supabase.from('tie_fit_asks').update({ status: 'accepted', decided_at: new Date().toISOString() }).eq('id', fit.fitAsk).eq('status', 'pending').select('id');
+      if (!((claimed ?? []) as unknown[]).length) return res.status(409).json({ error: 'This request was already answered, or the order was set again.', code: 'ASK_CLOSED' });
+    }
     // SEC-W-3d: players to confirm the pairing first — nothing is saved; the same answer whatever their ages
     if (toAsk.size) {
       const { data: us } = await supabase.from('users').select('id, name, username').in('id', [...toAsk.keys(), userId]);
@@ -460,11 +467,15 @@ export async function answerTieFit(req: Request, res: Response) {
     }
     const body = Object.fromEntries(Object.entries(ask.request ?? {}).filter(([, v]) => v != null));
     const r = await invokeController<{ ok?: boolean; confirm_fit?: boolean; error?: string }>(setTieLineup, { userId: ask.asked_by, params: { id }, body, internal: { fitActor: userId, fitAsk: ask.id, fitAgeOn: ask.detail.age_on, fitDobs: Object.fromEntries(snap) } });
-    if (r.status !== 200) return res.status(r.status).json(r.body); // their own check: the reason to them alone, the ask stays
+    if (r.status !== 200) {
+      // a write that failed after the replay claimed the ask: it waits again (F-1c), so she can try again
+      if (r.status >= 500) await supabase.from('tie_fit_asks').update({ status: 'pending', decided_at: null }).eq('id', ask.id).eq('status', 'accepted');
+      return res.status(r.status).json(r.body); // their own check: the reason to them alone, the ask stays
+    }
     // their consent holds for this order while their partners' birth dates — and their own (SEC-W-3e) — are the ones
     // this check ran on (SEC-W-3f: the same read, not a later one)
     const dobs = Object.fromEntries([...partners, userId].map((p) => [p, dobPrint(id, p, snap.get(p) ?? null)]));
-    await supabase.from('tie_fit_asks').update({ status: 'accepted', decided_at: now, detail: { ...(ask.detail ?? {}), dobs } }).eq('id', ask.id).eq('status', 'pending');
+    await supabase.from('tie_fit_asks').update({ status: 'accepted', decided_at: now, detail: { ...(ask.detail ?? {}), dobs } }).eq('id', ask.id).eq('status', 'accepted'); // claimed by the replay (F-1c)
     const saved = !r.body?.confirm_fit;
     if (saved) {
       try {

@@ -50,6 +50,17 @@ test('M1 (aud8): a limited minor does not appear by itself on the 18th birthday 
   expect(await targetUserHidden(K, V)).toBe(false);
 });
 
+test('M1 as the auditor wrote it (no sign-up time in the read): still no flip — an unknown sign-up time fails closed', async () => {
+  db = fakeDb({
+    users: [{ id: K, name: 'K', dob: '2008-12-20', show_dob: false, deleted_at: null }, { id: V, name: 'V', dob: '1980-01-01', show_dob: true, deleted_at: null }],
+    parental_consents: [], parental_consent_events: [], blocks: [], user_blocks: [],
+  });
+  const out: string[] = [];
+  for (const day of ['2026-12-18', '2026-12-19', '2026-12-20', '2026-12-21']) { at(day); out.push(`${day}:${(await targetUserHidden(K, V)) ? 'hidden' : 'SHOWN'}`); }
+  expect(out.join(' ')).toBe('2026-12-18:hidden 2026-12-19:hidden 2026-12-20:hidden 2026-12-21:hidden');
+  expect(await targetUserHidden(V, K)).toBe(false); // an adult long before any account: not held
+});
+
 test('"I\'m 18 now" before 18 is refused; for someone never limited it changes nothing', async () => {
   db = fakeDb({
     users: [{ id: K, name: 'K', dob: '2008-12-20', created_at: '2025-06-01T10:00:00Z', deleted_at: null }, { id: A, name: 'A', dob: '1990-01-01', created_at: '2025-06-01T10:00:00Z', deleted_at: null }],

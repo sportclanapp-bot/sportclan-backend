@@ -55,10 +55,12 @@ export function isMinorDob(dob: unknown, now: Date = new Date()): boolean {
 }
 
 /** Re-audit round 8 N3: under 18 on the day the account was made (India's date) — so the limits applied to them on
- *  SportClan. An unknown sign-up time: not (users.created_at is NOT NULL DEFAULT now()). */
+ *  SportClan. An unknown sign-up time (users.created_at is NOT NULL DEFAULT now(), so only a partial read) fails
+ *  closed: counted from before any account existed (SIGNUP_FLOOR), so anyone 18 since then is held, never flipped. */
+export const SIGNUP_FLOOR = '2024-01-01T00:00:00Z';
 export function minorAtSignup(dob: unknown, createdAt: unknown): boolean {
-  if (typeof createdAt !== 'string' || !Number.isFinite(Date.parse(createdAt))) return false;
-  const age = ageOnDay(dob, indiaToday(new Date(createdAt)));
+  const at = typeof createdAt === 'string' && Number.isFinite(Date.parse(createdAt)) ? createdAt : SIGNUP_FLOOR;
+  const age = ageOnDay(dob, indiaToday(new Date(at)));
   return age != null && age < ADULT_AGE;
 }
 

@@ -15,7 +15,10 @@ import { selectAll, selectAllIn } from './selectAll';
 /** How long a closed ask keeps its snapshot (a crossing's put-back reads it in the same request). */
 export const SNAPSHOT_KEEP_MS = 60 * 60 * 1000;
 
-/** At account deletion (and again at the purge): the person's birth-date requests go, and their waiting tie asks end. */
+/** At account deletion (and again at the purge): the person's birth-date requests go, and their waiting tie asks end.
+ *  Re-audit round 8 N4: and every birth-date fingerprint of theirs is blanked — in their own records and asks (`own`,
+ *  `asked_dob`, `dobs`) and as a partner in someone else's (`dobs[their id]`): date-equivalent data, kept for nothing
+ *  once the account is gone (a record missing a fingerprint simply counts as lapsed). */
 export async function eraseDobTraces(userId: string): Promise<void> {
   const { error } = await supabase.from('dob_change_requests').delete().eq('user_id', userId);
   if (error) throw new Error('eraseDobTraces: dob requests not erased');
@@ -24,6 +27,36 @@ export async function eraseDobTraces(userId: string): Promise<void> {
     const { error: aErr } = await supabase.from('tie_fit_asks').update({ status: 'cancelled', decided_at: now }).eq(col, userId).eq('status', 'pending');
     if (aErr) throw new Error('eraseDobTraces: asks not ended');
   }
+  await erasePrints(userId);
+}
+
+type PrintRow = { id: string; json: Record<string, unknown> | null };
+/** strip `keys` and the person's entry in `dobs` from one json column of these rows (only rows that change are written) */
+async function stripPrints(table: 'tournament_invites' | 'tie_fit_asks', col: 'options' | 'detail', rows: PrintRow[], userId: string, keys: string[]): Promise<void> {
+  for (const r of rows) {
+    const j = { ...(r.json ?? {}) };
+    let changed = false;
+    for (const k of keys) if (k in j) { delete j[k]; changed = true; }
+    const dobs = j.dobs;
+    if (dobs && typeof dobs === 'object' && !Array.isArray(dobs) && userId in (dobs as Record<string, unknown>)) {
+      const { [userId]: _gone, ...rest } = dobs as Record<string, unknown>; void _gone;
+      j.dobs = rest; changed = true;
+    }
+    if (!changed) continue;
+    const { error } = await supabase.from(table).update({ [col]: j }).eq('id', r.id);
+    if (error) throw new Error('eraseDobTraces: fingerprints not erased');
+  }
+}
+async function erasePrints(userId: string): Promise<void> {
+  const page = async (table: 'tournament_invites' | 'tie_fit_asks', col: 'options' | 'detail', narrow: (q: any) => any): Promise<PrintRow[]> => // eslint-disable-line @typescript-eslint/no-explicit-any
+    (await selectAll<{ id: string } & Record<string, unknown>>((f, t) => narrow(supabase.from(table).select(`id, ${col}`)).order('id').range(f, t)))
+      .map((r) => ({ id: r.id, json: (r[col] ?? null) as Record<string, unknown> | null }));
+  // their own event records (own + partners' prints) and the records naming them as a partner
+  await stripPrints('tournament_invites', 'options', await page('tournament_invites', 'options', (q) => q.eq('kind', 'eligibility').eq('user_id', userId)), userId, ['own', 'dobs']);
+  await stripPrints('tournament_invites', 'options', await page('tournament_invites', 'options', (q) => q.eq('kind', 'eligibility').contains('options', { pair: [userId] })), userId, []);
+  // their own tie asks (asked_dob, dobs) and the asks naming them as a partner
+  await stripPrints('tie_fit_asks', 'detail', await page('tie_fit_asks', 'detail', (q) => q.eq('user_id', userId)), userId, ['asked_dob', 'dobs']);
+  await stripPrints('tie_fit_asks', 'detail', await page('tie_fit_asks', 'detail', (q) => q.contains('detail', { partners: [userId] })), userId, []);
 }
 
 type AskRow = { id: string; match_id: string; status: string; decided_at: string | null; detail: Record<string, unknown> | null };

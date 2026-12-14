@@ -40,6 +40,7 @@ import { expandPositions, letterSideOf, positionsOf, positionsProblem, tieTossOf
 import { setTrump, trumpsFor } from '../utils/tieTrumps';
 import { ageOn } from '../utils/tournamentSettings';
 import { notifyUsers } from '../utils/notify';
+import { invokeController } from '../utils/invokeController';
 import { matchSideLabels, matchSideTexts, sideTexts, UNNAMED_SIDE } from '../utils/matchNames';
 import { shortLineupRefusal } from '../utils/walkoverRules';
 import { fewestPlayersFor, tieOrderNeeds } from './squads.controller';
@@ -156,7 +157,14 @@ export async function getTieLineup(req: Request, res: Response) {
     // E64 final h: the toss / trump lines name registered teams too (a team match stores no names), never "Team A".
     const sideLabel = await matchSideLabels(m as never);
     const sideText = sideTexts(sideLabel);
+    // SEC-W-3d: the viewer's own waiting confirms (a pairing in a "pairs N+ combined" match) — theirs alone
+    const { data: myAsks } = m.status === 'scheduled' ? await supabase.from('tie_fit_asks').select('id, side, detail').eq('match_id', id).eq('user_id', userId).eq('status', 'pending') : { data: [] };
+    const asks = (myAsks ?? []) as Array<{ id: string; side: Side; detail: { rubbers?: string[]; partners?: string[] } | null }>;
+    const pIds = [...new Set(asks.flatMap((a) => a.detail?.partners ?? []))];
+    const { data: pUs } = pIds.length ? await supabase.from('users').select('id, name, username').in('id', pIds) : { data: [] };
+    const pName = new Map(((pUs ?? []) as Array<{ id: string; name: string | null; username: string | null }>).map((u) => [u.id, u.name || u.username || 'Player']));
     return res.json({
+      fit_asks: asks.map((a) => ({ id: a.id, side: a.side, rubbers: a.detail?.rubbers ?? [], partners: (a.detail?.partners ?? []).map((u) => pName.get(u) ?? 'Player') })),
       sport: (await getSport(m.sport_id))?.slug ?? null, // BD-6 review SF-6: the app links badminton's tie help by sport
       order,
       min_players: minP ? { A: tieOrderNeeds(spec, letterSideOf('A', toss), minP), B: tieOrderNeeds(spec, letterSideOf('B', toss), minP) } : null,
@@ -239,20 +247,44 @@ export async function setTieLineup(req: Request, res: Response) {
       if (tbad) return res.status(400).json({ error: tbad, code: 'BAD_TRUMP' });
     }
     // Stage 9 · T3: a match for pairs "90+" — the pair's combined age today.
+    // SEC-W-3d (re-audit B1-b, 14 Dec 2026): it read both birth dates (show_dob ignored) and answered "… add up to
+    // 52" — and a captain can put any account on their team, pair themself with it and subtract their own age. Now no
+    // refusal states a sum or anyone else's age or profile, and a birth date that isn't the setter's to read (private,
+    // or not on the profile) isn't checked by the setter: that player confirms the pairing themselves (tie_fit_asks) —
+    // the setter sees the same words whatever the ages, nothing is saved until they confirm, and their confirm replays
+    // this order with them as the one acting (the pair's check is theirs; its refusal goes to them alone).
+    const fit = (req as { internal?: { fitActor?: string; fitAsk?: string } }).internal ?? {};
+    const actor = fit.fitActor ?? userId;
+    const request = tieFitRequest(side, req.body);
     const aged = spec.rubbers.filter((r) => r.pairAgeMin != null);
+    const toAsk = new Map<string, { rubbers: string[]; partners: string[] }>(); // player → what they confirm
     if (aged.length) {
       const ids = [...new Set(aged.flatMap((r) => lineup[r.key] ?? []))];
-      const { data: us } = await supabase.from('users').select('id, name, username, dob').in('id', ids);
-      const user = new Map(((us ?? []) as Array<{ id: string; name: string | null; username: string | null; dob: string | null }>).map((u) => [u.id, u]));
+      const { data: us } = await supabase.from('users').select('id, name, username, dob, show_dob').in('id', ids);
+      const user = new Map(((us ?? []) as Array<{ id: string; name: string | null; username: string | null; dob: string | null; show_dob?: boolean | null }>).map((u) => [u.id, u]));
+      // replayed from a confirm: the players who confirmed this same order, and whoever set it, consented to its check
+      const confirmed = fit.fitActor ? await tieFitConfirmed(id, side, request) : new Set<string>();
       for (const r of aged) {
-        const pair = (lineup[r.key] ?? []).map((u) => user.get(u));
-        const ages = pair.map((u) => (u?.dob ? ageOn(u.dob, new Date()) : null));
+        const ids2 = lineup[r.key] ?? [];
+        const pair = ids2.map((u) => user.get(u));
         const nm = (i: number) => pair[i]?.name || pair[i]?.username || 'A player';
-        const missing = ages.findIndex((a) => a == null);
-        if (missing >= 0) return res.status(400).json({ error: `${nm(missing)}’s profile doesn’t list their date of birth, and ${r.label} is for pairs ${r.pairAgeMin}+ combined.`, code: 'PAIR_AGE' });
+        const mine = ids2.indexOf(actor);
+        if (mine >= 0 && !pair[mine]?.dob) return res.status(400).json({ error: `Your profile doesn’t list your date of birth, and ${r.label} is for pairs ${r.pairAgeMin}+ combined. Add it to your profile first.`, code: 'PAIR_AGE' });
+        const readable = (u: string, i: number) => u === actor || (!!pair[i]?.dob && (pair[i]?.show_dob === true || (!!fit.fitActor && (u === userId || confirmed.has(u)))));
+        const unread = ids2.filter((u, i) => !readable(u, i));
+        if (unread.length) {
+          for (const u of unread) {
+            const a = toAsk.get(u) ?? { rubbers: [], partners: [] };
+            a.rubbers.push(r.label); a.partners.push(...ids2.filter((x) => x !== u));
+            toAsk.set(u, a);
+          }
+          continue;
+        }
+        const ages = pair.map((u) => (u?.dob ? ageOn(u.dob, new Date()) : null));
         const sum = (ages[0] as number) + (ages[1] as number);
-        if (sum < (r.pairAgeMin as number)) return res.status(400).json({ error: `${r.label} is for pairs ${r.pairAgeMin}+ combined, and ${nm(0)} and ${nm(1)} add up to ${sum}.`, code: 'PAIR_AGE' });
+        if (sum < (r.pairAgeMin as number)) return res.status(400).json({ error: `${r.label} is for pairs ${r.pairAgeMin}+ combined, and ${nm(0)} and ${nm(1)} are under it together.`, code: 'PAIR_AGE' }); // Q15: no ages, no sum
       }
+      if (fit.fitActor && toAsk.has(userId)) return res.status(409).json({ error: 'This order can’t be checked now — ask whoever set it to set it again.', code: 'LINEUP_CHANGED' });
     }
     // E64 final F-44 (Dipak's decision 44 change, 1 Dec 2026): a tournament's fewest players holds for a team tie's
     // order too — the different players a side names across its matches (never more than its order can name).
@@ -266,6 +298,22 @@ export async function setTieLineup(req: Request, res: Response) {
         const why = shortLineupRefusal((side === 'A' ? nm.a : nm.b) ?? (side === 'A' ? m.team_a_name : m.team_b_name) ?? UNNAMED_SIDE[side], named, need);
         if (why) return res.status(409).json({ error: why, code: 'TOO_FEW_PLAYERS', min_players: need });
       }
+    }
+    // SEC-W-3d: players to confirm the pairing first — nothing is saved; the same answer whatever their ages
+    if (toAsk.size) {
+      const { data: us } = await supabase.from('users').select('id, name, username').in('id', [...toAsk.keys(), userId]);
+      const nameOf = new Map(((us ?? []) as Array<{ id: string; name: string | null; username: string | null }>).map((u) => [u.id, u.name || u.username || 'A player']));
+      await askTieFit(m as never, side, userId, request, toAsk, nameOf.get(userId) ?? 'Your captain', fit.fitAsk ?? null);
+      const who = [...toAsk.keys()].map((u) => nameOf.get(u) ?? 'A player');
+      const labels = [...new Set([...toAsk.values()].flatMap((a) => a.rubbers))];
+      return res.json({ ok: true, saved: false, confirm_fit: true, waiting_for: [...toAsk.keys()],
+        notice: `Sent — ${listWords(who)} ${who.length > 1 ? 'confirm' : 'confirms'} they fit ${listWords(labels)} themselves. The order is saved once they have.` });
+    }
+    // SEC-W-3d: a waiting confirm of another order for this side is over (the one being confirmed now is closed by its answer)
+    {
+      let q = supabase.from('tie_fit_asks').update({ status: 'cancelled', decided_at: new Date().toISOString() }).eq('match_id', id).eq('side', side).eq('status', 'pending');
+      if (fit.fitAsk) q = q.neq('id', fit.fitAsk);
+      await q;
     }
     const before = await lineupsOf(id);
     const otherWasIn = complete(spec, before[side === 'A' ? 'B' : 'A']);
@@ -290,6 +338,88 @@ export async function setTieLineup(req: Request, res: Response) {
       } catch { /* best-effort */ }
     }
     return res.json({ ok: true, both_in: otherWasIn });
+  } catch {
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+}
+
+/** "a", "a and b", "a, b and c". */
+const listWords = (xs: string[]) => (xs.length <= 1 ? (xs[0] ?? '') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
+/** A JSON text with its keys sorted (jsonb keeps its own key order), to tell one order from another. */
+const canon = (v: unknown): string => (Array.isArray(v) ? `[${v.map(canon).join(',')}]`
+  : v && typeof v === 'object' ? `{${Object.keys(v as Record<string, unknown>).sort().filter((k) => (v as Record<string, unknown>)[k] !== undefined).map((k) => `${JSON.stringify(k)}:${canon((v as Record<string, unknown>)[k])}`).join(',')}}`
+  : JSON.stringify(v ?? null));
+/** SEC-W-3d: what a confirm replays — the order exactly as it was sent. */
+function tieFitRequest(side: Side, body: unknown): Record<string, unknown> {
+  const b = (body ?? {}) as Record<string, unknown>;
+  return { side, lineup: b.lineup ?? null, positions: b.positions ?? null, trump: b.trump ?? null };
+}
+/** SEC-W-3d: who confirmed this same order for this side (an accepted ask). */
+async function tieFitConfirmed(matchId: string, side: Side, request: Record<string, unknown>): Promise<Set<string>> {
+  const { data, error } = await supabase.from('tie_fit_asks').select('user_id, request').eq('match_id', matchId).eq('side', side).eq('status', 'accepted');
+  if (error) throw new Error('tieFitConfirmed: read failed'); // never "confirmed" on a failed read
+  const key = canon(request);
+  return new Set(((data ?? []) as Array<{ user_id: string; request: unknown }>).filter((a) => canon(a.request) === key).map((a) => a.user_id));
+}
+/** SEC-W-3d: ask these players to confirm their pairing (one waiting ask each per side; another order's are over). */
+async function askTieFit(m: { id: string; team_a_id: string | null; team_b_id: string | null; team_a_name: string | null; team_b_name: string | null }, side: Side, by: string,
+  request: Record<string, unknown>, toAsk: Map<string, { rubbers: string[]; partners: string[] }>, byName: string, keep: string | null): Promise<void> {
+  const key = canon(request);
+  const { data: waiting } = await supabase.from('tie_fit_asks').select('id, user_id, request').eq('match_id', m.id).eq('side', side).eq('status', 'pending');
+  const now = new Date().toISOString();
+  const kept = new Set<string>();
+  for (const a of (waiting ?? []) as Array<{ id: string; user_id: string; request: unknown }>) {
+    if (a.id === keep || (canon(a.request) === key && toAsk.has(a.user_id))) { kept.add(a.user_id); continue; }
+    await supabase.from('tie_fit_asks').update({ status: 'cancelled', decided_at: now }).eq('id', a.id).eq('status', 'pending');
+  }
+  const fresh = [...toAsk.entries()].filter(([u]) => !kept.has(u));
+  for (const [u, what] of fresh) {
+    await supabase.from('tie_fit_asks').insert({ match_id: m.id, side, user_id: u, asked_by: by, request, detail: { rubbers: what.rubbers, partners: [...new Set(what.partners)] }, status: 'pending' });
+  }
+  if (!fresh.length) return;
+  try {
+    const nm = await matchSideTexts(m as never);
+    for (const [u, what] of fresh) {
+      await notifyUsers([u], { type: 'tie_fit', title: 'Confirm your place in the order',
+        body: `${byName} put you in ${listWords(what.rubbers)} for ${nm.A} vs ${nm.B}. It’s for pairs of a combined age, so you confirm you fit — open the tie’s order.`,
+        data: { matchId: m.id, screen: 'TieLineup' } }, { actorId: by });
+    }
+  } catch { /* best effort */ }
+}
+
+// POST /matches/:id/tie-fit/:askId/:action — accept | decline (SEC-W-3d: the player asked confirms their pairing)
+export async function answerTieFit(req: Request, res: Response) {
+  const userId = req.userId;
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+  try {
+    const id = String(req.params.id);
+    const askId = String(req.params.askId);
+    const action = String(req.params.action);
+    if (!isUuid(id) || !isUuid(askId)) return res.status(404).json({ error: 'Request not found', code: 'NOT_FOUND' });
+    if (action !== 'accept' && action !== 'decline') return res.status(400).json({ error: 'Accept or decline.', code: 'BAD_ACTION' });
+    const { data } = await supabase.from('tie_fit_asks').select('id, match_id, side, user_id, asked_by, request, status').eq('id', askId).maybeSingle();
+    const ask = data as { id: string; match_id: string; side: Side; user_id: string; asked_by: string | null; request: Record<string, unknown> | null; status: string } | null;
+    if (!ask || ask.match_id !== id || ask.user_id !== userId) return res.status(404).json({ error: 'Request not found', code: 'NOT_FOUND' });
+    if (ask.status !== 'pending') return res.status(409).json({ error: 'This request was already answered, or the order was set again.', code: 'ASK_CLOSED' });
+    const now = new Date().toISOString();
+    if (action === 'decline') {
+      await supabase.from('tie_fit_asks').update({ status: 'declined', decided_at: now }).eq('id', ask.id).eq('status', 'pending');
+      return res.json({ ok: true, status: 'declined' });
+    }
+    if (!ask.asked_by) return res.status(409).json({ error: 'Whoever set this order can’t set it any more.', code: 'ASK_CLOSED' });
+    const body = Object.fromEntries(Object.entries(ask.request ?? {}).filter(([, v]) => v != null));
+    const r = await invokeController<{ ok?: boolean; confirm_fit?: boolean; error?: string }>(setTieLineup, { userId: ask.asked_by, params: { id }, body, internal: { fitActor: userId, fitAsk: ask.id } });
+    if (r.status !== 200) return res.status(r.status).json(r.body); // their own check: the reason to them alone, the ask stays
+    await supabase.from('tie_fit_asks').update({ status: 'accepted', decided_at: now }).eq('id', ask.id).eq('status', 'pending');
+    const saved = !r.body?.confirm_fit;
+    if (saved) {
+      try {
+        const { data: me } = await supabase.from('users').select('name, username').eq('id', userId).maybeSingle();
+        const who = (me as { name?: string | null; username?: string | null } | null)?.name || (me as { username?: string | null } | null)?.username || 'A player';
+        await notifyUsers([ask.asked_by], { type: 'tie_lineup', title: 'Order saved', body: `${who} confirmed — the order is saved.`, data: { matchId: id } }, { actorId: userId });
+      } catch { /* best effort */ }
+    }
+    return res.json({ ok: true, status: 'accepted', saved, waiting_for_partner: !saved });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }

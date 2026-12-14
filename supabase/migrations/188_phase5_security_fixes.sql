@@ -95,4 +95,26 @@ ALTER TABLE public.tournament_invites ADD CONSTRAINT tournament_invites_kind_che
   CHECK (kind IN ('entry', 'official', 'organiser', 'squad', 'eligibility'));
 CREATE INDEX IF NOT EXISTS tournament_invites_fit_idx ON public.tournament_invites (tournament_id, kind, status, user_id);
 
+-- SEC-W-3d (re-audit B1-b, 14 Dec 2026): a team tie's "pairs N+ combined" match read both players' birth dates and
+-- stated the pair's sum to whoever set the order. Now a birth date that isn't the setter's to read isn't checked by
+-- them: that player confirms the pairing — a row here (request = the order as sent, replayed with them as the one
+-- acting; detail = the matches and partners they're told about). One waiting ask per (match, side, player); an order
+-- set again cancels the waiting ones. RLS on, no policies: only the server reads it.
+CREATE TABLE IF NOT EXISTS public.tie_fit_asks (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  match_id    uuid NOT NULL REFERENCES public.matches(id) ON DELETE CASCADE,
+  side        text NOT NULL CHECK (side IN ('A', 'B')),
+  user_id     uuid NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+  asked_by    uuid REFERENCES public.users(id) ON DELETE SET NULL,
+  request     jsonb NOT NULL,
+  detail      jsonb,
+  status      text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'declined', 'cancelled')),
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  decided_at  timestamptz
+);
+CREATE UNIQUE INDEX IF NOT EXISTS tie_fit_asks_one_pending ON public.tie_fit_asks (match_id, side, user_id) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS tie_fit_asks_match_idx ON public.tie_fit_asks (match_id, side, status);
+CREATE INDEX IF NOT EXISTS tie_fit_asks_user_idx ON public.tie_fit_asks (user_id, status);
+ALTER TABLE public.tie_fit_asks ENABLE ROW LEVEL SECURITY;
+
 COMMIT;

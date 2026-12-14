@@ -2,7 +2,7 @@
 # Audit N1 check (local only, never a live database): a throw-away Postgres 16 cluster (a temp dir, port 55440,
 # schema stubs only), removed after. Needs initdb / pg_ctl / psql on PATH. Exit 0 = PASS.
 # 1) 188 alone (no 186), psql WITHOUT stop-on-error: it must refuse with "run 186 ... first" and change NOTHING.
-# 2) 186 -> 188 -> 188 again: clean (no ERROR), tables/columns/checks as expected.
+# 2) 186 -> 188 -> 188 again: clean (no ERROR), tables/columns/checks as expected (2d: SEC-W-3d's tie_fit_asks).
 set -u
 D=${PGWORK:-$(mktemp -d)}; MIG=${MIG:-$(cd "$(dirname "$0")/../supabase/migrations" && pwd)}
 PORT=55440; export PGHOST=$D PGPORT=$PORT PGUSER=postgres
@@ -15,6 +15,7 @@ STUB="$D/stub.sql"; cat > "$STUB" <<'SQL'
 CREATE TABLE public.users (id uuid PRIMARY KEY DEFAULT gen_random_uuid());
 CREATE TABLE public.tournaments (id uuid PRIMARY KEY DEFAULT gen_random_uuid());
 CREATE TABLE public.teams (id uuid PRIMARY KEY DEFAULT gen_random_uuid());
+CREATE TABLE public.matches (id uuid PRIMARY KEY DEFAULT gen_random_uuid());
 CREATE TABLE public.team_join_requests (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), team_id uuid, user_id uuid, status text);
 SQL
 q() { psql -X -q -t -A -d "$1" -c "$2"; }
@@ -32,5 +33,9 @@ chk=$(q b "SELECT (to_regclass('public.tournament_invites') IS NOT NULL)::text |
 # SEC-W-3b: an 'eligibility' invitation is a kind the table takes
 ok=$(psql -X -q -t -A -d b -c "WITH u AS (INSERT INTO public.users DEFAULT VALUES RETURNING id), t AS (INSERT INTO public.tournaments DEFAULT VALUES RETURNING id) INSERT INTO public.tournament_invites (kind, tournament_id, user_id, status) SELECT 'eligibility', t.id, u.id, 'accepted' FROM u, t RETURNING kind" 2>&1)
 [ "$ok" = eligibility ] && echo "2c eligibility kind accepted: ok" || { echo "2c FAIL: $ok"; fail=1; }
+# SEC-W-3d: tie_fit_asks — made, RLS on, one waiting ask per (match, side, player)
+t3=$(q b "SELECT (SELECT relrowsecurity FROM pg_class WHERE oid='public.tie_fit_asks'::regclass)::text")
+dup=$(psql -X -q -t -A -d b -c "WITH u AS (INSERT INTO public.users DEFAULT VALUES RETURNING id), m AS (INSERT INTO public.matches DEFAULT VALUES RETURNING id) INSERT INTO public.tie_fit_asks (match_id, side, user_id, request) SELECT m.id, 'A', u.id, '{}'::jsonb FROM u, m UNION ALL SELECT m.id, 'A', u.id, '{}'::jsonb FROM u, m" 2>&1)
+[ "$t3" = true ] && echo "$dup" | grep -q tie_fit_asks_one_pending && echo "2d tie_fit_asks (RLS, one waiting ask): ok" || { echo "2d FAIL: rls=$t3 dup=$dup"; fail=1; }
 [ $fail = 0 ] && echo PASS || echo FAIL
 exit $fail

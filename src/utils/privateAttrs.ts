@@ -35,6 +35,14 @@ export function dobPrintKey(): string {
   return DEV_DOB_PRINT_KEY;
 }
 
+/** Re-audit round 9 N6: called once when the server starts (index.ts). Production without a 16+ character key throws —
+ *  the server refuses to start (fail closed, loudly) instead of failing every fingerprint later. */
+export function checkDobPrintKeyAtBoot(env: NodeJS.ProcessEnv = process.env): void {
+  if (env.NODE_ENV !== 'production') return;
+  const k = env.DOB_PRINT_KEY;
+  if (!k || k.length < 16) throw new Error('DOB_PRINT_KEY must be set (16+ characters) in production — refusing to start without the birth-date fingerprint key.');
+}
+
 /** One person's date of birth as a one-way keyed fingerprint, scoped (an event / match id, or a confirmation kind) —
  *  no birth date is ever copied into a record. SEC-W-3c / round 8 B1 / N4. */
 export const dobPrint = (scope: string, userId: string, dob: string | null | undefined): string =>

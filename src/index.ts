@@ -12,6 +12,11 @@ import { initSentry, installProcessHandlers } from './utils/sentry';
 import { countServerErrors, jobFailed } from './utils/alerts';
 initSentry();
 installProcessHandlers();
+// Re-audit round 9 N6: the birth-date fingerprint key is checked when the server STARTS, as the JWT secrets are — in
+// production a missing or short DOB_PRINT_KEY refuses to start (before, it started and every age-limited check with a
+// private player answered 500 / 503, silently until used).
+import { checkDobPrintKeyAtBoot } from './utils/privateAttrs';
+checkDobPrintKeyAtBoot();
 
 import path from 'path';
 import express, { Request, Response } from 'express';

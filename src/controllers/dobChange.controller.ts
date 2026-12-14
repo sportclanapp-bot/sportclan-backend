@@ -39,13 +39,25 @@ async function me(userId: string): Promise<Me | null> {
   if (error) throw new Error('dobChange: read failed');
   return (data as Me | null) ?? null;
 }
-/** AD-DOB-COOLDOWN: when the person's last APPROVED change was decided (other than `except`), or null. Fails closed. */
+/** AD-DOB-COOLDOWN: when the person's last APPROVED change was decided (other than `except`), or null. Fails closed.
+ *  Re-audit round 9 N6: Postgres sorts `decided_at DESC` NULLS FIRST — an approved row with no decision time (none is
+ *  written by any path; a hand-edited row) came back first and read as "no approval": no window. The latest DATED
+ *  approval is read (nulls last), and an approved row with no decision time counts from when it was asked for (the
+ *  approval can't be earlier) — a missing date never opens the window. */
 async function lastApproved(userId: string, except?: string): Promise<string | null> {
-  let q = supabase.from('dob_change_requests').select('id, decided_at').eq('user_id', userId).eq('status', 'approved');
-  if (except) q = q.neq('id', except);
-  const { data, error } = await q.order('decided_at', { ascending: false }).limit(1);
-  if (error) throw new Error('dobChange: read failed');
-  return ((data ?? []) as Array<{ decided_at: string | null }>)[0]?.decided_at ?? null;
+  const base = () => {
+    let q = supabase.from('dob_change_requests').select('id, decided_at, created_at').eq('user_id', userId).eq('status', 'approved');
+    if (except) q = q.neq('id', except);
+    return q;
+  };
+  const [{ data, error }, { data: undated, error: uErr }] = await Promise.all([
+    base().not('decided_at', 'is', null).order('decided_at', { ascending: false, nullsFirst: false }).limit(1),
+    base().is('decided_at', null).order('created_at', { ascending: false, nullsFirst: false }).limit(1),
+  ]);
+  if (error || uErr) throw new Error('dobChange: read failed');
+  const dated = ((data ?? []) as Array<{ decided_at: string | null }>)[0]?.decided_at ?? null;
+  const asked = ((undated ?? []) as Array<{ created_at: string | null }>)[0]?.created_at ?? null;
+  return [dated, asked].filter((x): x is string => !!x && Number.isFinite(Date.parse(x))).sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? null;
 }
 const cooldownWords = (lastAt: string, next: string) => `Your date of birth was changed on ${plainDay(dobIndiaDay(lastAt))}. It can be changed once every ${DOB_COOLDOWN_DAYS} days, so you can ask for another change from ${plainDay(next)}.`;
 
@@ -135,7 +147,8 @@ export async function adminListDobRequests(req: Request, res: Response) {
       const decided = mine.filter((x) => (x.status === 'approved' || x.status === 'declined') && x.decided_at).map((x) => x.decided_at as string).sort();
       // AD-DOB-COOLDOWN: approvals past the cool-down (an admin's override, with its reason), and when the next change
       // can be approved without one
-      const approvedAt = mine.filter((x) => x.status === 'approved' && x.decided_at).map((x) => x.decided_at as string).sort();
+      // (round 9 N6: an approved row with no decision time counts from when it was asked for — never "no window")
+      const approvedAt = mine.filter((x) => x.status === 'approved').map((x) => x.decided_at ?? x.created_at).filter((x) => Number.isFinite(Date.parse(x))).sort((a, b) => Date.parse(a) - Date.parse(b));
       return { approved: n('approved'), declined: n('declined'), withdrawn: n('cancelled'), waiting: n('pending'), last_decided_at: decided[decided.length - 1] ?? null,
         overrides: mine.filter((x) => x.status === 'approved' && !!x.override_reason).length, next_change_from: dobCooldownUntil(approvedAt[approvedAt.length - 1] ?? null) };
     };

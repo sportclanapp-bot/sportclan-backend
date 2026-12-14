@@ -6,7 +6,11 @@
  *   POST   /users/me/dob-request   { dob }       → the waiting request
  *   DELETE /users/me/dob-request                 → the waiting request withdrawn
  *   GET    /admin/dob-requests?status=pending    → the requests (admin)
- *   POST   /admin/dob-requests/:id/:action       → approve | decline  { note? } (admin)
+ *   POST   /admin/dob-requests/:id/:action       → approve | decline  { note?, override?, reason? } (admin)
+ *
+ * AD-DOB-COOLDOWN (Dipak, 15 Dec 2026): one approved change per 30 days (utils/dobChange). GET says when the next can
+ * be asked for (next_change_from); a request inside the window is refused with that date; an admin can approve one
+ * anyway with override + a reason (kept on the request, in the admin log, and counted in the row's history).
  *
  * An approval re-checks the orders and entries it touches (dobRevalidate — no date read), writes the date (compare-
  * and-set on the date the request was made against), re-checks once more, and only then tells the person (round 8 N6).
@@ -15,7 +19,8 @@ import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
 import { isUuid } from '../utils/uuid';
 import { dobProblem } from '../utils/profileRules';
-import { dobChangeIsFree, dobFreeUntil } from '../utils/dobChange';
+import { dobChangeIsFree, dobFreeUntil, dobCooldownUntil, dobIndiaDay, plainDay, DOB_COOLDOWN_DAYS } from '../utils/dobChange';
+import { logAdminAction } from '../utils/tournamentAuth';
 import { enforced, forgetConsent, isMinorDob, noTable } from '../utils/parentalConsent';
 import { notifyUsers } from '../utils/notify';
 import { parsePagination } from '../utils/pagination';
@@ -34,6 +39,16 @@ async function me(userId: string): Promise<Me | null> {
   if (error) throw new Error('dobChange: read failed');
   return (data as Me | null) ?? null;
 }
+/** AD-DOB-COOLDOWN: when the person's last APPROVED change was decided (other than `except`), or null. Fails closed. */
+async function lastApproved(userId: string, except?: string): Promise<string | null> {
+  let q = supabase.from('dob_change_requests').select('id, decided_at').eq('user_id', userId).eq('status', 'approved');
+  if (except) q = q.neq('id', except);
+  const { data, error } = await q.order('decided_at', { ascending: false }).limit(1);
+  if (error) throw new Error('dobChange: read failed');
+  return ((data ?? []) as Array<{ decided_at: string | null }>)[0]?.decided_at ?? null;
+}
+const cooldownWords = (lastAt: string, next: string) => `Your date of birth was changed on ${plainDay(dobIndiaDay(lastAt))}. It can be changed once every ${DOB_COOLDOWN_DAYS} days, so you can ask for another change from ${plainDay(next)}.`;
+
 async function waiting(userId: string) {
   const { data, error } = await supabase.from('dob_change_requests').select('id, requested_dob, created_at, status').eq('user_id', userId).eq('status', 'pending').maybeSingle();
   if (error) throw new Error('dobChange: read failed');
@@ -48,7 +63,8 @@ export async function getMyDobRequest(req: Request, res: Response) {
     const m = await me(userId);
     if (!m) return res.status(404).json({ error: 'User not found' });
     const p = await waiting(userId);
-    return res.json({ free_until: dobFreeUntil(m.created_at)?.toISOString() ?? null, editable: freeNow(m), pending: p ? { id: p.id, requested_dob: ymd(p.requested_dob), created_at: p.created_at } : null });
+    const next = dobCooldownUntil(await lastApproved(userId)); // AD-DOB-COOLDOWN: the person's own date, to themself
+    return res.json({ free_until: dobFreeUntil(m.created_at)?.toISOString() ?? null, editable: freeNow(m), pending: p ? { id: p.id, requested_dob: ymd(p.requested_dob), created_at: p.created_at } : null, next_change_from: next });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }
@@ -67,6 +83,10 @@ export async function requestDobChange(req: Request, res: Response) {
     if (!m) return res.status(404).json({ error: 'User not found' });
     if (freeNow(m)) return res.status(409).json({ error: 'You can still change your date of birth yourself — use Edit profile.', code: 'DOB_EDIT_FREE' });
     if (ymd(m.dob) === next) return res.status(400).json({ error: 'That’s the date of birth you have now.', code: 'DOB_SAME' });
+    // AD-DOB-COOLDOWN: one approved change per 30 days — inside the window a request is refused, with the date
+    const lastAt = await lastApproved(userId);
+    const until = dobCooldownUntil(lastAt);
+    if (lastAt && until) return res.status(409).json({ error: cooldownWords(lastAt, until), code: 'DOB_COOLDOWN', next_change_from: until });
     // one waiting request a person: a new one replaces the old
     await supabase.from('dob_change_requests').update({ status: 'cancelled', decided_at: new Date().toISOString() }).eq('user_id', userId).eq('status', 'pending');
     const { data, error } = await supabase.from('dob_change_requests').insert({ user_id: userId, current_dob: ymd(m.dob), requested_dob: next, status: 'pending' }).select('id, requested_dob, created_at').single();
@@ -99,21 +119,25 @@ export async function adminListDobRequests(req: Request, res: Response) {
     if (!(STATUSES as readonly string[]).includes(status)) return res.status(400).json({ error: `status must be one of: ${STATUSES.join(', ')}` });
     const p = parsePagination(req.query as Record<string, unknown>, { defaultLimit: 30, maxLimit: 100 });
     const { data, error, count } = await supabase.from('dob_change_requests')
-      .select('id, user_id, current_dob, requested_dob, status, note, created_at, decided_at', { count: 'exact' })
+      .select('id, user_id, current_dob, requested_dob, status, note, created_at, decided_at, override_reason', { count: 'exact' })
       .eq('status', status).order('created_at', { ascending: status === 'pending' }).order('id', { ascending: true }).range(p.from, p.to);
     if (error) return res.status(500).json({ error: 'Could not load the requests.' });
-    const rows = (data ?? []) as Array<{ id: string; user_id: string; current_dob: string | null; requested_dob: string; status: string; note: string | null; created_at: string; decided_at: string | null }>;
+    const rows = (data ?? []) as Array<{ id: string; user_id: string; current_dob: string | null; requested_dob: string; status: string; note: string | null; created_at: string; decided_at: string | null; override_reason?: string | null }>;
     const ids = [...new Set(rows.map((r) => r.user_id))];
     const { data: us } = ids.length ? await supabase.from('users').select('id, name, username, created_at').in('id', ids) : { data: [] };
     const who = new Map(((us ?? []) as Array<{ id: string; name: string | null; username: string | null; created_at: string | null }>).map((u) => [u.id, u]));
     // re-audit round 7 N3: each person's past requests on the row — a tenth correction no longer looks like a first
-    const past = await selectAllIn<{ id: string; user_id: string; status: string; created_at: string; decided_at: string | null }>(ids, (part, f, t) => supabase.from('dob_change_requests')
-      .select('id, user_id, status, created_at, decided_at').in('user_id', part).order('id').range(f, t));
+    const past = await selectAllIn<{ id: string; user_id: string; status: string; created_at: string; decided_at: string | null; override_reason?: string | null }>(ids, (part, f, t) => supabase.from('dob_change_requests')
+      .select('id, user_id, status, created_at, decided_at, override_reason').in('user_id', part).order('id').range(f, t));
     const historyOf = (r: { id: string; user_id: string }) => {
       const mine = past.filter((x) => x.user_id === r.user_id && x.id !== r.id);
       const n = (st: string) => mine.filter((x) => x.status === st).length;
       const decided = mine.filter((x) => (x.status === 'approved' || x.status === 'declined') && x.decided_at).map((x) => x.decided_at as string).sort();
-      return { approved: n('approved'), declined: n('declined'), withdrawn: n('cancelled'), waiting: n('pending'), last_decided_at: decided[decided.length - 1] ?? null };
+      // AD-DOB-COOLDOWN: approvals past the cool-down (an admin's override, with its reason), and when the next change
+      // can be approved without one
+      const approvedAt = mine.filter((x) => x.status === 'approved' && x.decided_at).map((x) => x.decided_at as string).sort();
+      return { approved: n('approved'), declined: n('declined'), withdrawn: n('cancelled'), waiting: n('pending'), last_decided_at: decided[decided.length - 1] ?? null,
+        overrides: mine.filter((x) => x.status === 'approved' && !!x.override_reason).length, next_change_from: dobCooldownUntil(approvedAt[approvedAt.length - 1] ?? null) };
     };
     // re-audit round 7 N4: an approval that crosses 18 lifts the parent-approval limits (PD-5) — the row says so, with
     // the parent approval's state for anyone under 18 on either date
@@ -155,10 +179,25 @@ export async function adminDecideDobRequest(req: Request, res: Response) {
       return res.json({ ok: true, status: 'approved', rechecked: true });
     }
     const now = new Date().toISOString();
+    // AD-DOB-COOLDOWN: one approved change per 30 days. Inside the window the admin approves only with override and a
+    // reason (10+ characters) — kept on the request and in the admin log, and counted in the row's history.
+    let overrideReason: string | null = null;
+    if (action === 'approve') {
+      const lastAt = await lastApproved(r.user_id, r.id);
+      const until = dobCooldownUntil(lastAt);
+      if (lastAt && until) {
+        const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 300) : '';
+        if (req.body?.override !== true || reason.length < 10) {
+          return res.status(409).json({ error: `Their date of birth was changed on ${plainDay(dobIndiaDay(lastAt))}. The next change can be approved from ${plainDay(until)} — to approve this one now, override it and give the reason.`, code: 'DOB_COOLDOWN', next_change_from: until, last_changed_at: lastAt });
+        }
+        overrideReason = reason;
+      }
+    }
     // compare-and-set: another admin (or the person withdrawing it) got there first → nothing is done twice
-    const { data: hit } = await supabase.from('dob_change_requests').update({ status: action === 'approve' ? 'approved' : 'declined', decided_at: now, decided_by: adminId, note })
+    const { data: hit } = await supabase.from('dob_change_requests').update({ status: action === 'approve' ? 'approved' : 'declined', decided_at: now, decided_by: adminId, note, ...(overrideReason ? { override_reason: overrideReason } : {}) })
       .eq('id', r.id).eq('status', 'pending').select('id');
     if (!((hit ?? []) as unknown[]).length) return res.status(409).json({ error: 'This request was already decided or withdrawn.', code: 'DOB_REQUEST_CLOSED' });
+    if (overrideReason) void logAdminAction(adminId, 'dob_cooldown_override', 'user', r.user_id, `approved a date-of-birth change inside the ${DOB_COOLDOWN_DAYS}-day cool-down: ${overrideReason}`);
     if (action === 'decline') {
       try {
         await notifyUsers([r.user_id], { type: 'dob_change', title: 'Date of birth not changed', body: note ? `Your request to change your date of birth wasn’t approved: ${note}` : 'Your request to change your date of birth wasn’t approved.', data: { screen: 'EditProfile' } });
@@ -173,7 +212,7 @@ export async function adminDecideDobRequest(req: Request, res: Response) {
       await revalidateAfterDobChange(r.user_id);
     } catch {
       // nothing changed yet: the request waits again, and approving it again does the whole approval
-      await supabase.from('dob_change_requests').update({ status: 'pending', decided_at: null, decided_by: null, note: null }).eq('id', r.id).eq('status', 'approved');
+      await supabase.from('dob_change_requests').update({ status: 'pending', decided_at: null, decided_by: null, note: null, override_reason: null }).eq('id', r.id).eq('status', 'approved');
       return res.status(500).json({ error: 'Re-checking their orders and entries didn’t finish, so the date of birth wasn’t changed. Approve it again.', code: 'RECHECK_UNFINISHED' });
     }
     // the date as it was when the request was made — a change since (another approval) means this one is stale

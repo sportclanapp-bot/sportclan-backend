@@ -36,3 +36,35 @@ export function dobEditRefusal(cur: { dob?: unknown; created_at?: unknown }, nex
     code: 'DOB_CHANGE_BY_REQUEST',
   };
 }
+
+/**
+ * AD-DOB-COOLDOWN (Dipak, 15 Dec 2026 — confirmed): at most ONE approved date-of-birth change per 30 days per person.
+ * Counted in India's calendar days: after a change approved on day D, the next can be asked for (and approved) from day
+ * D + 30. A request inside the window is refused with that date in plain words; an admin may still approve one with an
+ * override and a reason, which is kept on the request (and in the admin log). Every approval clears tie orders and
+ * re-asks co-entrants, so this caps that churn (and the admins' load); it closes no leak by itself (none is left after
+ * round 8 — an approval reads nobody's date and gives no verdict on the person's own).
+ */
+export const DOB_COOLDOWN_DAYS = 30;
+const indiaDay = (t: number): string => new Date(t + 330 * 60_000).toISOString().slice(0, 10);
+/** The first India day another change can be approved after one approved at `approvedAt` (ISO), 'YYYY-MM-DD'. */
+export function dobNextChangeFrom(approvedAt: string | null | undefined): string | null {
+  const t = typeof approvedAt === 'string' ? Date.parse(approvedAt) : NaN;
+  if (!Number.isFinite(t)) return null;
+  const d = new Date(`${indiaDay(t)}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + DOB_COOLDOWN_DAYS);
+  return d.toISOString().slice(0, 10);
+}
+/** Inside the cool-down now: the next-change day, else null. */
+export function dobCooldownUntil(approvedAt: string | null | undefined, now: Date = new Date()): string | null {
+  const next = dobNextChangeFrom(approvedAt);
+  return next && indiaDay(now.getTime()) < next ? next : null;
+}
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** '2027-01-14' → '14 Jan 2027' (plain words in the answers). */
+export function plainDay(ymd: string): string {
+  const [y, m, d] = ymd.slice(0, 10).split('-').map(Number);
+  return `${d} ${MONTHS[(m ?? 1) - 1]} ${y}`;
+}
+/** The India day of an instant, 'YYYY-MM-DD'. */
+export const dobIndiaDay = (iso: string): string => indiaDay(Date.parse(iso));

@@ -134,6 +134,9 @@ CREATE TABLE IF NOT EXISTS public.dob_change_requests (
   decided_at     timestamptz,
   decided_by     uuid REFERENCES public.users(id) ON DELETE SET NULL
 );
+-- AD-DOB-COOLDOWN (Dipak, 15 Dec 2026): one approved change per 30 days; an admin's approval inside the window needs an
+-- override with a reason, kept here (and in admin_actions).
+ALTER TABLE public.dob_change_requests ADD COLUMN IF NOT EXISTS override_reason text;
 CREATE UNIQUE INDEX IF NOT EXISTS dob_change_requests_one_pending ON public.dob_change_requests (user_id) WHERE status = 'pending';
 CREATE INDEX IF NOT EXISTS dob_change_requests_status_idx ON public.dob_change_requests (status, created_at);
 ALTER TABLE public.dob_change_requests ENABLE ROW LEVEL SECURITY;

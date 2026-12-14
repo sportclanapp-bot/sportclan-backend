@@ -31,8 +31,9 @@ test('each waiting request shows the person\'s past requests: approved, declined
   const r = await run(adminListDobRequests, ADMIN, { status: 'pending' });
   expect(r.statusCode).toBe(200);
   const by = (u: string) => r.body.requests.find((x: any) => x.user_id === u);
-  expect(by(A).history).toEqual({ approved: 2, declined: 1, withdrawn: 1, waiting: 0, last_decided_at: '2026-12-07T00:00:00Z' });
-  expect(by(B).history).toEqual({ approved: 0, declined: 0, withdrawn: 0, waiting: 0, last_decided_at: null });
+  // round 8 AD-DOB-COOLDOWN: the history also carries overrides and next_change_from (see p5secCooldownDob)
+  expect(by(A).history).toMatchObject({ approved: 2, declined: 1, withdrawn: 1, waiting: 0, last_decided_at: '2026-12-07T00:00:00Z', overrides: 0 });
+  expect(by(B).history).toEqual({ approved: 0, declined: 0, withdrawn: 0, waiting: 0, last_decided_at: null, overrides: 0, next_change_from: null });
 });
 
 test('every past request counts, past one page of the database (no cap)', async () => {

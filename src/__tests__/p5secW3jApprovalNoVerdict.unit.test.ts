@@ -51,6 +51,8 @@ const run = async (fn: any, userId: string, body: object = {}, params: Record<st
   await fn({ userId, params, body, query: {}, headers: {} } as any, r); return r;
 };
 const approve = async (u: string, dob: string) => {
+  // AD-DOB-COOLDOWN (round 8): one approved change per 30 days — each step here is a month after the last
+  for (const r of db.t('dob_change_requests') as any[]) if (r.status === 'approved') r.decided_at = new Date(Date.now() - 31 * 86_400_000).toISOString();
   const rq = await run(requestDobChange, u, { dob }, {});
   if (rq.statusCode !== 200) return `rq${rq.statusCode}`;
   const ok = await run(adminDecideDobRequest, ADMIN, {}, { id: rq.body.pending.id, action: 'approve' });

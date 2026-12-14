@@ -79,7 +79,7 @@ async function latePlayers(req: Request, res: Response, id: string, userId: stri
   const bad = await playersRefusal(pt, ids, { asOrganiser: true, organiser: userId, actor: userId, late: true });
   if (bad && isConfirmFit(bad)) {
     // SEC-W-3b (audit B1): a private birth date isn't the organiser's to read — those players confirm they fit first
-    await askToConfirmFit(pt, bad.body.confirm_user_ids ?? [], userId);
+    await askToConfirmFit(pt, bad.body.confirm_user_ids ?? [], userId, undefined, bad.body.confirm_pair ?? null); // SEC-W-3c: this pair
     return res.status(409).json({ ...bad.body, error: `${bad.body.error} Add them late again once they have.` });
   }
   if (bad) return res.status(bad.status).json(bad.body);

@@ -25,8 +25,8 @@ import { CODE_BUSY, insertWithFreshCode } from '../utils/uniqueCode';
 import { selectAllIn } from '../utils/selectAll';
 import { acceptSquadInvite } from './squads.controller';
 import { addPlayersEntry } from './pairEntries.controller';
-import { lockEligibility } from '../utils/eligibilityLock';
-import { settingsOf, entryCategory, categoryProblem, ageReferenceDate } from '../utils/tournamentSettings';
+import { lockEligibility, fitConfirmed } from '../utils/eligibilityLock';
+import { settingsOf, entryCategory, categoryProblem, ageReferenceDate, type CategoryPlayer } from '../utils/tournamentSettings';
 
 const KIND_WORDS: Record<string, string> = { entry: 'tournament entry', official: 'official role', organiser: 'co-organiser role', squad: 'squad place', eligibility: 'request to confirm they fit' };
 
@@ -47,7 +47,9 @@ export async function listMyInvites(req: Request, res: Response) {
     for (const i of [...((mine ?? []) as Invite[]), ...forTeams]) all.set(i.id, i);
     const list = [...all.values()];
     const tIds = [...new Set(list.map((i) => i.tournament_id))];
-    const uIds = [...new Set(list.map((i) => i.invited_by).filter((x): x is string => !!x))];
+    // SEC-W-3c: a confirm-you-fit invitation about a pair names the partner (what they're confirming)
+    const partnerOf = (i: Invite) => (i.kind === 'eligibility' ? pairOf(i, i.user_id)?.find((x) => x !== i.user_id) ?? null : null);
+    const uIds = [...new Set([...list.map((i) => i.invited_by), ...list.map(partnerOf)].filter((x): x is string => !!x))];
     const tmIds = [...new Set(list.map((i) => i.team_id).filter((x): x is string => !!x))];
     const [ts, us, tms] = await Promise.all([
       tIds.length ? selectAllIn<{ id: string; name: string | null; sport_id: string | null }>(tIds, (c, f, to) => supabase.from('tournaments').select('id, name, sport_id').in('id', c).order('id').range(f, to)) : [],
@@ -61,6 +63,7 @@ export async function listMyInvites(req: Request, res: Response) {
         team: i.team_id ? { id: i.team_id, name: tmBy.get(i.team_id)?.name ?? 'Team' } : i.team_name ? { id: null, name: i.team_name, short_name: i.short_name, is_new: true } : null,
         role: i.role, jersey_number: i.jersey_number, position: i.position,
         invited_by: i.invited_by ? { id: i.invited_by, name: uBy.get(i.invited_by)?.name ?? 'Someone', username: uBy.get(i.invited_by)?.username ?? null } : null,
+        ...(partnerOf(i) ? { partner: { id: partnerOf(i)!, name: uBy.get(partnerOf(i)!)?.name ?? 'Player' } } : {}),
         created_at: i.created_at,
       })),
     });
@@ -128,7 +131,19 @@ async function confirmFit(inv: Invite, userId: string): Promise<{ status: number
   const { data: me } = await supabase.from('users').select('id, name, username, gender, dob').eq('id', userId).maybeSingle();
   const u = me as { name?: string | null; username?: string | null; gender?: string | null; dob?: string | null } | null;
   const category = entryCategory(settingsOf(t).category, settingsOf(t));
-  const why = categoryProblem(category, [{ name: u?.name || u?.username || 'You', gender: u?.gender ?? null, dob: u?.dob ?? null }], ageReferenceDate(t as { start_date?: string | null; settings?: unknown }));
+  const players: CategoryPlayer[] = [{ name: u?.name || u?.username || 'You', gender: u?.gender ?? null, dob: u?.dob ?? null }];
+  // SEC-W-3c (re-audit B1-a): asked about a pair under a combined-age rule — the pair's check is theirs too, now. The
+  // partner's private birth date is read only if the partner confirmed this pair themselves (else it waits for them).
+  const pair = pairOf(inv, userId);
+  if (pair && category?.pairAgeMin != null) {
+    const other = pair.find((x) => x !== userId)!;
+    const { data: p } = await supabase.from('users').select('id, name, username, gender, dob, show_dob').eq('id', other).maybeSingle();
+    const o = p as { name?: string | null; username?: string | null; gender?: string | null; dob?: string | null; show_dob?: boolean | null } | null;
+    if (!o) return { status: 409, body: { error: 'That pair isn’t possible any more.', code: 'INVITE_CLOSED' } };
+    const priv = o.show_dob !== true;
+    players.push({ name: o.name || o.username || 'Your partner', gender: o.gender ?? null, dob: o.dob ?? null, dobPrivate: priv, ageUnchecked: priv && !(await fitConfirmed(inv.tournament_id, [other], pair)).has(other) });
+  }
+  const why = categoryProblem(category, players, ageReferenceDate(t as { start_date?: string | null; settings?: unknown }));
   if (why) return { status: 400, body: { error: why, code: 'CATEGORY' } }; // their own birth date: the reason, to them alone
   await lockEligibility(t as { id: string; settings?: unknown; start_date?: string | null }); // the limits and their date stay as confirmed
   const opts = (inv.options ?? {}) as { replay?: string; user_ids?: unknown };
@@ -138,6 +153,12 @@ async function confirmFit(inv: Invite, userId: string): Promise<{ status: number
     return { status: 200, body: r.body?.confirm_fit ? { confirmed: true, waiting_for_partner: true } : { confirmed: true, entry: r.body?.entry ?? null } };
   }
   return { status: 200, body: { confirmed: true } };
+}
+
+/** SEC-W-3c: the pair an 'eligibility' invitation asks about (its two ids, one of them the person asked), else null. */
+function pairOf(inv: Pick<Invite, 'options'>, userId: string): string[] | null {
+  const p = (inv.options as { pair?: unknown } | null)?.pair;
+  return Array.isArray(p) && p.length === 2 && p.every((x) => typeof x === 'string') && p.includes(userId) && p[0] !== p[1] ? (p as string[]) : null;
 }
 
 export async function answerInvite(req: Request, res: Response) {

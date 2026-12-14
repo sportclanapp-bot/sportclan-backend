@@ -30,7 +30,7 @@ import { isTournamentOrganiser, swissTakesLateEntries } from '../utils/tournamen
 import { notifyUnlessBlocked } from '../utils/notify';
 import { tellOrganisers } from '../utils/organiserNotices';
 import { isBlockedBetween, blockedUserIds } from '../utils/blocks';
-import { noteOrganiserCheck, fitConfirmed, recordFit, askToConfirmFit } from '../utils/eligibilityLock';
+import { noteOrganiserCheck, fitConfirmed, recordFit, askToConfirmFit, fitPair } from '../utils/eligibilityLock';
 import { mayMessage, MESSAGE_WITHHELD } from '../utils/messagePrivacy';
 import { settingsOf, entryCategory, categoryProblem, amateurDeclarationRefusal, waitlistOn, hasAgeRule, ageReferenceDate, confirmFitWords } from '../utils/tournamentSettings';
 import { syncTournamentChatMembers, syncAfterSuccess } from '../utils/tournamentChat';
@@ -47,7 +47,7 @@ export type T = {
 };
 const T_COLS = 'id, name, status, sport_id, max_teams, registration_deadline, fixtures_generated, created_by, settings, start_date, is_parent, parent_id, entry_kind, format';
 type Person = { id: string; name: string | null; username: string | null; gender: string | null; dob: string | null; show_dob?: boolean | null; deleted_at?: string | null };
-type Refusal = { status: number; body: { error: string; code: string; user_id?: string; /** SEC-W-3b: CONFIRM_FIT — who confirms they fit */ confirm_user_ids?: string[] } };
+type Refusal = { status: number; body: { error: string; code: string; user_id?: string; /** SEC-W-3b: CONFIRM_FIT — who confirms they fit */ confirm_user_ids?: string[]; /** SEC-W-3c: the pair they confirm (a combined-age rule), else null */ confirm_pair?: string[] | null } };
 /** SEC-W-3b (audit B1): not a refusal — players whose private birth date isn't this check's to read confirm they fit. */
 export const isConfirmFit = (r: Refusal | null | undefined): boolean => r?.body.code === 'CONFIRM_FIT';
 
@@ -130,6 +130,7 @@ export async function playersRefusal(
   }
   const category = entryCategory(settingsOf(t).category, settingsOf(t)); // CH-5 B: a typed-rating band waits for the typed rating
   let unchecked: string[] = [];
+  let confirmPair: string[] | null = null;
   if (category) {
     const ratings = new Map<string, number>();
     if (t.sport_id && (category.maxRating != null || category.minRating != null)) {
@@ -141,7 +142,9 @@ export async function playersRefusal(
     const actor = opts.actor ?? opts.organiser;
     const ageRule = hasAgeRule(category);
     const others = ageRule ? userIds.filter((id) => id !== actor && ppl.get(id)!.show_dob !== true) : [];
-    const confirmed = await fitConfirmed(t.id, others);
+    // SEC-W-3c (re-audit B1-a): under a combined-age rule a confirmation counts for the pair it was given for only
+    const pair = opts.partial ? null : fitPair(category, userIds);
+    const confirmed = await fitConfirmed(t.id, others, pair);
     const players = userIds.map((id) => {
       const p = ppl.get(id)!;
       const priv = p.show_dob !== true && id !== actor; // their own birth date is the actor's to hear about
@@ -151,13 +154,14 @@ export async function playersRefusal(
     const why = categoryProblem(category, players, ageReferenceDate(t));
     if (why) return no(400, 'CATEGORY', why.replace('on the team', 'in the pair'));
     // the actor's own birth date passed: recorded, so a later check by someone else (a partner's accept, the draw) needn't ask
-    if (ageRule && actor && userIds.includes(actor) && ppl.get(actor)!.show_dob !== true) await recordFit(t, actor);
+    if (ageRule && actor && userIds.includes(actor) && ppl.get(actor)!.show_dob !== true) await recordFit(t, actor, pair);
     unchecked = userIds.filter((_, i) => players[i]!.ageUnchecked);
+    confirmPair = pair;
   }
   const limit = await eventLimitRefusal(t, userIds, ppl, opts.except ?? null);
   if (limit) return limit;
   if (unchecked.length) {
-    return { status: 202, body: { error: confirmFitWords(unchecked.map((id) => nameOf(ppl.get(id)))), code: 'CONFIRM_FIT', confirm_user_ids: unchecked } };
+    return { status: 202, body: { error: confirmFitWords(unchecked.map((id) => nameOf(ppl.get(id)))), code: 'CONFIRM_FIT', confirm_user_ids: unchecked, confirm_pair: confirmPair } };
   }
   return null;
 }
@@ -290,7 +294,7 @@ export async function addPlayersEntry(req: Request, res: Response) {
     if (bad && isConfirmFit(bad)) {
       // A private birth date that isn't the organiser's to read: those players confirm they fit, and the entry is made
       // when the last of them has (the same words for the organiser whatever the birth dates are).
-      if (!internal.fitActor) await askToConfirmFit(t, bad.body.confirm_user_ids ?? [], userId, { replay: 'players', user_ids: ids });
+      if (!internal.fitActor) await askToConfirmFit(t, bad.body.confirm_user_ids ?? [], userId, { replay: 'players', user_ids: ids }, bad.body.confirm_pair ?? null);
       return res.json({ invited: true, entry: null, confirm_fit: true, waiting_for: bad.body.confirm_user_ids, notice: bad.body.error });
     }
     if (bad) return res.status(bad.status).json(bad.body);
@@ -387,8 +391,8 @@ export async function createPairInvite(req: Request, res: Response) {
 
 /** SEC-W-3b: accepting, the partner who asked hasn't confirmed they fit (their birth date is private and wasn't
  *  checked when they asked, e.g. a request from before this rule): they are asked; the one accepting reads only that. */
-async function partnerConfirms(t: T, inviterId: string, userId: string) {
-  await askToConfirmFit(t, [inviterId], userId);
+async function partnerConfirms(t: T, inviterId: string, userId: string, pair: string[] | null = null) {
+  await askToConfirmFit(t, [inviterId], userId, undefined, pair); // SEC-W-3c: this pair
   const name = nameOf((await people([inviterId])).get(inviterId));
   return { error: `${confirmFitWords([name])} Accept again once they have.`, code: 'PARTNER_CONFIRMS_FIT' };
 }
@@ -434,7 +438,7 @@ export async function answerPairInvite(req: Request, res: Response) {
     if (inv.entry_id) {
       // Partner change: the invitee takes the place of the inviter's partner.
       const bad = await playersRefusal(t, [inv.inviter_id, userId], { asOrganiser: false, actor: userId, except: inv.entry_id });
-      if (isConfirmFit(bad)) return res.status(409).json(await partnerConfirms(t, inv.inviter_id, userId));
+      if (isConfirmFit(bad)) return res.status(409).json(await partnerConfirms(t, inv.inviter_id, userId, bad!.body.confirm_pair ?? null));
       if (bad) return res.status(bad.status).json(bad.body);
       const { data: entry } = await supabase.from('tournament_entries').select('id, team_id, status').eq('id', inv.entry_id).maybeSingle();
       if (!entry || !['pending', 'approved', 'waitlisted'].includes((entry as { status: string }).status)) return res.status(409).json({ error: 'That entry is no longer in the event.', code: 'INVITE_CLOSED' });
@@ -472,7 +476,7 @@ export async function answerPairInvite(req: Request, res: Response) {
       return res.json({ entry: { id: inv.entry_id, team_id: teamId } });
     }
     const bad = await playersRefusal(t, [inv.inviter_id, userId], { asOrganiser: false, actor: userId, allowFull: waitlistOn(t) });
-    if (isConfirmFit(bad)) return res.status(409).json(await partnerConfirms(t, inv.inviter_id, userId));
+    if (isConfirmFit(bad)) return res.status(409).json(await partnerConfirms(t, inv.inviter_id, userId, bad!.body.confirm_pair ?? null));
     if (bad) return res.status(bad.status).json(bad.body);
     // Stage 9 · T13: full — the pair waits on the waitlist.
     const landed = waitlistOn(t) && await isFull(t) ? 'waitlisted' : settingsOf(t).entry === 'open' ? 'approved' : 'pending';

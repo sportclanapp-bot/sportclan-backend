@@ -51,34 +51,68 @@ export async function eligibilityLocked(tournament: { id: string; settings?: unk
   return (count ?? 0) > 0;
 }
 
-/** SEC-W-3b: of these players, the ones who confirmed they fit this event themselves (their own check passed). */
-export async function fitConfirmed(tournamentId: string, userIds: string[]): Promise<Set<string>> {
-  if (userIds.length === 0) return new Set();
-  const { data, error } = await supabase.from('tournament_invites').select('user_id')
+/**
+ * SEC-W-3c (re-audit B1-a, 14 Dec 2026): an entry of two under a combined-age rule — the pair a confirmation must be
+ * for (its two ids, sorted), else null. A player who confirmed they fit on their own (or with another partner) said
+ * nothing about THIS pair: once "confirmed" opened every later check, an organiser or a second account paired her
+ * with puppets of chosen ages and read the pair-age yes / no off her private birth date.
+ */
+export function fitPair(category: Category | null | undefined, userIds: string[]): string[] | null {
+  return category?.pairAgeMin != null && userIds.length === 2 && userIds[0] !== userIds[1] ? [...userIds].sort() : null;
+}
+const pairKey = (pair: unknown): string | null => (Array.isArray(pair) && pair.length === 2 && pair.every((x) => typeof x === 'string') ? [...pair].sort().join('+') : null);
+/** Each player's confirmations in this event: '*' (they fit, their own check), and 'a+b' for each pair they confirmed. */
+export async function fitRecords(tournamentId: string, userIds: string[]): Promise<Map<string, Set<string>>> {
+  const out = new Map<string, Set<string>>();
+  if (userIds.length === 0) return out;
+  const { data, error } = await supabase.from('tournament_invites').select('user_id, options')
     .eq('kind', 'eligibility').eq('tournament_id', tournamentId).eq('status', 'accepted').in('user_id', [...new Set(userIds)]);
   if (error) throw new Error('fitConfirmed: read failed'); // never "confirmed" on a failed read
-  return new Set(((data ?? []) as Array<{ user_id: string }>).map((r) => r.user_id));
+  for (const r of (data ?? []) as Array<{ user_id: string; options?: { pair?: unknown } | null }>) {
+    const s = out.get(r.user_id) ?? new Set<string>();
+    s.add('*');
+    const k = pairKey(r.options?.pair);
+    if (k) s.add(k);
+    out.set(r.user_id, s);
+  }
+  return out;
+}
+/** SEC-W-3c: confirmed for this check — they fit (their own check) and, for a pair under a combined-age rule, THIS pair. */
+export function fitFor(records: Map<string, Set<string>>, userId: string, pair: string[] | null): boolean {
+  const s = records.get(userId);
+  if (!s) return false;
+  return pair ? s.has(pairKey(pair)!) : s.has('*');
+}
+/** SEC-W-3b: of these players, the ones who confirmed they fit this event themselves (their own check passed) —
+ *  SEC-W-3c: for `pair` (an entry of two under a combined-age rule), the ones who confirmed that pair. */
+export async function fitConfirmed(tournamentId: string, userIds: string[], pair: string[] | null = null): Promise<Set<string>> {
+  const recs = await fitRecords(tournamentId, userIds);
+  return new Set(userIds.filter((u) => fitFor(recs, u, pair)));
 }
 
-/** SEC-W-3b: the player's own check passed while they acted — record it (once) and lock the limits with it. */
-export async function recordFit(tournament: LockTarget, userId: string): Promise<void> {
+/** SEC-W-3b: the player's own check passed while they acted — record it (once) and lock the limits with it.
+ *  SEC-W-3c: `pair` — they acted for this pair (a combined-age rule): recorded for it, so a later check of the same
+ *  pair by someone else (the partner's accept, the organiser's approval, the draw) needn't ask again. */
+export async function recordFit(tournament: LockTarget, userId: string, pair: string[] | null = null): Promise<void> {
   try {
-    if ((await fitConfirmed(tournament.id, [userId])).has(userId)) return;
-    await supabase.from('tournament_invites').insert({ kind: 'eligibility', tournament_id: tournament.id, user_id: userId, invited_by: userId, status: 'accepted', decided_at: new Date().toISOString() });
+    if ((await fitConfirmed(tournament.id, [userId], pair)).has(userId)) return;
+    await supabase.from('tournament_invites').insert({ kind: 'eligibility', tournament_id: tournament.id, user_id: userId, invited_by: userId, status: 'accepted', decided_at: new Date().toISOString(), options: pair ? { pair } : null });
     await lockEligibility(tournament);
   } catch { /* best effort: without the record they are simply asked again */ }
 }
 
 /** SEC-W-3b: ask these players to confirm they fit (one waiting invitation each; asking again sends nothing twice).
- *  `replay`: what to do once every one of them has confirmed (the organiser's add of a player / pair). */
-export async function askToConfirmFit(tournament: LockTarget & { name?: string | null }, userIds: string[], invitedBy: string, replay?: Record<string, unknown>): Promise<void> {
+ *  `replay`: what to do once every one of them has confirmed (the organiser's add of a player / pair).
+ *  SEC-W-3c: `pair` — the entry is a pair under a combined-age rule: they confirm THIS pair (their confirm runs the
+ *  pair's check as their own). */
+export async function askToConfirmFit(tournament: LockTarget & { name?: string | null }, userIds: string[], invitedBy: string, replay?: Record<string, unknown>, pair?: string[] | null): Promise<void> {
   await lockEligibility(tournament); // the limits and the reference date stay as they were asked about
   const { data: me } = await supabase.from('users').select('name').eq('id', invitedBy).maybeSingle();
   const by = (me as { name?: string | null } | null)?.name ?? 'Someone';
   for (const u of [...new Set(userIds)]) {
     if (u === invitedBy) continue;
     await createInvite({
-      kind: 'eligibility', tournamentId: tournament.id, userId: u, invitedBy, options: replay ?? null,
+      kind: 'eligibility', tournamentId: tournament.id, userId: u, invitedBy, options: replay || pair ? { ...(replay ?? {}), ...(pair ? { pair } : {}) } : null,
       title: 'Confirm you fit this event',
       body: `${by} wants you in ${tournament.name ?? 'a tournament'}. It has an age limit and your birth date is private, so you confirm you fit it — under Invitations.`,
     });

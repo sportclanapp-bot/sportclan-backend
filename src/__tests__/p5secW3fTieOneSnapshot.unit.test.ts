@@ -30,6 +30,8 @@ jest.mock('../utils/sportCache', () => ({ ...jest.requireActual('../utils/sportC
 jest.mock('../utils/notify', () => ({ ...jest.requireActual('../utils/notify'), notifyUsers: jest.fn(async () => undefined) }));
 // eslint-disable-next-line import/first
 import { setTieLineup, answerTieFit } from '../controllers/tieLineup.controller';
+// eslint-disable-next-line import/first
+import { dobPrint } from '../utils/eligibilityLock';
 
 type Rubber = { key: string; label: string; players: number; pairAgeMin?: number };
 const X = '2000-01-01'; // her date when asked (26)
@@ -139,4 +141,20 @@ test('the captain setting the same order again re-binds a waiting ask to her bir
   const r = await accept(KID);
   expect(r.statusCode).toBe(200);
   expect(saved()).toBe(2);
+});
+
+// Re-audit round 5 N2.1 (the re-auditor's surviving mutant B1-b): her accepted ask is bound to the birth date her check
+// ran on (the accept's one read), not to a read after the replay — a save landing after her read doesn't move it.
+test('her accepted ask is bound to the date her check read, not a later read', async () => {
+  mk('1980-06-01', [{ key: 'R1', label: 'Doubles 1', players: 2, pairAgeMin: 60 }]); // 46 + 26 ≥ 60: it passes
+  await run(setTieLineup, CAP, { side: 'A', lineup: { R1: [CAP, KID] } });
+  const askId = pending(KID).id;
+  race.n = 0;
+  race.users = (n) => { if (n === 2) setDob(KID, '1990-01-01'); }; // Y, saved after the accept's own read (X)
+  const r = await accept(KID);
+  race.users = null;
+  expect(r.statusCode).toBe(200);
+  const done = (db.t('tie_fit_asks') as any[]).find((a) => a.id === askId);
+  expect(done.detail.dobs[KID]).toBe(dobPrint(M, KID, X));
+  expect(done.detail.dobs[KID]).not.toBe(dobPrint(M, KID, '1990-01-01'));
 });

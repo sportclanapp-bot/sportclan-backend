@@ -144,3 +144,43 @@ test('a rewrite racing an accept (the accept closed the row first): the newer ad
   expect(told(OLD).length).toBe(1); // she is asked about the newer add
   expect(told(ORG).join(' ')).not.toMatch(/won’t complete/);
 });
+
+// Re-audit round 5 N2.2 (the re-auditor's surviving mutant N2-a): the SAME organiser rewrites her waiting ask (his
+// newer add: `rev` bumped, `invited_by` unchanged) while she answers the older version — only the version filter tells
+// the two apart.
+const rewriteBySameOrg = () => {
+  const a = asks()[0];
+  a.options = { replay: 'players', user_ids: [OLD, P24], pair: [OLD, P24].sort(), rev: Number(a.options?.rev ?? 0) + 1 };
+};
+test('an accept racing the same organiser’s rewrite: what she saw is done, his newer add stays waiting for her', async () => {
+  db = mkDb({ pairAgeMin: 40 });
+  await run(addPlayersEntry, ORG, { user_ids: [OLD, P57] });
+  const sh = await shown();
+  const inviteId = asks()[0].id;
+  let fired = false;
+  hook.onFrom = (t) => { if (t === 'tournament_entries' && !fired) { fired = true; rewriteBySameOrg(); } };
+  const r = await run(answerInvite, OLD, { seen: sh.seen }, { inviteId, action: 'accept' });
+  hook.onFrom = null;
+  expect(fired).toBe(true);
+  expect(r.statusCode).toBe(200);
+  expect(r.body.newer).toBe(true);
+  expect(entered()).toEqual(['Olu+Pim']);
+  const w = asks();
+  expect(w).toHaveLength(1); // his newer add is not consumed
+  expect(w[0].invited_by).toBe(ORG);
+  expect(w[0].options.user_ids).toEqual([OLD, P24]);
+});
+test('a decline racing the same organiser’s rewrite: 409 INVITE_CHANGED, his newer add stays', async () => {
+  db = mkDb({ minAge: 17 });
+  await run(addPlayersEntry, ORG, { user_ids: [OLD, P57] });
+  const inviteId = asks()[0].id;
+  let fired = false;
+  hook.onFrom = (t) => { if (t === 'users' && !fired) { fired = true; rewriteBySameOrg(); } };
+  const r = await run(answerInvite, OLD, {}, { inviteId, action: 'decline' });
+  hook.onFrom = null;
+  expect(fired).toBe(true);
+  expect(r.statusCode).toBe(409);
+  expect(r.body.code).toBe('INVITE_CHANGED');
+  expect(asks()).toHaveLength(1);
+  expect(asks()[0].options.user_ids).toEqual([OLD, P24]);
+});

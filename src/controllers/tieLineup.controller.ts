@@ -28,7 +28,7 @@
  * that side. Hidden from the other side until both orders are in, like the
  * orders (match_tie_trumps).
  */
-import { deleteMatching } from '../utils/softDelete';
+import { deleteMatching, deleteWithReason } from '../utils/softDelete';
 import { Request, Response } from 'express';
 import { randomUUID } from 'crypto';
 import { supabase } from '../utils/supabase';
@@ -256,7 +256,7 @@ export async function setTieLineup(req: Request, res: Response) {
     // or not on the profile) isn't checked by the setter: that player confirms the pairing themselves (tie_fit_asks) —
     // the setter sees the same words whatever the ages, nothing is saved until they confirm, and their confirm replays
     // this order with them as the one acting (the pair's check is theirs; its refusal goes to them alone).
-    const fit = (req as { internal?: { fitActor?: string; fitAsk?: string; fitAgeOn?: string; fitDobs?: Record<string, string | null>; fitClaim?: string; fitDetail?: Record<string, unknown> | null } }).internal ?? {};
+    const fit = (req as { internal?: { fitActor?: string; fitAsk?: string; fitAgeOn?: string; fitDobs?: Record<string, string | null>; fitClaim?: string; fitDetail?: Record<string, unknown> | null; putBack?: { rows: string[] } } }).internal ?? {};
     const actor = fit.fitActor ?? userId;
     // SEC-W-3e (re-audit round 3 G1): replayed from a confirm, the ages are taken on the day the order was set (waiting
     // for someone's birthday and trying again gives nothing new)
@@ -344,9 +344,10 @@ export async function setTieLineup(req: Request, res: Response) {
       for (const k of ['asked_dob', 'age_on', 'stale']) { const v = fit.fitDetail?.[k]; q = typeof v === 'string' ? q.eq(`detail->>${k}`, v) : q.is(`detail->>${k}`, null); }
       const { data: claimed } = await q.select('id');
       if (!((claimed ?? []) as unknown[]).length) return res.status(409).json({ error: 'This request was already answered, or the order was set again.', code: 'ASK_CLOSED' });
-    } else {
+    } else if (!fit.putBack) {
       // F-1d: the setter's own set wins over a confirm of an earlier order still going through — its claim is over
       // (that replay writes nothing if it hasn't yet; if it already wrote, it puts this order back: `crossed`)
+      // (N3: a put-back is no set of his — it crosses nothing)
       await crossClaims(id, side, userId, request);
     }
     // SEC-W-3g (re-audit round 5 G1): replayed from a confirm, nobody is asked afresh and no ask is bound again. A
@@ -386,7 +387,7 @@ export async function setTieLineup(req: Request, res: Response) {
     // F-1d: a set of the setter's since this replay's claim wins — nothing is written
     if (fit.fitAsk && !(await claimHolds(fit.fitAsk, fit.fitClaim))) return res.status(409).json({ error: 'This request was already answered, or the order was set again.', code: 'ASK_CLOSED' });
     // SEC-W-3d: a waiting confirm of another order for this side is over (the one being confirmed now is closed by its answer)
-    {
+    if (!fit.putBack) {
       let q = supabase.from('tie_fit_asks').update({ status: 'cancelled', decided_at: new Date().toISOString() }).eq('match_id', id).eq('side', side).eq('status', 'pending');
       if (fit.fitAsk) q = q.neq('id', fit.fitAsk);
       await q;
@@ -397,8 +398,18 @@ export async function setTieLineup(req: Request, res: Response) {
     // This side's players, each with their rubbers.
     const roles = new Map<string, string[]>();
     for (const r of order) for (const u of lineup[r]!) roles.set(u, [...(roles.get(u) ?? []), r]);
-    await deleteMatching('match_participants', (q) => q.eq('match_id', id).eq('team_side', side), userId, 'tie line-up set again'); // audit #25
-    const { error } = await supabase.from('match_participants').insert([...roles].map(([u, rs]) => ({ match_id: id, user_id: u, team_side: side, role: `${TIE}${rs.join(',')}` })));
+    if (fit.putBack) {
+      // F-1d residual (re-audit round 6 N3): the put-back replaces exactly the rows the crossed confirm wrote — a newer
+      // write of the side (another set of his) took some of them: nothing is put back over it
+      const want = [...new Set(fit.putBack.rows)];
+      const { data: held, error: hErr } = want.length ? await supabase.from('match_participants').select('id').eq('match_id', id).eq('team_side', side).in('id', want) : { data: [], error: null };
+      if (hErr || !want.length || ((held ?? []) as unknown[]).length !== want.length) return res.json({ ok: true, saved: false });
+      const gone = await deleteWithReason('match_participants', want, userId, 'tie line-up put back');
+      if (gone.error || gone.count !== want.length) return res.json({ ok: true, saved: false });
+    } else {
+      await deleteMatching('match_participants', (q) => q.eq('match_id', id).eq('team_side', side), userId, 'tie line-up set again'); // audit #25
+    }
+    const { data: wrote, error } = await supabase.from('match_participants').insert([...roles].map(([u, rs]) => ({ match_id: id, user_id: u, team_side: side, role: `${TIE}${rs.join(',')}` }))).select('id');
     if (error) return res.status(500).json({ error: 'The order wasn’t saved. Try again.' });
     if (spec.trump && !(await setTrump(id, side, String(trumpKey), userId))) return res.status(500).json({ error: 'The trump match wasn’t saved. Try again.' });
     // Both orders in (for the first time): both sides hear it.
@@ -413,7 +424,8 @@ export async function setTieLineup(req: Request, res: Response) {
         }
       } catch { /* best-effort */ }
     }
-    return res.json({ ok: true, both_in: otherWasIn });
+    // F-1d (N3): a confirm's replay says which rows it wrote (server-only: its answer never reaches anyone as it is)
+    return res.json({ ok: true, both_in: otherWasIn, ...(fit.fitActor ? { wrote: ((wrote ?? []) as Array<{ id: string }>).map((w) => w.id) } : {}) });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }
@@ -624,7 +636,13 @@ export async function answerTieFit(req: Request, res: Response) {
       const crossed = ((gone as { detail?: { crossed?: { by?: unknown; request?: unknown } } | null } | null)?.detail?.crossed) ?? null;
       if (saved && crossed && typeof crossed.by === 'string' && crossed.request && typeof crossed.request === 'object') {
         const again = Object.fromEntries(Object.entries(crossed.request as Record<string, unknown>).filter(([, v]) => v != null));
-        await invokeController(setTieLineup, { userId: crossed.by, params: { id }, body: again });
+        // re-audit round 6 N3: put back only while nothing newer waits (a later set of his asking, or a confirm going
+        // through: his newest order — it stands), and only over exactly the rows this confirm wrote (the put-back's own
+        // write is a compare-and-set on them: a newer saved set has replaced them, and stands)
+        const wrote = Array.isArray((r.body as { wrote?: unknown } | null)?.wrote) ? ((r.body as { wrote: unknown[] }).wrote.filter((x): x is string => typeof x === 'string')) : [];
+        const { data: live } = await supabase.from('tie_fit_asks').select('id, status, detail').eq('match_id', id).eq('side', ask.side).in('status', ['pending', 'accepted']);
+        const waits = ((live ?? []) as Array<{ status: string; detail: { claim?: unknown } | null }>).some((a) => a.status === 'pending' || typeof a.detail?.claim === 'string');
+        if (wrote.length && !waits) await invokeController(setTieLineup, { userId: crossed.by, params: { id }, body: again, internal: { putBack: { rows: wrote } } });
         try {
           const { data: me } = await supabase.from('users').select('name, username').eq('id', userId).maybeSingle();
           const who = (me as { name?: string | null; username?: string | null } | null)?.name || (me as { username?: string | null } | null)?.username || 'A player';

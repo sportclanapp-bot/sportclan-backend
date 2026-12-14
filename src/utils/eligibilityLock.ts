@@ -47,11 +47,17 @@ export async function noteOrganiserCheck(tournament: LockTarget, category: Categ
   if (players.some((p) => (p.dobPrivate || p.ageUnchecked) && !p.isSelf)) await lockEligibility(tournament);
 }
 
-/** Is the event's eligibility (age / birth date / gender) locked: stamped, or an entry exists (any status)? */
+/** Is the event's eligibility (age / birth date / gender) locked: stamped, or an entry exists (any status)?
+ *  Round-6 class sweep (R1): or anyone was asked to confirm they fit, or confirmed it (an `eligibility` row, any
+ *  status). The stamp is written best effort, so a confirmation made while it failed (an organiser racing settings
+ *  saves) left the limits and the age-on day movable — and a later check read her private date against new ones. The
+ *  rows themselves now hold the lock. A failed read counts as locked (fails closed). */
 export async function eligibilityLocked(tournament: { id: string; settings?: unknown }): Promise<boolean> {
   if (settingsOf(tournament).eligibilityLockedAt) return true;
-  const { count } = await supabase.from('tournament_entries').select('id', { count: 'exact', head: true }).eq('tournament_id', tournament.id);
-  return (count ?? 0) > 0;
+  const { count, error } = await supabase.from('tournament_entries').select('id', { count: 'exact', head: true }).eq('tournament_id', tournament.id);
+  if (error || (count ?? 0) > 0) return true;
+  const { count: asked, error: aErr } = await supabase.from('tournament_invites').select('id', { count: 'exact', head: true }).eq('tournament_id', tournament.id).eq('kind', 'eligibility');
+  return !!aErr || (asked ?? 0) > 0;
 }
 
 /**
@@ -135,8 +141,8 @@ export async function recordFit(tournament: LockTarget, userId: string, pair: st
   try {
     if ((await fitConfirmed(tournament.id, [userId], pair, dobOf)).has(userId)) return;
     const dobs = pair ? Object.fromEntries(pair.filter((x) => x !== userId).map((o) => [o, dobPrint(tournament.id, o, dobOf(o))])) : null;
+    await lockEligibility(tournament); // R1: the lock first, then the record (which holds the lock too)
     await supabase.from('tournament_invites').insert({ kind: 'eligibility', tournament_id: tournament.id, user_id: userId, invited_by: userId, status: 'accepted', decided_at: new Date().toISOString(), options: pair ? { pair, dobs } : null });
-    await lockEligibility(tournament);
   } catch { /* best effort: without the record they are simply asked again */ }
 }
 

@@ -115,7 +115,9 @@ test('the decline variant: a declined player isn’t asked again by a team-mate�
   expect(toCaptain()).toEqual(['Set the order again|The order for Lions vs Tigers needs setting again before it can be saved.']);
 });
 
-test('public at the set, then made private and moved: not asked by a team-mate’s confirm', async () => {
+// SEC-W-3h (round 6, Dipak's root fix): a replay checks on the dates the setter's set read — hers was public then, so
+// the snapshot decides (as his set did) and her moving it since changes nothing; she is still never asked.
+test('public at the set, then made private and moved: not asked by a team-mate’s confirm (the set’s snapshot decides)', async () => {
   mk('1980-06-01', true);
   await run(setTieLineup, CAP, ORDER);
   expect(pending(PUP)).toBeUndefined(); // her date showed: nothing to ask
@@ -124,8 +126,8 @@ test('public at the set, then made private and moved: not asked by a team-mate�
   expect(k.statusCode).toBe(200);
   expect(pending(PUP)).toBeUndefined();
   expect(asksOf(PUP)).toBe(0);
-  expect(saved()).toBe(0);
-  expect(toCaptain()).toEqual(['Set the order again|The order for Lions vs Tigers needs setting again before it can be saved.']);
+  expect(saved()).toBe(4);
+  expect(toCaptain().map((x) => x.split('|')[0])).toEqual(['Order saved']);
 });
 
 test('kept: two private players who both confirm save the order; the captain setting it again asks afresh', async () => {

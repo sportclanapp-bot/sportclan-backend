@@ -266,6 +266,14 @@ export async function setTieLineup(req: Request, res: Response) {
     // SEC-W-3f (re-audit round 4 B1): every birth date this request decides on, read once (the check, who counts as
     // confirmed, what a new ask is bound to) — a second read let a save landing between them split the decision
     let dobOf: (u: string) => string | null = () => null;
+    // SEC-W-3h (re-audit round 6 B1; Dipak's root fix, 14 Dec 2026): every age check of an order uses the birth dates
+    // as they were when the order was SET — the public ones too. The setter's set snapshots each date its check read
+    // (his own, and every date public then) on the asks it makes (`set_dobs`, server-only rows). A replay (someone
+    // else's confirm) reads the setter's and the then-public players' dates from that snapshot, never as they are now:
+    // a teammate moving their public date (or making a private one public) between a third player's retries used to
+    // re-check the private captain's rubber against each new date — one more bit of his age a retry.
+    const setDobs: Record<string, string> = {};
+    let lapse = false; // a replay that can't be decided on what the setter's set bound: the "needs setting again" branch
     if (aged.length) {
       const ids = [...new Set(aged.flatMap((r) => lineup[r.key] ?? []))];
       // replayed from a confirm: the players who confirmed this same order, and whoever set it, consented to its check
@@ -276,14 +284,23 @@ export async function setTieLineup(req: Request, res: Response) {
       for (const [u, d] of Object.entries(fit.fitDobs ?? {})) { const x = user.get(u); if (x) user.set(u, { ...x, dob: d }); }
       dobOf = (u) => user.get(u)?.dob ?? null;
       const confirmed = tieFitConfirmed(id, accepted, dobOf);
+      const snapped = (fit.fitActor ? fit.fitDetail?.set_dobs : null) as Record<string, unknown> | null | undefined;
+      const atSet = (u: string): string | null => (snapped && typeof snapped[u] === 'string' ? snapped[u] as string : null);
+      /** the date a check reads: the one acting's own (bound to her ask); on a replay, the setter's set's snapshot */
+      const dateOf = (u: string): string | null => (fit.fitActor && u !== actor && atSet(u) ? atSet(u) : dobOf(u));
       for (const r of aged) {
         const ids2 = lineup[r.key] ?? [];
         const pair = ids2.map((u) => user.get(u));
         const nm = (i: number) => pair[i]?.name || pair[i]?.username || 'A player';
         const mine = ids2.indexOf(actor);
         if (mine >= 0 && !pair[mine]?.dob) return res.status(400).json({ error: `Your profile doesn’t list your date of birth, and ${r.label} is for pairs ${r.pairAgeMin}+ combined. Add it to your profile first.`, code: 'PAIR_AGE' });
-        const readable = (u: string, i: number) => u === actor || (!!pair[i]?.dob && (pair[i]?.show_dob === true || (!!fit.fitActor && (u === userId || confirmed.has(u)))));
+        // the setter's own set: his own date and the dates public NOW (snapshotted for its replays). A replay: the one
+        // acting, the dates the setter's set read (its snapshot), and players who confirmed this order (bound to theirs)
+        const readable = (u: string, i: number) => u === actor || (fit.fitActor
+          ? (!!atSet(u) || (!!pair[i]?.dob && confirmed.has(u)))
+          : (!!pair[i]?.dob && pair[i]?.show_dob === true));
         const unread = ids2.filter((u, i) => !readable(u, i));
+        if (!fit.fitActor) for (const u of ids2) if (!unread.includes(u) && dobOf(u)) setDobs[u] = String(dobOf(u)).slice(0, 10);
         if (unread.length) {
           for (const u of unread) {
             const a = toAsk.get(u) ?? { rubbers: [], partners: [] };
@@ -292,11 +309,13 @@ export async function setTieLineup(req: Request, res: Response) {
           }
           continue;
         }
-        const ages = pair.map((u) => (u?.dob ? ageOn(u.dob, ageDay) : null));
+        const ages = ids2.map((u) => { const d = dateOf(u); return d ? ageOn(d, ageDay) : null; });
         const sum = (ages[0] as number) + (ages[1] as number);
+        // SEC-W-3h, defence in depth: a replay never answers a refusal about a match the one acting isn't in (on the
+        // snapshot it can't fail — the setter's set passed it); were it reached, the neutral lapse instead
+        if (sum < (r.pairAgeMin as number) && fit.fitActor && mine < 0) { lapse = true; continue; }
         if (sum < (r.pairAgeMin as number)) return res.status(400).json({ error: `${r.label} is for pairs ${r.pairAgeMin}+ combined, and ${nm(0)} and ${nm(1)} are under it together.`, code: 'PAIR_AGE' }); // Q15: no ages, no sum
       }
-      if (fit.fitActor && toAsk.has(userId)) return res.status(409).json({ error: 'This order can’t be checked now — ask whoever set it to set it again.', code: 'LINEUP_CHANGED' });
     }
     // E64 final F-44 (Dipak's decision 44 change, 1 Dec 2026): a tournament's fewest players holds for a team tie's
     // order too — the different players a side names across its matches (never more than its order can name).
@@ -334,12 +353,12 @@ export async function setTieLineup(req: Request, res: Response) {
     // players still asked about this same order stay asked (their asks keep what the setter's set bound them to); one
     // whose consent lapsed isn't asked: the confirm is recorded, nothing is saved, and the setter is told the order
     // needs setting again (one neutral line — no name, age or reason). Only the setter's own set asks afresh.
-    if (toAsk.size && fit.fitActor) {
+    if ((toAsk.size || lapse) && fit.fitActor) {
       const { data: wait, error: waitErr } = await supabase.from('tie_fit_asks').select('user_id, request').eq('match_id', id).eq('side', side).eq('status', 'pending');
       if (waitErr) throw new Error('setTieLineup: read failed');
       const key = canon(request);
       const still = new Set(((wait ?? []) as Array<{ user_id: string; request: unknown }>).filter((a) => canon(a.request) === key).map((a) => a.user_id));
-      if ([...toAsk.keys()].some((u) => !still.has(u))) {
+      if (lapse || [...toAsk.keys()].some((u) => !still.has(u))) {
         try {
           const nm = await matchSideTexts(m as never);
           await notifyUsers([userId], { type: 'tie_lineup', title: 'Set the order again', body: `The order for ${nm.A} vs ${nm.B} needs setting again before it can be saved.`, data: { matchId: id } }, { actorId: fit.fitActor });
@@ -354,7 +373,7 @@ export async function setTieLineup(req: Request, res: Response) {
       // SEC-W-3e: each ask keeps the asked player's birth date as it is now (a fingerprint) and the day of the order
       // (SEC-W-3f: the date this request read — the one its check saw)
       const day = (fit.fitAgeOn && ageDayOf(fit.fitAgeOn) ? fit.fitAgeOn : new Date().toISOString().slice(0, 10));
-      await askTieFit(m as never, side, userId, request, toAsk, nameOf.get(userId) ?? 'Your captain', (u) => ({ asked_dob: dobPrint(id, u, dobOf(u)), age_on: day }));
+      await askTieFit(m as never, side, userId, request, toAsk, nameOf.get(userId) ?? 'Your captain', (u) => ({ asked_dob: dobPrint(id, u, dobOf(u)), age_on: day, set_dobs: setDobs }));
       const who = [...toAsk.keys()].map((u) => nameOf.get(u) ?? 'A player');
       const labels = [...new Set([...toAsk.values()].flatMap((a) => a.rubbers))];
       return res.json({ ok: true, saved: false, confirm_fit: true, waiting_for: [...toAsk.keys()],
@@ -450,7 +469,7 @@ function tieFitConfirmed(matchId: string, accepted: AcceptedAsk[], dobOf: (u: st
 async function askTieFit(m: { id: string; team_a_id: string | null; team_b_id: string | null; team_a_name: string | null; team_b_name: string | null }, side: Side, by: string,
   request: Record<string, unknown>, toAsk: Map<string, { rubbers: string[]; partners: string[] }>, byName: string,
   /** SEC-W-3e: what each ask is bound to — the asked player's birth-date fingerprint now, and the order's day */
-  boundOf: (u: string) => { asked_dob: string; age_on: string }): Promise<void> {
+  boundOf: (u: string) => { asked_dob: string; age_on: string; set_dobs: Record<string, string> }): Promise<void> {
   const key = canon(request);
   const { data: waiting } = await supabase.from('tie_fit_asks').select('id, user_id, request').eq('match_id', m.id).eq('side', side).eq('status', 'pending');
   const now = new Date().toISOString();

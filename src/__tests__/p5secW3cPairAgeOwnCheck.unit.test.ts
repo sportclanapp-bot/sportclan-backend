@@ -148,3 +148,13 @@ test('a team-mate’s confirm (no replay) checks the pair as theirs, and their i
   expect((await run(createEntry, P23, { team_id: T23 })).body.code).toBe('CONFIRM_FIT'); // still asked; never entered
   expect(entries().filter((e: any) => e.status !== 'withdrawn')).toHaveLength(0);
 });
+
+test('a team-mate who confirms the pair (it fits) is recorded for it: the captain’s next entry goes in, not asked again', async () => {
+  await confirmedOnce(null);
+  await run(createEntry, P24, { team_id: T24 }); // 24 + 16 ≥ 40
+  const ask = fitAsks(KID).find((i) => i.status === 'pending');
+  expect((await run(answerInvite, KID, {}, { inviteId: ask.id, action: 'accept' })).statusCode).toBe(200);
+  const again = await run(createEntry, P24, { team_id: T24 });
+  expect(again.statusCode).toBe(200);
+  expect(entries().filter((e: any) => e.status !== 'withdrawn')).toHaveLength(1);
+});

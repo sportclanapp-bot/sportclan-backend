@@ -25,7 +25,7 @@ import { CODE_BUSY, insertWithFreshCode } from '../utils/uniqueCode';
 import { selectAllIn } from '../utils/selectAll';
 import { acceptSquadInvite } from './squads.controller';
 import { addPlayersEntry } from './pairEntries.controller';
-import { lockEligibility, fitConfirmed } from '../utils/eligibilityLock';
+import { lockEligibility, fitConfirmed, recordFit } from '../utils/eligibilityLock';
 import { settingsOf, entryCategory, categoryProblem, ageReferenceDate, type CategoryPlayer } from '../utils/tournamentSettings';
 
 const KIND_WORDS: Record<string, string> = { entry: 'tournament entry', official: 'official role', organiser: 'co-organiser role', squad: 'squad place', eligibility: 'request to confirm they fit' };
@@ -146,6 +146,8 @@ async function confirmFit(inv: Invite, userId: string): Promise<{ status: number
   const why = categoryProblem(category, players, ageReferenceDate(t as { start_date?: string | null; settings?: unknown }));
   if (why) return { status: 400, body: { error: why, code: 'CATEGORY' } }; // their own birth date: the reason, to them alone
   await lockEligibility(t as { id: string; settings?: unknown; start_date?: string | null }); // the limits and their date stay as confirmed
+  // SEC-W-3c: this pair confirmed by them, as the partner's birth date is now (changed, they're asked again)
+  if (pair && category?.pairAgeMin != null) await recordFit(t as { id: string; settings?: unknown; start_date?: string | null }, userId, pair);
   const opts = (inv.options ?? {}) as { replay?: string; user_ids?: unknown; ask?: unknown };
   if (opts.replay === 'players' && Array.isArray(opts.user_ids) && inv.invited_by) {
     const askFit = Array.isArray(opts.ask) ? (opts.ask as unknown[]).filter((x): x is string => typeof x === 'string') : []; // re-audit F-2: still asked, not read

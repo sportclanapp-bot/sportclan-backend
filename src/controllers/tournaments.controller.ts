@@ -1429,7 +1429,7 @@ async function entryVerdicts(tournament: EntryTournament, ids: string[], asOrgan
   // they fit when the team is entered (the verdict says so, the same whatever their birth dates are)
   const ageRule = hasAgeRule(category);
   // SEC-W-3c (re-audit B1-a): under a combined-age rule a two-player roster needs the confirmation of that pair
-  const fitRecs = ageRule ? await fitRecords(id, allPlayers.filter((u) => u !== userId && userById.get(u)?.show_dob !== true)) : new Map<string, Set<string>>();
+  const fitRecs = ageRule ? await fitRecords(id, allPlayers.filter((u) => u !== userId && userById.get(u)?.show_dob !== true)) : new Map() as Awaited<ReturnType<typeof fitRecords>>;
   const clashIdOf = new Map<string, string>();
   const clashUserOf = new Map<string, string>(); // E64-010: the player on two teams
   const no = (teamId: string, code: string, reason: string) => ({ team_id: teamId, ok: false, code, reason });
@@ -1466,7 +1466,7 @@ async function entryVerdicts(tournament: EntryTournament, ids: string[], asOrgan
       const players = roster.filter((u) => userById.has(u)).map((u) => {
         const x = userById.get(u)!;
         const priv = x.show_dob !== true && u !== userId;
-        return { name: x.name || x.username || 'A player', gender: x.gender ?? null, dob: x.dob ?? null, rating: ratingOf.get(u) ?? null, dobPrivate: priv, isSelf: u === userId, ageUnchecked: ageRule && priv && !fitFor(fitRecs, u, pairOf) }; // SEC-W-3 / 3b / 3c
+        return { name: x.name || x.username || 'A player', gender: x.gender ?? null, dob: x.dob ?? null, rating: ratingOf.get(u) ?? null, dobPrivate: priv, isSelf: u === userId, ageUnchecked: ageRule && priv && !fitFor(fitRecs, id, u, pairOf, (o) => userById.get(o)?.dob ?? null) }; // SEC-W-3 / 3b / 3c
       });
       if (asOrganiser || players.some((p) => p.ageUnchecked)) organiserChecked.push(...players);
       const why = categoryProblem(category, players, on);

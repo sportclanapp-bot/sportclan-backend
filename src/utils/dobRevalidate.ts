@@ -1,0 +1,15 @@
+/**
+ * SEC-W-3 root fix (Dipak's decision, 14 Dec 2026): what an APPROVED date-of-birth change re-checks. Every age check of
+ * an order, line-up or entry decides on the dates as they were when it was set (SEC-W-3h, the confirmations'
+ * fingerprints); a change approved later re-validates what it touches, and one that now fails takes the existing
+ * "needs setting again" branch — told only to whoever must act, never which person or rule failed:
+ *  - tie orders not yet played pairing them in a "pairs N+ combined" match (revalidateTieOrders);
+ *  - their own confirmations in events (lapseFitRecords): the next check of an entry they are in asks them again.
+ */
+import { revalidateTieOrders } from '../controllers/tieLineup.controller';
+import { lapseFitRecords } from './eligibilityLock';
+
+export async function revalidateAfterDobChange(userId: string): Promise<void> {
+  await lapseFitRecords(userId);
+  await revalidateTieOrders(userId);
+}

@@ -89,7 +89,7 @@ test('a request: one waiting a person (a new one replaces it), shown back; refus
   expect((await call(getMyDobRequest, 'me')).body.pending).toBeNull();
 });
 
-test('an admin approves: the date is written, the person is told; a second answer is refused', async () => {
+test('an admin approves: the date is written, the person is told; a second answer is refused (approving again only re-checks)', async () => {
   mk('1990-01-01', 10);
   const id = (await call(requestDobChange, 'me', { dob: '1991-01-01' })).body.pending.id;
   const list = await call(adminListDobRequests, ADMIN, {}, {}, { status: 'pending' });
@@ -101,6 +101,9 @@ test('an admin approves: the date is written, the person is told; a second answe
   expect((notifyUsers as jest.Mock).mock.calls.map((c) => [c[0], c[1].title])).toEqual([[['me'], 'Date of birth changed']]);
   const again = await call(adminDecideDobRequest, ADMIN, {}, { id, action: 'decline' });
   expect(again.body.code).toBe('DOB_REQUEST_CLOSED');
+  const re = await call(adminDecideDobRequest, ADMIN, {}, { id, action: 'approve' });
+  expect(re.body).toEqual({ ok: true, status: 'approved', rechecked: true });
+  expect((notifyUsers as jest.Mock).mock.calls).toHaveLength(1); // told once
 });
 
 test('an admin declines: nothing changes, the person is told (with the admin’s note)', async () => {

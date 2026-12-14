@@ -19,6 +19,7 @@ import { dobChangeIsFree, dobFreeUntil } from '../utils/dobChange';
 import { forgetConsent } from '../utils/parentalConsent';
 import { notifyUsers } from '../utils/notify';
 import { parsePagination } from '../utils/pagination';
+import { revalidateAfterDobChange } from '../utils/dobRevalidate';
 
 type Me = { dob: string | null; created_at: string | null };
 const ymd = (d: unknown): string | null => (typeof d === 'string' && d ? d.slice(0, 10) : null);
@@ -121,6 +122,11 @@ export async function adminDecideDobRequest(req: Request, res: Response) {
     const { data: row } = await supabase.from('dob_change_requests').select('id, user_id, current_dob, requested_dob, status').eq('id', id).maybeSingle();
     const r = row as { id: string; user_id: string; current_dob: string | null; requested_dob: string; status: string } | null;
     if (!r) return res.status(404).json({ error: 'Request not found' });
+    // an approval whose re-check didn't finish: approving it again runs the re-check again (nothing else)
+    if (action === 'approve' && r.status === 'approved') {
+      await revalidateAfterDobChange(r.user_id);
+      return res.json({ ok: true, status: 'approved', rechecked: true });
+    }
     const now = new Date().toISOString();
     // compare-and-set: another admin (or the person withdrawing it) got there first → nothing is done twice
     const { data: hit } = await supabase.from('dob_change_requests').update({ status: action === 'approve' ? 'approved' : 'declined', decided_at: now, decided_by: adminId, note })
@@ -144,6 +150,11 @@ export async function adminDecideDobRequest(req: Request, res: Response) {
     try {
       await notifyUsers([r.user_id], { type: 'dob_change', title: 'Date of birth changed', body: 'Your request was approved — your profile shows the new date of birth.', data: { screen: 'EditProfile' } });
     } catch { /* best effort */ }
+    try {
+      await revalidateAfterDobChange(r.user_id);
+    } catch {
+      return res.status(500).json({ error: 'The date of birth was changed, but re-checking their orders and entries didn’t finish. Approve it again to re-check.', code: 'RECHECK_UNFINISHED' });
+    }
     return res.json({ ok: true, status: 'approved' });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });

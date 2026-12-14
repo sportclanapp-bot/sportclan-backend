@@ -22,6 +22,7 @@ import { notifyUsers } from './notify';
 import { writeSettings } from './settingsKeys';
 import { hasAgeRule, settingsOf, ageReferenceYmd, type Category } from './tournamentSettings';
 import { createInvite } from './tournamentInvites';
+import { selectAll } from './selectAll';
 
 type LockTarget = { id: string; settings?: unknown; start_date?: string | null };
 
@@ -81,7 +82,8 @@ export async function fitRecords(tournamentId: string, userIds: string[]): Promi
   const { data, error } = await supabase.from('tournament_invites').select('user_id, options')
     .eq('kind', 'eligibility').eq('tournament_id', tournamentId).eq('status', 'accepted').in('user_id', [...new Set(userIds)]);
   if (error) throw new Error('fitConfirmed: read failed'); // never "confirmed" on a failed read
-  for (const r of (data ?? []) as Array<{ user_id: string; options?: { pair?: unknown; dobs?: unknown } | null }>) {
+  for (const r of (data ?? []) as Array<{ user_id: string; options?: { pair?: unknown; dobs?: unknown; lapsed?: unknown } | null }>) {
+    if (r.options?.lapsed) continue; // SEC-W-3 root fix: made on a date of birth an approved change replaced
     const rec = out.get(r.user_id) ?? { any: false, pairs: new Map<string, PairRec[]>() };
     rec.any = true;
     const k = pairKey(r.options?.pair);
@@ -99,6 +101,20 @@ export function fitFor(records: FitRecords, tournamentId: string, userId: string
   if (!pair) return r.any;
   const others = pair.filter((x) => x !== userId);
   return (r.pairs.get(pairKey(pair)!) ?? []).some((d) => others.every((o) => d[o] === dobPrint(tournamentId, o, dobOf(o))));
+}
+/** SEC-W-3 root fix (Dipak, 14 Dec 2026): an admin approved a change of this person's date of birth. Each of their
+ *  confirmations (that they fit an event, or a pair) was their own check on the OLD date: it no longer counts (kept,
+ *  marked `lapsed`). The next check of an entry they are in asks them again — their own act decides on the new date —
+ *  and a partner's confirmation bound to their old date's fingerprint has lapsed with it already. */
+export async function lapseFitRecords(userId: string): Promise<void> {
+  const rows = await selectAll<{ id: string; options: Record<string, unknown> | null }>((f, t) => supabase.from('tournament_invites').select('id, options')
+    .eq('kind', 'eligibility').eq('user_id', userId).eq('status', 'accepted').order('id').range(f, t));
+  const at = new Date().toISOString();
+  for (const r of rows) {
+    if (r.options?.lapsed) continue;
+    const { error } = await supabase.from('tournament_invites').update({ options: { ...(r.options ?? {}), lapsed: at } }).eq('id', r.id).eq('status', 'accepted');
+    if (error) throw new Error('lapseFitRecords: write failed');
+  }
 }
 /** The birth date of a player as the caller read it — once for the whole decision (re-audit round 4 B2). */
 export type DobOf = (id: string) => string | null | undefined;

@@ -514,6 +514,12 @@ export type TournamentSettings = {
    * the age, birth-date and gender limits can't change. Server-owned: no client sends it; kept as stored by an edit.
    */
   eligibilityLockedAt?: string;
+  /**
+   * SEC-W-3b (audit B1, 13 Dec 2026): the date ages are counted on, frozen with the limits ('YYYY-MM-DD'). Stamped when
+   * the limits lock (or, at the latest, when the start date is moved after they locked), so moving the start date a
+   * day at a time no longer moves the age limit. Server-owned: no client sends it; kept as stored by an edit.
+   */
+  eligibilityAgeOn?: string;
   /** 4.15 · a Swiss (chess): how many rounds; `paired` is the last round the server paired (it writes that, not the app). */
   /**
    * BUILD 4.15 · a Swiss's rounds; `paired` is the server's bookkeeping.
@@ -857,8 +863,10 @@ export function categoryLabel(c: Category | null | undefined, sport?: string | n
   return parts.length ? parts.join(' · ') : null;
 }
 
-/** `dobPrivate`: the player's date of birth isn't shown on their profile (SEC-W-3: an age refusal names no rule). */
-export type CategoryPlayer = { name: string; gender?: string | null; dob?: string | null; rating?: number | null; dobPrivate?: boolean };
+/** `dobPrivate`: the player's date of birth isn't shown on their profile (SEC-W-3: an age refusal names no rule).
+ *  `ageUnchecked` (SEC-W-3b, audit B1): a private birth date that isn't this check's to read — someone else's, not yet
+ *  confirmed by its owner — so the age, birth-date and pair-age parts skip them (they confirm they fit themselves). */
+export type CategoryPlayer = { name: string; gender?: string | null; dob?: string | null; rating?: number | null; dobPrivate?: boolean; ageUnchecked?: boolean };
 
 /**
  * Phase 5 security SEC-W-3 (S-5, Dipak 12 Dec 2026): who may play by age, birth date or gender. These parts of a
@@ -881,6 +889,28 @@ export const ELIGIBILITY_LOCKED = {
 } as const;
 /** SEC-W-3: an age refusal for a player whose date of birth is private names no rule. */
 export const doesntMeetRules = (name: string) => `${name} doesn’t meet this event’s rules.`;
+
+/** SEC-W-3b (audit B1): the day ages are counted on — frozen with the limits, else the start date, else today. */
+export function ageReferenceDate(t: { start_date?: string | null; settings?: unknown } | null | undefined): Date {
+  const frozen = settingsOf(t).eligibilityAgeOn;
+  if (frozen && Number.isFinite(Date.parse(frozen))) return new Date(frozen);
+  const sd = t?.start_date;
+  return sd && Number.isFinite(Date.parse(sd)) ? new Date(sd) : new Date();
+}
+/** SEC-W-3b: what the frozen reference date is stamped as ('YYYY-MM-DD'). */
+export function ageReferenceYmd(t: { start_date?: string | null; settings?: unknown } | null | undefined): string {
+  return ageReferenceDate(t).toISOString().slice(0, 10);
+}
+
+/**
+ * SEC-W-3b (audit B1, 13 Dec 2026): an organiser's or another player's check never reads a verdict off someone else's
+ * private birth date. Such a player is asked to confirm they fit (an 'eligibility' invitation); the one acting sees
+ * this — the same words whatever the birth dates are.
+ */
+export function confirmFitWords(names: string[]): string {
+  const who = names.length <= 1 ? (names[0] ?? 'The player') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  return `Sent — ${who} ${names.length > 1 ? 'confirm' : 'confirms'} they fit this event. Their birth date is private, so they check it themselves.`;
+}
 
 /** Full years on `on` (a date), from a 'YYYY-MM-DD' birth date. */
 export function ageOn(dob: string, on: Date): number | null {
@@ -941,8 +971,8 @@ export function categoryProblem(c: Category | null | undefined, players: Categor
       if (p.gender !== 'male' && p.gender !== 'female') return `${poss(p.name)} profile doesn’t list their gender as ${c.gender === 'men' ? 'man' : 'woman'}. Add it to the profile first.`;
       if (p.gender !== want) return `This is a ${c.gender === 'men' ? 'men’s' : 'women’s'} event, and ${p.name} can’t play in it.`;
     }
-    // Stage 12 · CH10: a birth-date limit decides on its own.
-    if (c.bornFrom || c.bornTo) {
+    // Stage 12 · CH10: a birth-date limit decides on its own. SEC-W-3b: not for a private birth date that isn't ours to read.
+    if ((c.bornFrom || c.bornTo) && !p.ageUnchecked) {
       const dob = p.dob && isIsoDate(p.dob.slice(0, 10)) ? p.dob.slice(0, 10) : null;
       if (!dob) return `${poss(p.name)} profile doesn’t list their date of birth, and this event has an age limit. Add it to the profile first.`;
       // Q15 (Dipak, 21 Nov 2026, N-R3B-1): the organiser sees the player's name only — never their
@@ -950,7 +980,7 @@ export function categoryProblem(c: Category | null | undefined, players: Categor
       if (c.bornFrom && dob < c.bornFrom) return p.dobPrivate ? doesntMeetRules(p.name) : `This event is for players born on or after ${dateWords(c.bornFrom)}, and ${p.name} is over the age limit.`;
       if (c.bornTo && dob > c.bornTo) return p.dobPrivate ? doesntMeetRules(p.name) : `This event is for players born on or before ${dateWords(c.bornTo)}, and ${p.name} is under the age limit.`;
     }
-    if ((c.underAge != null && !c.bornFrom) || (c.minAge != null && !c.bornTo)) {
+    if (((c.underAge != null && !c.bornFrom) || (c.minAge != null && !c.bornTo)) && !p.ageUnchecked) {
       // 7.11: by birth year, the age a player turns in the start date's year.
       const byYear = c.ageBasis === 'year';
       const age = p.dob ? (byYear ? ageInYear(p.dob, on) : ageOn(p.dob, on)) : null;
@@ -982,7 +1012,7 @@ export function categoryProblem(c: Category | null | undefined, players: Categor
     if (!g.has('male') || !g.has('female')) return 'A mixed event needs at least one man and one woman on the team.';
   }
   // Stage 9 · T12: a pair's combined age (two players; a bigger team is checked per rubber).
-  if (c.pairAgeMin != null && players.length === 2) {
+  if (c.pairAgeMin != null && players.length === 2 && !players.some((p) => p.ageUnchecked)) {
     const byYear = c.ageBasis === 'year';
     const ages = players.map((p) => (p.dob ? (byYear ? ageInYear(p.dob, on) : ageOn(p.dob, on)) : null));
     const missing = players.find((_, i) => ages[i] == null);

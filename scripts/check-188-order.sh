@@ -29,5 +29,8 @@ o2=$(psql -X -d b -f "$MIG/186_parental_consent.sql" 2>&1; psql -X -d b -f "$MIG
 echo "$o2" | grep -q ERROR && { echo "2 FAIL: errors on 186 -> 188 -> 188:"; echo "$o2" | grep ERROR | head; fail=1; } || echo "2a 186 -> 188 -> 188 clean: ok"
 chk=$(q b "SELECT (to_regclass('public.tournament_invites') IS NOT NULL)::text || ',' || (SELECT count(*) FROM information_schema.columns WHERE table_name='parental_consents' AND column_name='declined_at') || ',' || (SELECT relrowsecurity FROM pg_class WHERE oid='public.tournament_invites'::regclass)::text")
 [ "$chk" = "true,1,true" ] && echo "2b schema as expected: ok" || { echo "2b FAIL: $chk"; fail=1; }
+# SEC-W-3b: an 'eligibility' invitation is a kind the table takes
+ok=$(psql -X -q -t -A -d b -c "WITH u AS (INSERT INTO public.users DEFAULT VALUES RETURNING id), t AS (INSERT INTO public.tournaments DEFAULT VALUES RETURNING id) INSERT INTO public.tournament_invites (kind, tournament_id, user_id, status) SELECT 'eligibility', t.id, u.id, 'accepted' FROM u, t RETURNING kind" 2>&1)
+[ "$ok" = eligibility ] && echo "2c eligibility kind accepted: ok" || { echo "2c FAIL: $ok"; fail=1; }
 [ $fail = 0 ] && echo PASS || echo FAIL
 exit $fail

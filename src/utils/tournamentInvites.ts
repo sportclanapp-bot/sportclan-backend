@@ -9,6 +9,8 @@
  *   organiser  the creator names a co-organiser → the person accepts
  *   squad      a captain / organiser puts an account from outside the team's roster in its tournament squad → the
  *              player accepts
+ *   eligibility SEC-W-3b (audit B1): someone else's check met this player's PRIVATE birth date in an age-limited
+ *              event → the player checks it themselves (their refusal goes to them alone); accepted = confirmed
  * Never across a block (the inviter and the person, either way). The notice type is 'tournament_invite' (data:
  * inviteId, tournamentId, kind, screen 'TournamentInvites'), as pair invites have theirs.
  */
@@ -16,7 +18,7 @@ import { supabase } from './supabase';
 import { isBlockedBetween } from './blocks';
 import { notifyUsers } from './notify';
 
-export type InviteKind = 'entry' | 'official' | 'organiser' | 'squad';
+export type InviteKind = 'entry' | 'official' | 'organiser' | 'squad' | /** SEC-W-3b: confirm you fit an age-limited event (your birth date is private) */ 'eligibility';
 export type Invite = {
   id: string; kind: InviteKind; tournament_id: string; user_id: string; team_id: string | null; team_name: string | null;
   short_name: string | null; role: string | null; jersey_number: number | null; position: string | null;

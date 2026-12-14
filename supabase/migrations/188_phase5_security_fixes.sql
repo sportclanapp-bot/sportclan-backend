@@ -54,11 +54,14 @@ ALTER TABLE public.team_join_requests ADD COLUMN IF NOT EXISTS proposed_by uuid 
 --   kind 'organiser' the creator names a co-organiser            → the person accepts
 --   kind 'squad'     a captain / organiser puts an account from outside the team's roster in its tournament squad
 --                    → the player accepts (team_id, jersey_number, position)
+--   kind 'eligibility' SEC-W-3b (audit B1): someone else's check met this player's PRIVATE birth date in an
+--                    age-limited event → the player checks it themselves (accepted = they fit; also written, already
+--                    accepted, when a player's own check passed); `options` holds the add it completes
 -- `options` holds what the accept replays (a late entry's mode). One pending invite per (kind, tournament, person,
 -- team). RLS on, no policies: only the server reads it.
 CREATE TABLE IF NOT EXISTS public.tournament_invites (
   id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  kind          text NOT NULL CHECK (kind IN ('entry', 'official', 'organiser', 'squad')),
+  kind          text NOT NULL CHECK (kind IN ('entry', 'official', 'organiser', 'squad', 'eligibility')),
   tournament_id uuid NOT NULL REFERENCES public.tournaments(id) ON DELETE CASCADE,
   user_id       uuid NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
   team_id       uuid REFERENCES public.teams(id) ON DELETE CASCADE,
@@ -80,5 +83,16 @@ CREATE INDEX IF NOT EXISTS tournament_invites_user_idx ON public.tournament_invi
 CREATE INDEX IF NOT EXISTS tournament_invites_team_idx ON public.tournament_invites (team_id, status);
 CREATE INDEX IF NOT EXISTS tournament_invites_tournament_idx ON public.tournament_invites (tournament_id, status);
 ALTER TABLE public.tournament_invites ENABLE ROW LEVEL SECURITY;
+-- (a copy of this table made by an earlier draft of 188: its kind check takes 'eligibility' too)
+DO $$
+DECLARE c text;
+BEGIN
+  FOR c IN SELECT conname FROM pg_constraint WHERE conrelid = 'public.tournament_invites'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) ILIKE '%kind%' LOOP
+    EXECUTE format('ALTER TABLE public.tournament_invites DROP CONSTRAINT %I', c);
+  END LOOP;
+END $$;
+ALTER TABLE public.tournament_invites ADD CONSTRAINT tournament_invites_kind_check
+  CHECK (kind IN ('entry', 'official', 'organiser', 'squad', 'eligibility'));
+CREATE INDEX IF NOT EXISTS tournament_invites_fit_idx ON public.tournament_invites (tournament_id, kind, status, user_id);
 
 COMMIT;

@@ -16,7 +16,8 @@ import { supabase } from '../utils/supabase';
 import { redraw } from './redraw.controller';
 import { directAddTeam, entryCheck, entryInviteInstead, fitLateTeam, generateFixtures } from './tournaments.controller';
 import { CODE_BUSY } from '../utils/uniqueCode';
-import { addPlayersEntry, closePairInvites, loadTournament as loadPairTournament, makeEntryTeam, playersRefusal } from './pairEntries.controller';
+import { addPlayersEntry, closePairInvites, isConfirmFit, loadTournament as loadPairTournament, makeEntryTeam, playersRefusal } from './pairEntries.controller';
+import { askToConfirmFit } from '../utils/eligibilityLock';
 import { isBlockedBetween } from '../utils/blocks';
 
 // POST /tournaments/:id/late-entry { team_id }
@@ -75,7 +76,12 @@ async function latePlayers(req: Request, res: Response, id: string, userId: stri
   const pt = await loadPairTournament(id);
   if (!pt) return res.status(404).json({ error: 'Tournament not found' });
   // the players first: ones who can't enter change nothing
-  const bad = await playersRefusal(pt, ids, { asOrganiser: true, late: true });
+  const bad = await playersRefusal(pt, ids, { asOrganiser: true, organiser: userId, actor: userId, late: true });
+  if (bad && isConfirmFit(bad)) {
+    // SEC-W-3b (audit B1): a private birth date isn't the organiser's to read — those players confirm they fit first
+    await askToConfirmFit(pt, bad.body.confirm_user_ids ?? [], userId);
+    return res.status(409).json({ ...bad.body, error: `${bad.body.error} Add them late again once they have.` });
+  }
   if (bad) return res.status(bad.status).json(bad.body);
   if ((req.body ?? {}).mode === 'redraw') {
     const cleared = await invokeController(redraw, { userId, params: { id } });

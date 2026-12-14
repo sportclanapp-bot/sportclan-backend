@@ -26,7 +26,7 @@ import { isUuid } from '../utils/uuid';
 import { isBlockedBetween, blockedUserIds } from '../utils/blocks';
 import { IN_CHUNK } from '../utils/inChunks';
 import { limitedAmong } from '../utils/parentalConsent';
-import { addPlayersEntry, loadTournament, playersRefusal, entryTeamName, enteredPlayers } from './pairEntries.controller';
+import { addPlayersEntry, loadTournament, playersRefusal, entryTeamName, enteredPlayers, isConfirmFit } from './pairEntries.controller';
 import { ENTER_AN_EVENT } from '../utils/tournamentEvents';
 import { createInvite } from '../utils/tournamentInvites';
 
@@ -370,20 +370,24 @@ export async function bulkEntries(req: Request, res: Response) {
       // already in another entry is (playersRefusal names who)
       const inIt = ids.map((pid) => inEvent.get(pid)?.entry_id ?? null);
       if (inIt[0] && inIt.every((e) => e === inIt[0])) { out.push({ n: l.n, raw: l.raw, status: 'already_entered', team_name: label, players, ...k }); continue; }
+      // SEC-W-3b (audit B1): a private birth date isn't the organiser's to read — the player confirms they fit (the
+      // same line whatever it is); applied, they're asked and the entry is made when they have
+      if (bad && isConfirmFit(bad)) { out.push({ n: l.n, raw: l.raw, status: 'confirm', team_name: label, players, ...k }); continue; }
       if (bad) { out.push({ n: l.n, raw: l.raw, status: 'error', error: unname(bad.body.error), team_name: label, players, ...k }); continue; }
       if (room <= 0) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'This event is full.', team_name: label, players, ...k }); continue; }
       room--;
       out.push({ n: l.n, raw: l.raw, status: 'add', team_name: label, players, ...k });
     }
     if (!req.body?.apply) return res.json({ lines: shown(out), code });
-    let added = 0;
-    for (const l of out.filter((x) => x.status === 'add')) {
-      const r = await invokeController<{ entry?: { id?: string }; error?: string }>(addPlayersEntry, { userId, params: { id }, body: { user_ids: l.players!.map((p) => p.id) } });
+    let added = 0; let sent = 0;
+    for (const l of out.filter((x) => x.status === 'add' || x.status === 'confirm')) {
+      const r = await invokeController<{ entry?: { id?: string }; error?: string; confirm_fit?: boolean }>(addPlayersEntry, { userId, params: { id }, body: { user_ids: l.players!.map((p) => p.id) } });
+      if (r.status === 200 && r.body?.confirm_fit) { l.status = 'sent'; sent++; continue; } // SEC-W-3b: asked to confirm they fit
       if (r.status !== 200) { l.status = 'refused'; l.error = (r.body as { error?: string })?.error ?? 'Not added.'; continue; } // SEC-W-2b: shown() makes an unknown account's CANT_ADD
       l.status = 'added'; l.entry_id = (r.body as { entry?: { id?: string } }).entry?.id; added++;
       if (l._known === false) l.team_name = entryTeamName((l.players ?? []).map((p) => p.name)); // SEC-W-2: named once added
     }
-    return res.json({ lines: shown(out), added, code });
+    return res.json({ lines: shown(out), added, sent, code });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }

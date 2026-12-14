@@ -15,6 +15,7 @@ import { rankTeamsDetailed, pointsFor } from '../utils/standings';
 import { rankExtrasFor } from '../utils/rankExtras';
 import { settingsOf, usesFedRatings, type CategoryPlayer } from '../utils/tournamentSettings';
 import { federationOf } from '../utils/boardFederation';
+import { ageReferenceDate } from '../utils/tournamentSettings';
 import { prizesOf, prizesRefusal, storedPrizes, suggestPrizes, type PrizeCandidate, type PrizeWinner } from '../utils/categoryPrizes';
 import { boardEntries, sportclanRatings } from './boardFederation.controller';
 
@@ -56,7 +57,7 @@ export async function getPrizes(req: Request, res: Response) {
   const names = new Map(entries.map((e) => [e.team_id, e.name]));
   // Each entry's players (gender, birth date — read here, never returned) and its rating in the tournament's ratings.
   const mem = (await selectAllIn(order, (c, f, to) => supabase.from('team_members').select('team_id, user_id').in('team_id', c).order('id').range(f, to))) as Array<{ team_id: string; user_id: string }>;
-  const users = (await selectAllIn([...new Set(mem.map((m) => m.user_id))], (c, f, to) => supabase.from('users').select('id, name, gender, dob').in('id', c).order('id').range(f, to))) as Array<{ id: string; name: string | null; gender: string | null; dob: string | null }>;
+  const users = (await selectAllIn([...new Set(mem.map((m) => m.user_id))], (c, f, to) => supabase.from('users').select('id, name, gender, dob, show_dob').in('id', c).order('id').range(f, to))) as Array<{ id: string; name: string | null; gender: string | null; dob: string | null; show_dob?: boolean | null }>;
   const userOf = new Map(users.map((u) => [u.id, u]));
   const fed = federationOf(x.t.settings);
   const app = usesFedRatings(x.t) ? null : await sportclanRatings(order, x.t.sport_id);
@@ -65,9 +66,9 @@ export async function getPrizes(req: Request, res: Response) {
     team_id: tid, name: names.get(tid) ?? 'Player', rank: i + 1, withdrawn: withdrawn.has(tid),
     rating: app ? app.get(tid) ?? null : fed[tid]?.rating ?? null,
     players: mem.filter((m) => m.team_id === tid).map((m) => userOf.get(m.user_id)).filter((u): u is NonNullable<typeof u> => !!u)
-      .map((u): CategoryPlayer => ({ name: u.name ?? 'Player', gender: u.gender, dob: u.dob })),
+      .map((u): CategoryPlayer => ({ name: u.name ?? 'Player', gender: u.gender, dob: u.dob, ageUnchecked: u.show_dob !== true })), // SEC-W-3b
   }));
-  const on = x.t.start_date && Number.isFinite(Date.parse(x.t.start_date)) ? new Date(x.t.start_date) : new Date();
+  const on = ageReferenceDate(x.t); // SEC-W-3b: the frozen reference date
   const suggested = suggestPrizes(list.categories, list.onePrizeEach, candidates, level, on);
   const confirmed = list.confirmed ? list.confirmed.map((w) => ({ ...w, name: w.team_id ? names.get(w.team_id) ?? 'Player' : null })) : null;
   return res.json({

@@ -19,7 +19,7 @@ import { syncTournamentChatMembers, syncAfterSuccess, canOpenTournamentChat } fr
 import { isTeamManager } from '../utils/teamAuth';
 import { Request, Response } from 'express';
 import { targetUserHidden, isBlockedBetween } from '../utils/blocks'; // E64-029 · BD-4
-import { enteredPlayers, playersRefusal, makeEntryTeam, closePairInvites, loadTournament as loadPairTournament } from './pairEntries.controller'; // BD-4
+import { enteredPlayers, playersRefusal, makeEntryTeam, closePairInvites, loadTournament as loadPairTournament, isConfirmFit } from './pairEntries.controller'; // BD-4
 import { supabase } from '../utils/supabase';
 import { replacedMatchIds } from './matchReplace.controller';
 import { statusAfterFixtures, shouldGoLive, ymd, ymdIn } from '../utils/tournamentStatus';
@@ -98,8 +98,9 @@ import { possessive } from '../utils/possessive';
 import { TOURNAMENT_STATUSES, ALL_LIST_ORDER, bucketSlices, listStatusFilter, tournamentNameRefusal, tournamentDetailsRefusal } from '../utils/tournamentRules';
 import { entryCategory } from '../utils/tournamentSettings'; // CH-5 B
 import { typedBandRating, typedDrawRatings } from '../utils/boardFederation'; // CH-5 B
-import { noteOrganiserCheck, eligibilityLocked } from '../utils/eligibilityLock';
+import { noteOrganiserCheck, eligibilityLocked, fitConfirmed, recordFit, askToConfirmFit, lockEligibility } from '../utils/eligibilityLock';
 import { createInvite, teamManagers, tournamentName, personName } from '../utils/tournamentInvites'; // SEC-W-8
+import { hasAgeRule, ageReferenceDate, ageReferenceYmd, confirmFitWords } from '../utils/tournamentSettings';
 import { settingsRefusal, storedSettings, settingsOf, tiebreakRefusal, storedTiebreaks, changedDrawKey, categoryProblem, eligibilityChanged, ELIGIBILITY_LOCKED, swissCreateRefusal, ladderCreateRefusal, swissRoundsProblem, tableInputs, withdrawnRule, deletedWithdrawn, pointsAdjustMap, pointAdjustRefusal, playoffsOn, playoffsDrawn, playoffName, amateurDeclarationRefusal, waitlistOn } from '../utils/tournamentSettings';
 import { CONSOLATION_ONLY, consolationWaiting, drawLinkProblem, enterInto, luckyLosers, onKnockoutDecided, qualifyingPending } from '../utils/drawLinks';
 import { promoteWaitlist } from '../utils/waitlist';
@@ -1088,7 +1089,7 @@ type EntryTournament = {
   parent_id?: string | null;
   entry_kind?: string | null; // badminton gap 2
 };
-type EntryRefusal = { status: number; body: { error: string; code: string } };
+type EntryRefusal = { status: number; body: { error: string; code: string; /** SEC-W-3b: CONFIRM_FIT */ confirm_user_ids?: string[] } };
 const ENTRY_TOURNAMENT_COLS = 'id, name, status, sport_id, max_teams, registration_deadline, fixtures_generated, created_by, settings, start_date, is_parent, parent_id, entry_kind, format';
 
 /**
@@ -1106,15 +1107,18 @@ const ENTRY_TOURNAMENT_COLS = 'id, name, status, sport_id, max_teams, registrati
  */
 /** BUILD 4.14 · why a team's roster doesn't fit a category (naming a player), or null. */
 async function categoryRefusalFor(
-  category: NonNullable<ReturnType<typeof settingsOf>['category']>, teamId: string, sportId: string | null, startDate: string | null,
+  category: NonNullable<ReturnType<typeof settingsOf>['category']>, teamId: string, sportId: string | null,
+  /** SEC-W-3b: ages on its frozen reference date (else the start date); confirmations are per tournament */
+  tournament: { id: string; start_date?: string | null; settings?: unknown },
   /** CH-5 B: the entry's typed federation rating stands for every player's (undefined: the SportClan ratings, as before). */
   typedRating?: number | null,
-  /** SEC-W-3: an organiser's check (direct add): the tournament, so a private birth date checked locks the limits. */
-  organiserCheck?: { tournament: { id: string; settings?: unknown }; userId: string },
-): Promise<string | null> {
+  /** SEC-W-3: an organiser's check (direct add) locks the limits when it meets a private birth date. SEC-W-3b (audit
+   *  B1): `actor` — who is acting, the only player whose private birth date is read; anyone else's confirms. */
+  check?: { actor?: string; organiser?: boolean },
+): Promise<{ why: string | null; confirm: Array<{ id: string; name: string }> }> {
   const { data: roster } = await supabase.from('team_members').select('user_id').eq('team_id', teamId);
   const ids = Array.from(new Set(((roster ?? []) as Array<{ user_id: string | null }>).map((m) => m.user_id).filter((x): x is string => !!x)));
-  if (ids.length === 0) return null;
+  if (ids.length === 0) return { why: null, confirm: [] };
   const users = await selectAllIn(ids, (c, f, to) => supabase.from('users').select('id, name, username, gender, dob, show_dob').in('id', c).order('id').range(f, to));
   const ratings = new Map<string, number>();
   if (typedRating !== undefined) { if (typedRating != null) for (const u of ids) ratings.set(u, typedRating); } // CH-5 B
@@ -1122,19 +1126,31 @@ async function categoryRefusalFor(
     const profs = await selectAllIn(ids, (c, f, to) => supabase.from('user_sport_profiles').select('user_id, rating').eq('sport_id', sportId).in('user_id', c).order('user_id').range(f, to));
     for (const p of (profs ?? []) as Array<{ user_id: string; rating: number | null }>) if (p.rating != null) ratings.set(p.user_id, Number(p.rating));
   }
-  const on = startDate && Number.isFinite(Date.parse(startDate)) ? new Date(startDate) : new Date();
-  const players = ((users ?? []) as Array<{ id: string; name?: string | null; username?: string | null; gender?: string | null; dob?: string | null; show_dob?: boolean | null }>).map((u) => ({
-    name: u.name || u.username || 'A player', gender: u.gender ?? null, dob: u.dob ?? null, rating: ratings.get(u.id) ?? null,
-    dobPrivate: u.show_dob !== true, isSelf: u.id === organiserCheck?.userId, // SEC-W-3
-  }));
-  if (organiserCheck) await noteOrganiserCheck(organiserCheck.tournament, category, players);
-  return categoryProblem(category, players, on);
+  const rows = (users ?? []) as Array<{ id: string; name?: string | null; username?: string | null; gender?: string | null; dob?: string | null; show_dob?: boolean | null }>;
+  const actor = check?.actor;
+  const ageRule = hasAgeRule(category);
+  const confirmed = ageRule ? await fitConfirmed(tournament.id, rows.filter((u) => u.id !== actor && u.show_dob !== true).map((u) => u.id)) : new Set<string>();
+  const players = rows.map((u) => {
+    const priv = u.show_dob !== true && u.id !== actor; // SEC-W-3 / 3b: the actor hears about their own birth date
+    return { name: u.name || u.username || 'A player', gender: u.gender ?? null, dob: u.dob ?? null, rating: ratings.get(u.id) ?? null,
+      dobPrivate: priv, isSelf: u.id === actor, ageUnchecked: ageRule && priv && !confirmed.has(u.id) };
+  });
+  if (check?.organiser || players.some((p) => p.ageUnchecked)) await noteOrganiserCheck(tournament, category, players);
+  const why = categoryProblem(category, players, ageReferenceDate(tournament));
+  if (why) return { why, confirm: [] };
+  const me = actor ? rows.find((u) => u.id === actor) : undefined;
+  if (ageRule && me && me.show_dob !== true) await recordFit(tournament, me.id); // the actor's own check passed
+  return { why: null, confirm: rows.filter((_, i) => players[i]!.ageUnchecked).map((u, ) => ({ id: u.id, name: u.name || u.username || 'A player' })) };
 }
+
+/** SEC-W-3b (audit B1): replayed from an accepted invitation, the person who accepted is the one acting (server-only). */
+const fitActorOf = (req: Request): string | undefined => (req as { internal?: { fitActor?: string } }).internal?.fitActor;
 
 async function entryRefusal(
   t: EntryTournament,
   teamId: string,
-  opts: { capCounts: Array<'pending' | 'approved'>; deadline: boolean; overlap: boolean; allowFull?: boolean; replacement?: boolean; /** SEC-W-3: the organiser adding */ organiser?: string },
+  opts: { capCounts: Array<'pending' | 'approved'>; deadline: boolean; overlap: boolean; allowFull?: boolean; replacement?: boolean; /** SEC-W-3: the organiser adding */ organiser?: string;
+    /** SEC-W-3b (audit B1): who is acting (the only roster player whose private birth date is read); undefined = nobody's */ actor: string | undefined },
 ): Promise<EntryRefusal | null> {
   // Badminton gap 1: a tournament made of events is entered through an event.
   if (t.is_parent) return { status: 409, body: ENTER_AN_EVENT };
@@ -1190,9 +1206,15 @@ async function entryRefusal(
   // BUILD 4.14: every player on the team fits the tournament's category (CH-5: a typed-rating band waits for the typed rating).
   const category = entryCategory(settingsOf(t as { settings?: unknown }).category, settingsOf(t as { settings?: unknown }));
   if (category) {
-    const why = await categoryRefusalFor(category, teamId, t.sport_id ?? null, (t as { start_date?: string | null }).start_date ?? null, undefined,
-      opts.organiser ? { tournament: t as { id: string; settings?: unknown }, userId: opts.organiser } : undefined);
+    const { why, confirm } = await categoryRefusalFor(category, teamId, t.sport_id ?? null, t as { id: string; start_date?: string | null; settings?: unknown }, undefined,
+      { actor: opts.actor, organiser: !!opts.organiser });
     if (why) return { status: 400, body: { error: why, code: 'CATEGORY' } };
+    // SEC-W-3b (audit B1): roster players whose private birth date isn't the actor's to read confirm they fit first —
+    // the same answer whatever their birth dates are. They're asked now; the team is entered again once they have.
+    if (confirm.length) {
+      await askToConfirmFit(t as { id: string; name?: string | null; start_date?: string | null; settings?: unknown }, confirm.map((c) => c.id), opts.actor ?? (t as { created_by?: string | null }).created_by ?? confirm[0]!.id);
+      return { status: 409, body: { error: `${confirmFitWords(confirm.map((c) => c.name))} Enter the team again once they have.`, code: 'CONFIRM_FIT', confirm_user_ids: confirm.map((c) => c.id) } };
+    }
   }
   // Badminton gap 3: the tournament's limit of events per player (its roster).
   if (t.parent_id) {
@@ -1401,11 +1423,16 @@ async function entryVerdicts(tournament: EntryTournament, ids: string[], asOrgan
     teamsOfPlayer.set(m.user_id, [...(teamsOfPlayer.get(m.user_id) ?? []), m.team_id]);
   }
   const sportName = typeof (sport as { name?: unknown } | null)?.name === 'string' ? (sport as { name: string }).name.toLowerCase() : null;
-  const on = t.start_date && Number.isFinite(Date.parse(t.start_date)) ? new Date(t.start_date) : new Date();
+  const on = ageReferenceDate(t); // SEC-W-3b: the frozen reference date
+  // SEC-W-3b (audit B1): a private birth date of anyone but the one checking isn't read — those players confirm
+  // they fit when the team is entered (the verdict says so, the same whatever their birth dates are)
+  const ageRule = hasAgeRule(category);
+  const confirmedFit = ageRule ? await fitConfirmed(id, allPlayers.filter((u) => u !== userId && userById.get(u)?.show_dob !== true)) : new Set<string>();
   const clashIdOf = new Map<string, string>();
   const clashUserOf = new Map<string, string>(); // E64-010: the player on two teams
   const no = (teamId: string, code: string, reason: string) => ({ team_id: teamId, ok: false, code, reason });
-  const organiserChecked: Array<{ dobPrivate?: boolean; isSelf?: boolean }> = []; // SEC-W-3
+  const organiserChecked: Array<{ dobPrivate?: boolean; isSelf?: boolean; ageUnchecked?: boolean }> = []; // SEC-W-3
+  const unconfirmedOf = new Map<string, string[]>(); // SEC-W-3b
   const verdicts = ids.map((teamId) => {
     if (t.is_parent) return no(teamId, ENTER_AN_EVENT.code, ENTER_AN_EVENT.error);
     if (t.entry_kind === 'singles' || t.entry_kind === 'doubles') return no(teamId, ENTER_AS_PLAYERS.code, ENTER_AS_PLAYERS.error);
@@ -1435,17 +1462,21 @@ async function entryVerdicts(tournament: EntryTournament, ids: string[], asOrgan
     if (category && roster.length) {
       const players = roster.filter((u) => userById.has(u)).map((u) => {
         const x = userById.get(u)!;
-        return { name: x.name || x.username || 'A player', gender: x.gender ?? null, dob: x.dob ?? null, rating: ratingOf.get(u) ?? null, dobPrivate: x.show_dob !== true, isSelf: u === userId }; // SEC-W-3
+        const priv = x.show_dob !== true && u !== userId;
+        return { name: x.name || x.username || 'A player', gender: x.gender ?? null, dob: x.dob ?? null, rating: ratingOf.get(u) ?? null, dobPrivate: priv, isSelf: u === userId, ageUnchecked: ageRule && priv && !confirmedFit.has(u) }; // SEC-W-3 / 3b
       });
-      if (asOrganiser) organiserChecked.push(...players);
+      if (asOrganiser || players.some((p) => p.ageUnchecked)) organiserChecked.push(...players);
       const why = categoryProblem(category, players, on);
       if (why) return no(teamId, 'CATEGORY', why);
+      unconfirmedOf.set(teamId, players.filter((p) => p.ageUnchecked).map((p) => p.name));
     }
     // E64-010: the player too, so the reason can name them.
     const clashU = roster.find((u) => (teamsOfPlayer.get(u) ?? []).some((other) => other !== teamId));
     const clash = clashU ? (teamsOfPlayer.get(clashU) ?? []).find((other) => other !== teamId) : undefined;
     if (clash) { clashIdOf.set(teamId, clash); if (clashU) clashUserOf.set(teamId, clashU); return no(teamId, 'ROSTER_OVERLAP', '…'); }
-    return { team_id: teamId, ok: true, code: null, reason: null };
+    const waiting = unconfirmedOf.get(teamId) ?? [];
+    if (waiting.length) return { team_id: teamId, ok: true, code: 'CONFIRM_FIT', reason: `${waiting.length === 1 ? `${waiting[0]} confirms` : `${waiting.length} players confirm`} they fit this event when it’s entered (their birth date is private).` };
+    return { team_id: teamId, ok: true, code: null as string | null, reason: null as string | null };
   });
   const clashIds = [...new Set(clashIdOf.values())];
   if (clashIds.length) {
@@ -1535,7 +1566,7 @@ export async function directAddTeam(req: Request, res: Response) {
       return res.status(403).json({ error: 'Only the organiser can directly add teams' });
     }
 
-    const refusal = await entryRefusal(tournament as EntryTournament, team_id, { capCounts: ['approved'], deadline: false, overlap: false, organiser: userId });
+    const refusal = await entryRefusal(tournament as EntryTournament, team_id, { capCounts: ['approved'], deadline: false, overlap: false, organiser: userId, actor: fitActorOf(req) ?? userId });
     if (refusal) return res.status(refusal.status).json(refusal.body);
 
     // Check not already entered. 6 Oct 2026: a rejected or withdrawn entry is
@@ -1622,7 +1653,7 @@ async function fitLateTeamInner(id: string, teamId: string, userId: string): Pro
     // singles / doubles event's late player or pair is fitted in as a team is (its line-ups filled once it is in)
     return { status: 409, body: { error: `This draw can’t take a late ${who} in its place — make the draw again with ${who === 'team' ? 'it' : 'them'}.`, code: 'FIT_FORMAT' } };
   }
-  const refusal = await entryRefusal(t as EntryTournament, teamId, { capCounts: ['approved'], deadline: false, overlap: false, replacement: true });
+  const refusal = await entryRefusal(t as EntryTournament, teamId, { capCounts: ['approved'], deadline: false, overlap: false, replacement: true, actor: userId });
   if (refusal) return { status: refusal.status, body: refusal.body as Record<string, unknown> };
   const { data: existing } = await supabase.from('tournament_entries').select('id, status').eq('tournament_id', id).eq('team_id', teamId).maybeSingle();
   if (existing && existing.status !== 'rejected' && existing.status !== 'withdrawn') return { status: 400, body: { error: `${who === 'team' ? 'Team' : who === 'pair' ? 'Pair' : 'Player'} already registered`, code: 'ALREADY_ENTERED' } };
@@ -1893,13 +1924,17 @@ export async function replaceWithdrawnTeam(req: Request, res: Response) {
         if (pid !== userId && (await isBlockedBetween(userId, pid))) return res.status(403).json({ error: 'You can’t add this player.', code: 'BLOCKED' });
       }
       const pt = await loadPairTournament(String(id));
-      const bad = pt ? await playersRefusal(pt, newPlayers, { asOrganiser: true, organiser: userId, replacement: true }) : { status: 404, body: { error: 'Tournament not found', code: 'NOT_FOUND' } };
+      const bad = pt ? await playersRefusal(pt, newPlayers, { asOrganiser: true, organiser: userId, actor: userId, replacement: true }) : { status: 404, body: { error: 'Tournament not found', code: 'NOT_FOUND' } };
+      if (pt && bad && isConfirmFit(bad)) { // SEC-W-3b (audit B1): they confirm they fit first
+        await askToConfirmFit(pt, bad.body.confirm_user_ids ?? [], userId);
+        return res.status(409).json({ ...bad.body, error: `${bad.body.error} Make the replacement again once they have.` });
+      }
       if (bad) return res.status(bad.status).json(bad.body);
       const made = await makeEntryTeam(tournament as { sport_id: string | null }, newPlayers, userId);
       if (!made.team) return made.busy ? res.status(503).json(CODE_BUSY) : res.status(500).json({ error: made.error ?? 'Couldn’t make the entry.' });
       madeTeam = made.team.id; team_id = made.team.id;
     }
-    const refusal = await entryRefusal(tournament as EntryTournament, team_id!, { capCounts: ['approved'], deadline: false, overlap: false, replacement: true });
+    const refusal = await entryRefusal(tournament as EntryTournament, team_id!, { capCounts: ['approved'], deadline: false, overlap: false, replacement: true, actor: fitActorOf(req) ?? userId });
     if (refusal) await takeBack();
     if (refusal) return res.status(refusal.status).json(refusal.body);
     const { data: existing } = await supabase.from('tournament_entries').select('id, status').eq('tournament_id', id).eq('team_id', team_id).maybeSingle();
@@ -2085,7 +2120,7 @@ async function enterTeam(tournamentId: string, teamId: unknown, userId: string, 
   // Checked before the reopen/insert so a re-entry after a rejection is
   // re-validated too.
   const waitOk = waitlistOn(tournament as { settings?: unknown });
-  const refusal = await entryRefusal(tournament as EntryTournament, teamId, { capCounts: ['pending', 'approved'], deadline: true, overlap: true, allowFull: waitOk });
+  const refusal = await entryRefusal(tournament as EntryTournament, teamId, { capCounts: ['pending', 'approved'], deadline: true, overlap: true, allowFull: waitOk, actor: userId });
   if (refusal) return refusal;
   // Stage 9 · T13: full — the entry waits on the waitlist, in order.
   let full = false;
@@ -2271,7 +2306,7 @@ async function changeEntry(id: string, entryId: string, userId: string, body: Re
     // B08-F4/F8/F9: nor into a finished tournament, past max_teams, or from
     // another sport — the same rules as every other way in.
     if (status === 'approved' && entry.status !== 'approved') {
-      const refusal = await entryRefusal(tournament as EntryTournament, entry.team_id, { capCounts: ['approved'], deadline: false, overlap: false });
+      const refusal = await entryRefusal(tournament as EntryTournament, entry.team_id, { capCounts: ['approved'], deadline: false, overlap: false, actor: userId });
       if (refusal) return { status: refusal.status, body: refusal.body };
     }
   } else if (status === 'withdrawn') {
@@ -2914,6 +2949,17 @@ export async function updateTournament(req: Request, res: Response) {
     // in between makes it miss: 409, never a silent overwrite).
     let data: Record<string, any> | null = null;
     let error: unknown = null;
+    // SEC-W-3b (audit B1): ages are counted on a date frozen with the limits — the start date can still move, but once
+    // the limits are locked it no longer moves the age limit (moving it a day at a time read a private birth date).
+    if ('start_date' in update && String(update.start_date ?? '').slice(0, 10) !== String((tournament as { start_date?: string | null }).start_date ?? '').slice(0, 10)) {
+      const s0 = settingsOf(tournament as { settings?: unknown });
+      if (!s0.eligibilityAgeOn && hasAgeRule(s0.category) && (await eligibilityLocked({ id: String(id), settings: s0 }))) {
+        const frozen = ageReferenceYmd(tournament as { start_date?: string | null; settings?: unknown });
+        const prev = buildSettings;
+        buildSettings = (c) => { const b = prev ? prev(c) : c; return b.eligibilityAgeOn ? b : { ...b, eligibilityAgeOn: frozen }; };
+        if (!('settings' in update)) update.settings = undefined; // written through writeSettings (the stored settings, rebuilt)
+      }
+    }
     if ('settings' in update && buildSettings) {
       // E64 final L3 FC-S2: the settings are written through writeSettings — built on the revision read with the
       // tournament, and when another write (picked awards, the computed winners stored at completion, a draw of
@@ -5957,10 +6003,16 @@ export async function generateFixtures(req: Request, res: Response) {
     // every team against the category again, naming who no longer fits.
     const drawCategory = settingsOf(tournament as { settings?: unknown }).category;
     if (drawCategory) {
+      const drawT = { ...(tournament as { start_date?: string | null; settings?: unknown; name?: string | null }), id: String(id) }; // SEC-W-3b
       for (const t of teams) {
-        const why = await categoryRefusalFor(drawCategory, t.id, (tournament as { sport_id?: string }).sport_id ?? null, (tournament as { start_date?: string | null }).start_date ?? null,
-          typedBandRating(tournament as { settings?: unknown }, t.id)); // CH-5 B: the typed rating
+        const { why, confirm } = await categoryRefusalFor(drawCategory, t.id, (tournament as { sport_id?: string }).sport_id ?? null, drawT,
+          typedBandRating(tournament as { settings?: unknown }, t.id), { actor: userId, organiser: true }); // CH-5 B: the typed rating
         if (why) return res.status(400).json({ error: `${t.name}: ${why}`, code: 'CATEGORY' });
+        // SEC-W-3b (audit B1): a player who joined since and whose birth date is private confirms they fit first
+        if (confirm.length) {
+          await askToConfirmFit(drawT, confirm.map((c) => c.id), userId);
+          return res.status(409).json({ error: `${t.name}: ${confirmFitWords(confirm.map((c) => c.name))} Make the draw once they have.`, code: 'CONFIRM_FIT', confirm_user_ids: confirm.map((c) => c.id) });
+        }
       }
     }
     // BUILD 1.10: a group of one has no matches and the knockout never seeds.

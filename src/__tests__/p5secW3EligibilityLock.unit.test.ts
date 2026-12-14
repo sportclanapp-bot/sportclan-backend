@@ -6,6 +6,7 @@
  *    age limits against a private birth date (settings.eligibilityLockedAt) — the organiser is told why.
  */
 import { fakeDb } from './helpers/fakeSupabase';
+// (SEC-W-3b: the organiser's add of a private birth date is a request to confirm — see p5secW3bNoVerdictOnPrivateDob)
 
 const ORG = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000001';
 const KID = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000002'; // private DOB
@@ -52,11 +53,14 @@ test('a private birth date: “doesn’t meet this event’s rules”, no rule n
   expect(categoryProblem({ pairAgeMin: 90 }, [{ name: 'A', dob: '2000-01-01', dobPrivate: true }, { name: 'B', dob: '2000-01-01' }], on)).toBe('A and B don’t meet this event’s rules.');
 });
 
-test('the organiser’s add of a private-DOB player names no rule, and locks the age / gender limits', async () => {
+// SEC-W-3b (audit B1, 13 Dec 2026): the organiser's add no longer reads a verdict off a private birth date at all —
+// the player confirms they fit (p5secW3bNoVerdictOnPrivateDob); the lock stays.
+test('the organiser’s add of a private-DOB player reads no verdict (they confirm they fit), and locks the age / gender limits', async () => {
   db = mkDb();
   const r = await run(addPlayersEntry, ORG, { user_ids: [KID] });
-  expect(r.statusCode).toBe(400);
-  expect(r.body.error).toBe('Kiran doesn’t meet this event’s rules.');
+  expect(r.statusCode).toBe(200);
+  expect(r.body).toEqual(expect.objectContaining({ entry: null, confirm_fit: true }));
+  expect(r.body.notice).toMatch(/^Sent — Kiran confirms they fit this event/);
   expect(settings().eligibilityLockedAt).toEqual(expect.any(String));
   const edit = await run(updateTournament, ORG, { settings: { category: { underAge: 14 } } });
   expect(edit.statusCode).toBe(409);

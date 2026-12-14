@@ -24,8 +24,11 @@ import { cleanTeamName, generateJoinCode } from './teams.controller';
 import { CODE_BUSY, insertWithFreshCode } from '../utils/uniqueCode';
 import { selectAllIn } from '../utils/selectAll';
 import { acceptSquadInvite } from './squads.controller';
+import { addPlayersEntry } from './pairEntries.controller';
+import { lockEligibility } from '../utils/eligibilityLock';
+import { settingsOf, entryCategory, categoryProblem, ageReferenceDate } from '../utils/tournamentSettings';
 
-const KIND_WORDS: Record<string, string> = { entry: 'tournament entry', official: 'official role', organiser: 'co-organiser role', squad: 'squad place' };
+const KIND_WORDS: Record<string, string> = { entry: 'tournament entry', official: 'official role', organiser: 'co-organiser role', squad: 'squad place', eligibility: 'request to confirm they fit' };
 
 /** Who may answer: an entry for an existing team → any of its captain / co-captains; anything else → the person asked. */
 async function mayAnswer(inv: Invite, userId: string): Promise<boolean> {
@@ -90,7 +93,8 @@ async function teamForNewEntry(inv: Invite, userId: string): Promise<{ teamId: s
 async function replay(inv: Invite, userId: string): Promise<{ status: number; body: unknown }> {
   const by = inv.invited_by;
   if (!by) return { status: 409, body: { error: 'Whoever sent this can’t add it any more.', code: 'INVITE_CLOSED' } };
-  const internal = { acceptedInvite: true };
+  // SEC-W-3b (audit B1): the one accepting is the one acting — only their private birth date is read in the replay
+  const internal = { acceptedInvite: true, fitActor: userId };
   const opts = (inv.options ?? {}) as { late?: boolean; mode?: string; replace?: string };
   switch (inv.kind) {
     case 'entry': {
@@ -106,9 +110,34 @@ async function replay(inv: Invite, userId: string): Promise<{ status: number; bo
       return invokeController(addTournamentOrganiser, { userId: by, params: { id: inv.tournament_id }, body: { user_id: userId }, internal });
     case 'squad':
       return acceptSquadInvite(inv, userId);
+    case 'eligibility':
+      return confirmFit(inv, userId);
     default:
       return { status: 400, body: { error: 'Unknown invitation.' } };
   }
+}
+
+/**
+ * SEC-W-3b (audit B1): the player confirms they fit an age-limited event — their own check, on their own birth date,
+ * with its reason told to them alone (nothing reaches whoever asked unless they fit). Then whatever waited for them is
+ * replayed as the organiser who asked (an add of a player / pair: made once every player in it has confirmed).
+ */
+async function confirmFit(inv: Invite, userId: string): Promise<{ status: number; body: unknown }> {
+  const { data: t } = await supabase.from('tournaments').select('id, name, settings, start_date').eq('id', inv.tournament_id).maybeSingle();
+  if (!t) return { status: 404, body: { error: 'Tournament not found', code: 'NOT_FOUND' } };
+  const { data: me } = await supabase.from('users').select('id, name, username, gender, dob').eq('id', userId).maybeSingle();
+  const u = me as { name?: string | null; username?: string | null; gender?: string | null; dob?: string | null } | null;
+  const category = entryCategory(settingsOf(t).category, settingsOf(t));
+  const why = categoryProblem(category, [{ name: u?.name || u?.username || 'You', gender: u?.gender ?? null, dob: u?.dob ?? null }], ageReferenceDate(t as { start_date?: string | null; settings?: unknown }));
+  if (why) return { status: 400, body: { error: why, code: 'CATEGORY' } }; // their own birth date: the reason, to them alone
+  await lockEligibility(t as { id: string; settings?: unknown; start_date?: string | null }); // the limits and their date stay as confirmed
+  const opts = (inv.options ?? {}) as { replay?: string; user_ids?: unknown };
+  if (opts.replay === 'players' && Array.isArray(opts.user_ids) && inv.invited_by) {
+    const r = await invokeController<{ entry?: unknown; confirm_fit?: boolean; error?: string }>(addPlayersEntry, { userId: inv.invited_by, params: { id: inv.tournament_id }, body: { user_ids: opts.user_ids as string[] }, internal: { acceptedInvite: true, fitActor: userId } });
+    if (r.status !== 200) return r; // (e.g. the event filled up) — told to them; the invitation stays to try again
+    return { status: 200, body: r.body?.confirm_fit ? { confirmed: true, waiting_for_partner: true } : { confirmed: true, entry: r.body?.entry ?? null } };
+  }
+  return { status: 200, body: { confirmed: true } };
 }
 
 export async function answerInvite(req: Request, res: Response) {

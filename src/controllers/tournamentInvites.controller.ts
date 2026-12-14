@@ -21,6 +21,7 @@ import { directAddTeam, addTournamentOrganiser, replaceWithdrawnTeam } from './t
 import { addTournamentOfficial } from './features.controller';
 import { lateEntry } from './lateEntry.controller';
 import { cleanTeamName, generateJoinCode } from './teams.controller';
+import { CODE_BUSY, insertWithFreshCode } from '../utils/uniqueCode';
 import { selectAllIn } from '../utils/selectAll';
 import { acceptSquadInvite } from './squads.controller';
 
@@ -76,9 +77,9 @@ async function teamForNewEntry(inv: Invite, userId: string): Promise<{ teamId: s
   const mine = ((own ?? []) as Array<{ team_id: string; team: { name?: string; sport_id?: string; deleted_at?: string | null } | null }>)
     .find((r) => r.team && !r.team.deleted_at && r.team.sport_id === sportId && String(r.team.name ?? '').toLowerCase() === name.value!.toLowerCase());
   if (mine) return { teamId: mine.team_id };
-  let join_code = generateJoinCode();
-  for (let i = 0; i < 5; i++) { const { data: ex } = await supabase.from('teams').select('id').eq('join_code', join_code).maybeSingle(); if (!ex) break; join_code = generateJoinCode(); }
-  const { data: team, error } = await supabase.from('teams').insert({ sport_id: sportId, name: name.value, created_by: userId, join_code, ...(inv.short_name ? { short_name: inv.short_name } : {}) }).select('id').single();
+  // Audit N2 (P4 scale 0a): a clash on the join code's key tries a fresh code; out of tries a clean 503, nothing made.
+  const { data: team, error, busy } = await insertWithFreshCode<{ id: string }>('join_code', () => supabase.from('teams').insert({ sport_id: sportId, name: name.value, created_by: userId, join_code: generateJoinCode(), ...(inv.short_name ? { short_name: inv.short_name } : {}) }).select('id').single());
+  if (busy) return { status: 503, body: { ...CODE_BUSY } };
   if (error || !team) return { status: 500, body: { error: 'The team couldn’t be made. Try again.' } };
   const teamId = (team as { id: string }).id;
   await supabase.from('team_members').insert({ team_id: teamId, user_id: userId, role: 'captain' });

@@ -63,6 +63,8 @@ import { createTeam } from '../controllers/teams.controller';
 import { createTournament } from '../controllers/tournaments.controller';
 // eslint-disable-next-line import/first
 import { register } from '../controllers/auth.controller';
+// eslint-disable-next-line import/first
+import { answerInvite } from '../controllers/tournamentInvites.controller';
 
 const ORG = 'cccccccc-cccc-4ccc-8ccc-000000000001';
 const P = 'cccccccc-cccc-4ccc-8ccc-000000000002';
@@ -78,7 +80,7 @@ const call = async (fn: any, userId: string | undefined, params: object, body: o
 const seed = () => fakeDb({
   users: [ORG, P].map((id, i) => ({ id, name: `P${i}`, username: `p${i}`, gender: 'male', dob: '1990-01-01' })),
   tournaments: [{ id: EV, name: 'Chess Open', status: 'upcoming', sport_id: SPORT, max_teams: 1024, created_by: ORG, settings: { v: 1, entry: 'open' }, start_date: '2026-12-20', entry_kind: 'singles', fixtures_generated: false }],
-  teams: [], team_members: [], cities: [],
+  teams: [], team_members: [], cities: [], tournament_invites: [], tournament_entries: [],
 });
 beforeEach(() => { db = seed(); clash = {}; mockOtp.clear(); });
 const plan = (table: string, col: string, p: boolean[], key?: string) => { clash[table] = { col, plan: p, key, calls: 0, tried: [] }; };
@@ -168,4 +170,35 @@ test('the clash test and the code', () => {
   const c = randomCode(6, 'E');
   expect(c).toHaveLength(7);
   expect([...c.slice(1)].every((ch) => CODE_CHARS.includes(ch))).toBe(true);
+});
+
+// Audit N2 (13 Dec 2026): SEC-W-8's bulk-teams invitation, accepted by a captain with no team of that name yet, made
+// the team with the old look-up-then-insert join code — a clash lost the entry again. It goes through the retry too.
+describe('a bulk-teams invitation accepted (the team is made in the captain’s name)', () => {
+  const TEV = 'cccccccc-cccc-4ccc-8ccc-000000000098';
+  const INV = 'cccccccc-cccc-4ccc-8ccc-000000000055';
+  const withInvite = () => {
+    db.t('tournaments').push({ id: TEV, name: 'Pune Cup', status: 'upcoming', sport_id: SPORT, max_teams: 16, created_by: ORG, settings: { v: 1 }, start_date: '2026-12-20', entry_kind: null, fixtures_generated: false, format: 'knockout' });
+    db.t('tournament_invites').push({ id: INV, kind: 'entry', tournament_id: TEV, user_id: P, team_id: null, team_name: 'Lions', short_name: null, role: null, jersey_number: null, position: null, options: null, invited_by: ORG, status: 'pending', created_at: '2026-12-13T00:00:00Z', decided_at: null });
+  };
+  test('its join code clashes once: a fresh code, the team is made and entered', async () => {
+    withInvite();
+    plan('teams', 'join_code', [true]);
+    const r = await call(answerInvite, P, { inviteId: INV, action: 'accept' });
+    expect(r.statusCode).toBe(200);
+    expect(clash.teams!.tried).toHaveLength(2);
+    expect(clash.teams!.tried[0]).not.toBe(clash.teams!.tried[1]);
+    const team = db.t('teams').find((x: any) => x.name === 'Lions') as any;
+    expect(team.join_code).toBe(clash.teams!.tried[1]);
+    expect(db.t('tournament_entries').filter((e: any) => e.tournament_id === TEV)).toHaveLength(1);
+  });
+  test('every try clashes: 503 CODE_BUSY, no team, the invitation still waiting', async () => {
+    withInvite();
+    plan('teams', 'join_code', Array(50).fill(true));
+    const r = await call(answerInvite, P, { inviteId: INV, action: 'accept' });
+    expect([r.statusCode, r.body.code]).toEqual([503, 'CODE_BUSY']);
+    expect(clash.teams!.tried).toHaveLength(CODE_TRIES);
+    expect(db.t('teams')).toHaveLength(0);
+    expect((db.t('tournament_invites')[0] as any).status).toBe('pending');
+  });
 });

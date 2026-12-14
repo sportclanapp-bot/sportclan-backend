@@ -300,7 +300,9 @@ export async function addPlayersEntry(req: Request, res: Response) {
     if (bad && isConfirmFit(bad)) {
       // A private birth date that isn't the organiser's to read: those players confirm they fit, and the entry is made
       // when the last of them has (the same words for the organiser whatever the birth dates are).
-      if (!internal.fitActor) await askToConfirmFit(t, bad.body.confirm_user_ids ?? [], userId, { replay: 'players', user_ids: ids, ...(askFit.length ? { ask: askFit } : {}) }, bad.body.confirm_pair ?? null);
+      // (replayed from a confirm too: a partner whose confirmation no longer holds — their partner's birth date changed
+      // since — is asked again; one still waiting is not sent anything twice)
+      await askToConfirmFit(t, (bad.body.confirm_user_ids ?? []).filter((u) => u !== internal.fitActor), userId, { replay: 'players', user_ids: ids, ...(askFit.length ? { ask: askFit } : {}) }, bad.body.confirm_pair ?? null);
       return res.json({ invited: true, entry: null, confirm_fit: true, waiting_for: bad.body.confirm_user_ids, notice: bad.body.error });
     }
     if (bad) return res.status(bad.status).json(bad.body);

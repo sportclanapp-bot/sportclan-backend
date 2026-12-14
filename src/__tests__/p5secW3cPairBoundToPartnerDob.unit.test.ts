@@ -68,3 +68,18 @@ test('unchanged, the same pair is not asked again (her confirmation still holds)
   expect(again.statusCode).toBe(200);
   expect(again.body.entry).toBeTruthy();
 });
+
+test('two private players: a confirm that finds the partner’s confirmation stale asks the partner again — the entry still completes', async () => {
+  const X = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000003';
+  db = mkDb();
+  db.t('users').push({ id: X, name: 'Xavi', username: 'xavi', gender: 'male', dob: '2015-01-01', show_dob: false }); // 11
+  await run(addPlayersEntry, ORG, { user_ids: [KID, X] });
+  const askOf = (u: string) => db.t('tournament_invites').find((i: any) => i.kind === 'eligibility' && i.user_id === u && i.status === 'pending') as any;
+  expect((await run(answerInvite, KID, {}, { inviteId: askOf(KID).id, action: 'accept' })).body.result).toEqual(expect.objectContaining({ waiting_for_partner: true }));
+  expect((await run(answerInvite, X, {}, { inviteId: askOf(X).id, action: 'accept' })).statusCode).toBe(400); // 16 + 11 < 40: hers
+  (db.t('users').find((u: any) => u.id === X) as any).dob = '1997-01-01'; // her own birth date, corrected: 30
+  expect((await run(answerInvite, X, {}, { inviteId: askOf(X).id, action: 'accept' })).statusCode).toBe(200); // Kiran's consent was for the old date
+  expect(askOf(KID)).toBeTruthy(); // Kiran is asked again
+  expect((await run(answerInvite, KID, {}, { inviteId: askOf(KID).id, action: 'accept' })).statusCode).toBe(200);
+  expect(live()).toHaveLength(1);
+});

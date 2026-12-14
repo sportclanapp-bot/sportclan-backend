@@ -111,10 +111,18 @@ export async function askToConfirmFit(tournament: LockTarget & { name?: string |
   const by = (me as { name?: string | null } | null)?.name ?? 'Someone';
   for (const u of [...new Set(userIds)]) {
     if (u === invitedBy) continue;
-    await createInvite({
-      kind: 'eligibility', tournamentId: tournament.id, userId: u, invitedBy, options: replay || pair ? { ...(replay ?? {}), ...(pair ? { pair } : {}) } : null,
+    const options = replay || pair ? { ...(replay ?? {}), ...(pair ? { pair } : {}) } : null;
+    const r = await createInvite({
+      kind: 'eligibility', tournamentId: tournament.id, userId: u, invitedBy, options,
       title: 'Confirm you fit this event',
       body: `${by} wants you in ${tournament.name ?? 'a tournament'}. It has an age limit and your birth date is private, so you confirm you fit it — under Invitations.`,
     });
+    // Re-audit F-1: asked again while an ask waits — the newest ask that says what to do (a replay, a pair) is what
+    // their confirm completes (it used to keep the first add's replay: the organiser changed the pair, the old one was
+    // entered; a waiting team-entry ask meant a later add never completed). Still one waiting ask, nothing sent twice.
+    const waiting = (r.body as { already?: boolean; invite?: { id?: string; options?: unknown; invited_by?: string | null } }).already ? (r.body as { invite?: { id?: string; options?: unknown; invited_by?: string | null } }).invite : null;
+    if (waiting?.id && options && (JSON.stringify(waiting.options ?? null) !== JSON.stringify(options) || waiting.invited_by !== invitedBy)) {
+      await supabase.from('tournament_invites').update({ options, invited_by: invitedBy }).eq('id', waiting.id).eq('status', 'pending');
+    }
   }
 }

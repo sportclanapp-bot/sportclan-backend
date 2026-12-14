@@ -10,7 +10,8 @@
  *     attribute it was about, and counts only while they all still match (`dobPrint`, `standingPrint`,
  *     `standingHolds`). A change of the attribute lapses the confirmation by itself — nobody has to remember to.
  *  2. PRIVACY TOWARD A VIEWER. Whether someone's date of birth is private toward the people who will see a decision is
- *     decided here only (`dobShown`, `dobPrivacyFor`). Callers never compare `show_dob` themselves.
+ *     decided here only (`dobShown`, `dobPrivacyFor`: "shown" on the profile AND no block either way — round 9 N4).
+ *     Callers never compare `show_dob` themselves.
  *
  * `src/__tests__/p5secN7R9PrivateAttrGuard.unit.test.ts` reads every source file and fails when a file outside its
  * allow-list (each entry with its reason) touches `dob` / `show_dob` / the consent / privacy / block columns, when
@@ -18,6 +19,8 @@
  * private attribute therefore fails CI until it is reviewed against this rule and listed.
  */
 import { createHmac } from 'crypto';
+import { supabase } from './supabase';
+import { selectAllIn } from './selectAll';
 
 // ── 1. keyed fingerprints (moved here from eligibilityLock — re-audit round 8 N4) ─────────────────────────────────────
 
@@ -59,7 +62,28 @@ export type DobPrivacyRow = { id?: string; show_dob?: boolean | null };
 export const dobShown = (u: DobPrivacyRow | null | undefined): boolean => u?.show_dob === true;
 
 /** For a decision about `ids` whose outcome `viewers` will see: a predicate telling whether a person's date of birth is
- *  private toward them (not to be read by a check they run; the person confirms themself instead). */
-export async function dobPrivacyFor(_viewers: Array<string | null | undefined>, _ids: readonly string[]): Promise<(u: DobPrivacyRow | null | undefined) => boolean> {
-  return (u) => !dobShown(u);
+ *  private toward them (not to be read by a check they run; the person confirms themself instead).
+ *  Re-audit round 9 N4 (AD-DOB-N4, decided 15 Dec 2026 — reversible, Dipak to confirm): a date is private toward anyone
+ *  the person BLOCKED or who blocked them, even when it is "shown" on the profile. A player who shows her date but
+ *  blocked her captain is "User not found" to him, yet his entry check read her date and named the age verdict (and with
+ *  his own event he could bisect it). The private words show instead — he already sees "User not found", so they tell
+ *  him nothing new. The block read runs for every decision whatever anyone's settings are (no timing tell); a failed
+ *  read counts every date as private (fails closed: everyone confirms themself). */
+export async function dobPrivacyFor(viewers: Array<string | null | undefined>, ids: readonly string[]): Promise<(u: DobPrivacyRow | null | undefined) => boolean> {
+  const vs = [...new Set(viewers.filter((v): v is string => typeof v === 'string' && v.length > 0))];
+  const others = [...new Set(ids.filter((x) => typeof x === 'string' && x.length > 0))];
+  let blocked: Set<string> | null = new Set();
+  if (vs.length && others.length) {
+    try {
+      // one read (each chunk): every block among the viewers and these people, either way; the pairs that cross kept
+      const rows = await selectAllIn<{ blocker_id: string; blocked_id: string }>(others, (c, f, t) => supabase.from('user_blocks').select('blocker_id, blocked_id')
+        .in('blocker_id', [...vs, ...c]).in('blocked_id', [...vs, ...c]).order('id').range(f, t));
+      const v = new Set(vs);
+      for (const r of rows) {
+        if (v.has(r.blocker_id) && !v.has(r.blocked_id)) blocked.add(r.blocked_id);
+        if (v.has(r.blocked_id) && !v.has(r.blocker_id)) blocked.add(r.blocker_id);
+      }
+    } catch { blocked = null; }
+  }
+  return (u) => !dobShown(u) || blocked === null || (!!u?.id && blocked.has(u.id));
 }

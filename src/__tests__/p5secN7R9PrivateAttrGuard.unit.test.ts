@@ -32,7 +32,7 @@ const KIND_OF = new Map<string, Kind>((Object.entries(WORDS) as Array<[Kind, str
 
 /** The allow-list: file → the kinds it may touch, and why (reviewed against the rule, round 9). */
 const ALLOW: Record<string, { kinds: Kind[]; why: string }> = {
-  'utils/privateAttrs.ts': { kinds: ['dob', 'show_dob'], why: 'THE helper: keyed fingerprints, standing confirmations, privacy toward a viewer (show_dob + blocks).' },
+  'utils/privateAttrs.ts': { kinds: ['blocks', 'dob', 'show_dob'], why: 'THE helper: keyed fingerprints, standing confirmations, privacy toward a viewer (show_dob + blocks either way, round 9 N4).' },
   'utils/parentalConsent.ts': { kinds: ['consent', 'dob'], why: 'PD-5 state: under 18 by the date + consent + the "I\'m 18 now" step, which counts only while bound to the date (standingHolds, round 9 N1); same reads for everyone.' },
   'controllers/parentalConsent.controller.ts': { kinds: ['consent', 'dob'], why: 'The person\'s OWN parent-approval state and own "I\'m 18 now" (bound by standingPrint); a parent\'s own date for NOT_ADULT. Own data to self.' },
   'controllers/dobChange.controller.ts': { kinds: ['consent', 'dob'], why: 'The person\'s own date-change requests (to self) and the admin list (requireAdmin); an approval reads nobody\'s date to decide (AD-DOB-ROOT-b).' },

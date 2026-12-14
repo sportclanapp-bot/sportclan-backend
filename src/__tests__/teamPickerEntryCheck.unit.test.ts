@@ -170,7 +170,9 @@ describe('POST /tournaments/:id/entry-check', () => {
     const three = await count([OK, OLD, BADMINTON]);
     const nine = await count([OLD, OK, PENDING, REJECTED, BADMINTON, GONE, CLASH, NOT_MINE, NOT_FOUND]);
     expect(nine - three).toBeLessThanOrEqual(2); // the clash adds its team's name and (E64-010) its player's — two queries, whatever the count
-    expect(nine).toBeLessThanOrEqual(12);
+    // re-audit round 9 N4: + one read of the blocks between the one checking and the players (a date is private toward
+    // a blocked viewer) — one query for every team, whatever the count
+    expect(nine).toBeLessThanOrEqual(13);
   });
 
   test('it only reads — nothing is entered', async () => {

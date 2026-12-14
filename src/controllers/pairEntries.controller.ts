@@ -333,7 +333,8 @@ export async function addPlayersEntry(req: Request, res: Response) {
       // when the last of them has (the same words for the organiser whatever the birth dates are).
       // (replayed from a confirm too: a partner whose confirmation no longer holds — their partner's birth date changed
       // since — is asked again; one still waiting is not sent anything twice)
-      await askToConfirmFit(t, (bad.body.confirm_user_ids ?? []).filter((u) => u !== internal.fitActor), userId, { replay: 'players', user_ids: ids, ...(askFit.length ? { ask: askFit } : {}) }, bad.body.confirm_pair ?? null);
+      const notAsked = await askToConfirmFit(t, (bad.body.confirm_user_ids ?? []).filter((u) => u !== internal.fitActor), userId, { replay: 'players', user_ids: ids, ...(askFit.length ? { ask: askFit } : {}) }, bad.body.confirm_pair ?? null);
+      if (notAsked) return res.status(notAsked.status).json(notAsked.body); // F-1e: not "sent" when it wasn't
       // Re-audit round 3 G3 (F-1b): replayed from a player's confirm, the organiser in the pair needs his own check
       // again (nobody can ask him for it) — he's told to add the pair again, or the add would stall unseen
       if (internal.fitActor && (bad.body.confirm_user_ids ?? []).includes(userId)) {
@@ -440,10 +441,11 @@ export async function createPairInvite(req: Request, res: Response) {
 
 /** SEC-W-3b: accepting, the partner who asked hasn't confirmed they fit (their birth date is private and wasn't
  *  checked when they asked, e.g. a request from before this rule): they are asked; the one accepting reads only that. */
-async function partnerConfirms(t: T, inviterId: string, userId: string, pair: string[] | null = null) {
-  await askToConfirmFit(t, [inviterId], userId, undefined, pair); // SEC-W-3c: this pair
+async function partnerConfirms(t: T, inviterId: string, userId: string, pair: string[] | null = null): Promise<{ status: number; body: { error: string; code: string } }> {
+  const notAsked = await askToConfirmFit(t, [inviterId], userId, undefined, pair); // SEC-W-3c: this pair
+  if (notAsked) return notAsked; // F-1e: told, not "accept again once they have" about an ask never sent
   const name = nameOf((await people([inviterId])).get(inviterId));
-  return { error: `${confirmFitWords([name])} Accept again once they have.`, code: 'PARTNER_CONFIRMS_FIT' };
+  return { status: 409, body: { error: `${confirmFitWords([name])} Accept again once they have.`, code: 'PARTNER_CONFIRMS_FIT' } };
 }
 
 // POST /tournaments/:id/pair-invites/:inviteId/:action — accept | decline | cancel
@@ -487,7 +489,7 @@ export async function answerPairInvite(req: Request, res: Response) {
     if (inv.entry_id) {
       // Partner change: the invitee takes the place of the inviter's partner.
       const bad = await playersRefusal(t, [inv.inviter_id, userId], { asOrganiser: false, actor: userId, except: inv.entry_id, people: ppl }); // B2: this request's one read
-      if (isConfirmFit(bad)) return res.status(409).json(await partnerConfirms(t, inv.inviter_id, userId, bad!.body.confirm_pair ?? null));
+      if (isConfirmFit(bad)) { const pc = await partnerConfirms(t, inv.inviter_id, userId, bad!.body.confirm_pair ?? null); return res.status(pc.status).json(pc.body); }
       if (bad) return res.status(bad.status).json(bad.body);
       const { data: entry } = await supabase.from('tournament_entries').select('id, team_id, status').eq('id', inv.entry_id).maybeSingle();
       if (!entry || !['pending', 'approved', 'waitlisted'].includes((entry as { status: string }).status)) return res.status(409).json({ error: 'That entry is no longer in the event.', code: 'INVITE_CLOSED' });
@@ -525,7 +527,7 @@ export async function answerPairInvite(req: Request, res: Response) {
       return res.json({ entry: { id: inv.entry_id, team_id: teamId } });
     }
     const bad = await playersRefusal(t, [inv.inviter_id, userId], { asOrganiser: false, actor: userId, allowFull: waitlistOn(t), people: ppl }); // B2: this request's one read
-    if (isConfirmFit(bad)) return res.status(409).json(await partnerConfirms(t, inv.inviter_id, userId, bad!.body.confirm_pair ?? null));
+    if (isConfirmFit(bad)) { const pc = await partnerConfirms(t, inv.inviter_id, userId, bad!.body.confirm_pair ?? null); return res.status(pc.status).json(pc.body); }
     if (bad) return res.status(bad.status).json(bad.body);
     // Stage 9 · T13: full — the pair waits on the waitlist.
     const landed = waitlistOn(t) && await isFull(t) ? 'waitlisted' : settingsOf(t).entry === 'open' ? 'approved' : 'pending';

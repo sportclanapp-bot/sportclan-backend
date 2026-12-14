@@ -1214,7 +1214,8 @@ async function entryRefusal(
     // SEC-W-3b (audit B1): roster players whose private birth date isn't the actor's to read confirm they fit first —
     // the same answer whatever their birth dates are. They're asked now; the team is entered again once they have.
     if (confirm.length) {
-      await askToConfirmFit(t as { id: string; name?: string | null; start_date?: string | null; settings?: unknown }, confirm.map((c) => c.id), opts.actor ?? (t as { created_by?: string | null }).created_by ?? confirm[0]!.id, undefined, pair);
+      const notAsked = await askToConfirmFit(t as { id: string; name?: string | null; start_date?: string | null; settings?: unknown }, confirm.map((c) => c.id), opts.actor ?? (t as { created_by?: string | null }).created_by ?? confirm[0]!.id, undefined, pair);
+      if (notAsked) return notAsked; // F-1e
       return { status: 409, body: { error: `${confirmFitWords(confirm.map((c) => c.name))} Enter the team again once they have.`, code: 'CONFIRM_FIT', confirm_user_ids: confirm.map((c) => c.id) } };
     }
   }
@@ -1930,7 +1931,8 @@ export async function replaceWithdrawnTeam(req: Request, res: Response) {
       const pt = await loadPairTournament(String(id));
       const bad = pt ? await playersRefusal(pt, newPlayers, { asOrganiser: true, organiser: userId, actor: userId, replacement: true }) : { status: 404, body: { error: 'Tournament not found', code: 'NOT_FOUND' } };
       if (pt && bad && isConfirmFit(bad)) { // SEC-W-3b (audit B1): they confirm they fit first
-        await askToConfirmFit(pt, bad.body.confirm_user_ids ?? [], userId, undefined, bad.body.confirm_pair ?? null); // SEC-W-3c: this pair
+        const notAsked = await askToConfirmFit(pt, bad.body.confirm_user_ids ?? [], userId, undefined, bad.body.confirm_pair ?? null); // SEC-W-3c: this pair
+        if (notAsked) return res.status(notAsked.status).json(notAsked.body); // F-1e
         return res.status(409).json({ ...bad.body, error: `${bad.body.error} Make the replacement again once they have.` });
       }
       if (bad) return res.status(bad.status).json(bad.body);
@@ -6014,7 +6016,8 @@ export async function generateFixtures(req: Request, res: Response) {
         if (why) return res.status(400).json({ error: `${t.name}: ${why}`, code: 'CATEGORY' });
         // SEC-W-3b (audit B1): a player who joined since and whose birth date is private confirms they fit first
         if (confirm.length) {
-          await askToConfirmFit(drawT, confirm.map((c) => c.id), userId, undefined, pair); // SEC-W-3c: this pair
+          const notAsked = await askToConfirmFit(drawT, confirm.map((c) => c.id), userId, undefined, pair); // SEC-W-3c: this pair
+          if (notAsked) return res.status(notAsked.status).json(notAsked.body); // F-1e
           return res.status(409).json({ error: `${t.name}: ${confirmFitWords(confirm.map((c) => c.name))} Make the draw once they have.`, code: 'CONFIRM_FIT', confirm_user_ids: confirm.map((c) => c.id) });
         }
       }

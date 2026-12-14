@@ -128,13 +128,19 @@ export async function recordFit(tournament: LockTarget, userId: string, pair: st
  *  `replay`: what to do once every one of them has confirmed (the organiser's add of a player / pair).
  *  SEC-W-3c: `pair` — the entry is a pair under a combined-age rule: they confirm THIS pair (their confirm runs the
  *  pair's check as their own). */
-export async function askToConfirmFit(tournament: LockTarget & { name?: string | null }, userIds: string[], invitedBy: string, replay?: Record<string, unknown>, pair?: string[] | null): Promise<void> {
+export type NotAsked = { status: number; body: { error: string; code: string } };
+/** Re-audit round 5 N3 (F-1e): what the asker is told when someone couldn't be asked (null: everyone was, or still is,
+ *  asked). Three rewrites missed in a row — every one raced by another — used to give up silently while the add said
+ *  "sent"; an invitation that couldn't be made (blocked, not saved) was dropped the same way. */
+const TRY_AGAIN: NotAsked = { status: 503, body: { error: 'That didn’t go through just now — try again.', code: 'TRY_AGAIN' } };
+export async function askToConfirmFit(tournament: LockTarget & { name?: string | null }, userIds: string[], invitedBy: string, replay?: Record<string, unknown>, pair?: string[] | null): Promise<NotAsked | null> {
   await lockEligibility(tournament); // the limits and the reference date stay as they were asked about
   const { data: me } = await supabase.from('users').select('name').eq('id', invitedBy).maybeSingle();
   const by = (me as { name?: string | null } | null)?.name ?? 'Someone';
   for (const u of [...new Set(userIds)]) {
     if (u === invitedBy) continue;
     const options = replay || pair ? { ...(replay ?? {}), ...(pair ? { pair } : {}) } : null;
+    let asked = false;
     for (let attempt = 0; attempt < 3; attempt++) {
       const r = await createInvite({
         kind: 'eligibility', tournamentId: tournament.id, userId: u, invitedBy, options,
@@ -142,6 +148,8 @@ export async function askToConfirmFit(tournament: LockTarget & { name?: string |
         // re-audit round 3 G2: no claim about their birth date's privacy (an unknown account asked from a pasted list may show it)
         body: `${by} wants you in ${tournament.name ?? 'a tournament'}. It has an age limit, so you confirm you fit it yourself — under Invitations.`,
       });
+      if (r.status !== 200) return { status: r.status, body: { error: String((r.body as { error?: unknown }).error ?? TRY_AGAIN.body.error), code: String((r.body as { code?: unknown }).code ?? TRY_AGAIN.body.code) } };
+      asked = true;
       // Re-audit F-1: asked again while an ask waits — the newest ask that says what to do (a replay, a pair) is what
       // their confirm completes (it used to keep the first add's replay: the organiser changed the pair, the old one was
       // entered; a waiting team-entry ask meant a later add never completed). Still one waiting ask, nothing sent twice.
@@ -149,11 +157,12 @@ export async function askToConfirmFit(tournament: LockTarget & { name?: string |
       const wOpts = (waiting?.options ?? null) as { rev?: unknown; replay?: unknown } | null;
       const { rev: _rev, ...wBare } = wOpts ?? {}; void _rev;
       if (!(waiting?.id && options && (JSON.stringify(wOpts ? wBare : null) !== JSON.stringify(options) || waiting.invited_by !== invitedBy))) break;
+      asked = false; // a waiting ask to rewrite: asked once the rewrite lands
       // Re-audit round 3 G3 (F-1b): an ask that only names a pair (a partner request's accept, a captain's entry, a
       // draw or approval) doesn't drop a waiting add — the asker's own flow asks again once this one is answered.
       // Re-audit round 4 N2 (F-1c): the organiser's own pair-only ask too (it dropped his own waiting add, untold).
       const fromOther = !!waiting.invited_by && waiting.invited_by !== invitedBy;
-      if (wOpts?.replay && !replay) break;
+      if (wOpts?.replay && !replay) { asked = true; break; } // still asked: the waiting add stays
       // the request changed: `rev` marks it, so an accept must show it was looked at again (tournamentInvites: seen).
       // F-1c: compare-and-set on the version read — answered or rewritten meanwhile, nothing is overwritten: ask afresh
       let w = supabase.from('tournament_invites').update({ options: { ...options, rev: Number(wOpts?.rev ?? 0) + 1 }, invited_by: invitedBy }).eq('id', waiting.id).eq('status', 'pending');
@@ -161,6 +170,7 @@ export async function askToConfirmFit(tournament: LockTarget & { name?: string |
       w = wOpts?.rev == null ? w.is('options->>rev', null) : w.eq('options->>rev', String(wOpts.rev));
       const { data: hit } = await w.select('id');
       if (!((hit ?? []) as unknown[]).length) continue;
+      asked = true;
       // another organiser's add replaced this one's waiting add: they're told (it would otherwise never complete)
       if (wOpts?.replay && fromOther) {
         try {
@@ -173,5 +183,7 @@ export async function askToConfirmFit(tournament: LockTarget & { name?: string |
       }
       break;
     }
+    if (!asked) return TRY_AGAIN; // F-1e: told, never dropped silently
   }
+  return null;
 }

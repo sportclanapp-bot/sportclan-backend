@@ -161,7 +161,10 @@ export async function playersRefusal(
     const pair = opts.partial ? null : fitPair(category, userIds);
     // re-audit round 3 G2 (F-2b): on the organiser's own paste an unknown account is never "confirmed" — every one reads
     // the same `confirm` and is asked (an earlier confirmation of theirs in this event isn't the organiser's to see)
-    const fresh = new Set(opts.replay ? [] : (opts.askFit ?? []));
+    // re-audit round 4 N1 (F-2c): on a replay too — such an account counts only through its answer to THIS add's own
+    // ask (its accepted invitation carrying this replay: this organiser, these players). An earlier confirmation of
+    // theirs in the event made the entry appear at once when a puppet partner confirmed: that phone's owner had acted.
+    const fresh = new Set(opts.replay ? await unanswered(t.id, opts.askFit ?? [], opts.organiser, userIds) : (opts.askFit ?? []));
     const confirmed = await fitConfirmed(t.id, others.filter((id) => !fresh.has(id)), pair, dobOf);
     const players = userIds.map((id) => {
       const p = ppl.get(id)!;
@@ -182,6 +185,21 @@ export async function playersRefusal(
     return { status: 202, body: { error: confirmFitWords(unchecked.map((id) => nameOf(ppl.get(id)))), code: 'CONFIRM_FIT', confirm_user_ids: unchecked, confirm_pair: confirmPair } };
   }
   return null;
+}
+
+/** F-2c: of these pasted (unknown) accounts, the ones that have NOT answered this add's own ask — the organiser's
+ *  confirm-you-fit invitation replaying an add of exactly these players. Never "answered" on a failed read. */
+async function unanswered(tournamentId: string, askFit: string[], organiser: string | undefined, userIds: string[]): Promise<string[]> {
+  if (askFit.length === 0) return [];
+  if (!organiser) return askFit;
+  const { data, error } = await supabase.from('tournament_invites').select('user_id, options').eq('kind', 'eligibility').eq('tournament_id', tournamentId)
+    .eq('status', 'accepted').eq('invited_by', organiser).in('user_id', [...new Set(askFit)]);
+  if (error) return askFit;
+  const key = [...userIds].sort().join('+');
+  const done = new Set(((data ?? []) as Array<{ user_id: string; options?: { replay?: unknown; user_ids?: unknown } | null }>)
+    .filter((r) => r.options?.replay === 'players' && Array.isArray(r.options.user_ids) && [...(r.options.user_ids as string[])].sort().join('+') === key)
+    .map((r) => r.user_id));
+  return askFit.filter((u) => !done.has(u));
 }
 
 /** "Ravi K / Amit S" (each name cut to fit), or the player's own name. */

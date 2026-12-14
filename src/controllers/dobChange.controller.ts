@@ -16,7 +16,7 @@ import { supabase } from '../utils/supabase';
 import { isUuid } from '../utils/uuid';
 import { dobProblem } from '../utils/profileRules';
 import { dobChangeIsFree, dobFreeUntil } from '../utils/dobChange';
-import { forgetConsent } from '../utils/parentalConsent';
+import { enforced, forgetConsent, isMinorDob, noTable } from '../utils/parentalConsent';
 import { notifyUsers } from '../utils/notify';
 import { parsePagination } from '../utils/pagination';
 import { revalidateAfterDobChange } from '../utils/dobRevalidate';
@@ -24,6 +24,10 @@ import { selectAllIn } from '../utils/selectAll';
 
 type Me = { dob: string | null; created_at: string | null };
 const ymd = (d: unknown): string | null => (typeof d === 'string' && d ? d.slice(0, 10) : null);
+
+/** re-audit round 7 N4: free to change it on Edit profile now — inside the first 7 days and not a minor the parent-
+ *  approval rules lock (their profile save is refused: DOB_LOCKED_MINOR, which points here — a request is their way) */
+const freeNow = (m: Me): boolean => dobChangeIsFree(m) && !(enforced() && isMinorDob(m.dob));
 
 async function me(userId: string): Promise<Me | null> {
   const { data, error } = await supabase.from('users').select('dob, created_at').eq('id', userId).maybeSingle();
@@ -44,7 +48,7 @@ export async function getMyDobRequest(req: Request, res: Response) {
     const m = await me(userId);
     if (!m) return res.status(404).json({ error: 'User not found' });
     const p = await waiting(userId);
-    return res.json({ free_until: dobFreeUntil(m.created_at)?.toISOString() ?? null, editable: dobChangeIsFree(m), pending: p ? { id: p.id, requested_dob: ymd(p.requested_dob), created_at: p.created_at } : null });
+    return res.json({ free_until: dobFreeUntil(m.created_at)?.toISOString() ?? null, editable: freeNow(m), pending: p ? { id: p.id, requested_dob: ymd(p.requested_dob), created_at: p.created_at } : null });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }
@@ -61,7 +65,7 @@ export async function requestDobChange(req: Request, res: Response) {
     if (why) return res.status(400).json({ error: why, code: 'INVALID_DOB' });
     const m = await me(userId);
     if (!m) return res.status(404).json({ error: 'User not found' });
-    if (dobChangeIsFree(m)) return res.status(409).json({ error: 'You can still change your date of birth yourself — use Edit profile.', code: 'DOB_EDIT_FREE' });
+    if (freeNow(m)) return res.status(409).json({ error: 'You can still change your date of birth yourself — use Edit profile.', code: 'DOB_EDIT_FREE' });
     if (ymd(m.dob) === next) return res.status(400).json({ error: 'That’s the date of birth you have now.', code: 'DOB_SAME' });
     // one waiting request a person: a new one replaces the old
     await supabase.from('dob_change_requests').update({ status: 'cancelled', decided_at: new Date().toISOString() }).eq('user_id', userId).eq('status', 'pending');
@@ -111,7 +115,20 @@ export async function adminListDobRequests(req: Request, res: Response) {
       const decided = mine.filter((x) => (x.status === 'approved' || x.status === 'declined') && x.decided_at).map((x) => x.decided_at as string).sort();
       return { approved: n('approved'), declined: n('declined'), withdrawn: n('cancelled'), waiting: n('pending'), last_decided_at: decided[decided.length - 1] ?? null };
     };
-    const requests = rows.map((r) => ({ ...r, current_dob: ymd(r.current_dob), requested_dob: ymd(r.requested_dob), user: who.get(r.user_id) ?? null, history: historyOf(r) }));
+    // re-audit round 7 N4: an approval that crosses 18 lifts the parent-approval limits (PD-5) — the row says so, with
+    // the parent approval's state for anyone under 18 on either date
+    const minorIds = rows.filter((r) => isMinorDob(ymd(r.current_dob)) || isMinorDob(ymd(r.requested_dob))).map((r) => r.user_id);
+    const consents = new Map<string, string>();
+    if (minorIds.length) {
+      const { data: cs, error: cErr } = await supabase.from('parental_consents').select('child_id, status').in('child_id', [...new Set(minorIds)]);
+      if (cErr && !noTable(cErr)) return res.status(500).json({ error: 'Could not load the requests.' });
+      for (const c of (cs ?? []) as Array<{ child_id: string; status: string }>) consents.set(c.child_id, c.status);
+    }
+    const flagsOf = (r: { user_id: string; current_dob: string | null; requested_dob: string }) => {
+      const now = isMinorDob(ymd(r.current_dob)); const after = isMinorDob(ymd(r.requested_dob));
+      return { under_18_now: now, under_18_after: after, crosses_18: now !== after, parent_approval: now || after ? (consents.get(r.user_id) ?? 'none') : null };
+    };
+    const requests = rows.map((r) => ({ ...r, current_dob: ymd(r.current_dob), requested_dob: ymd(r.requested_dob), user: who.get(r.user_id) ?? null, history: historyOf(r), flags: flagsOf(r) }));
     const total = count ?? rows.length;
     return res.json({ requests, total, has_more: p.from + rows.length < total });
   } catch {

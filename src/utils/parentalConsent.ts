@@ -157,7 +157,8 @@ export function dobChangeRefusal(currentDob: unknown, nextDob: unknown, now: Dat
   const cur = typeof currentDob === 'string' ? currentDob.slice(0, 10) : null;
   const nxt = typeof nextDob === 'string' && nextDob ? nextDob.slice(0, 10) : null;
   if (cur === nxt) return null;
-  return { error: 'Your date of birth can’t be changed while you’re under 18. Ask support if it’s wrong.', code: 'DOB_LOCKED_MINOR' };
+  // re-audit round 7 N4: it pointed to support although a request route exists — it points to Request change now
+  return { error: 'Your date of birth can’t be changed here while you’re under 18. If it’s wrong, use Request change — an admin checks it.', code: 'DOB_LOCKED_MINOR' };
 }
 
 /** W-3: sign-up asks for a date of birth only when SIGNUP_REQUIRE_DOB=on (OFF until Dipak says). */

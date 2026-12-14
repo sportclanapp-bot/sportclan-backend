@@ -45,6 +45,8 @@ import { bulkEntries } from '../controllers/bulkAdd.controller';
 import { answerInvite } from '../controllers/tournamentInvites.controller';
 // eslint-disable-next-line import/first
 import { notifyUsers } from '../utils/notify';
+// eslint-disable-next-line import/first
+import { dobPrint } from '../utils/eligibilityLock';
 
 const run = async (fn: any, userId: string, body: object = {}, params: Record<string, string> = { id: EV }) => {
   const r: any = { statusCode: 200, body: null, setHeader: jest.fn(), on: jest.fn(), once: jest.fn() };
@@ -56,7 +58,7 @@ const run = async (fn: any, userId: string, body: object = {}, params: Record<st
 const line = (name: string, id: string) => `${name}, ${phone(id)}`;
 /** a line without what is only the paste itself */
 const shape = (l: any) => { const { n, raw, team_name, ...rest } = l; void n; void raw; void team_name; return rest; };
-const confirmedBefore = (u: string, n: number) => db.t('tournament_invites').push({ id: `aaaaaaaa-aaaa-4aaa-8aaa-0000000000f${n}`, kind: 'eligibility', tournament_id: EV, user_id: u, team_id: null, role: null, options: null, invited_by: u, status: 'accepted' });
+const confirmedBefore = (u: string, n: number) => db.t('tournament_invites').push({ id: `aaaaaaaa-aaaa-4aaa-8aaa-0000000000f${n}`, kind: 'eligibility', tournament_id: EV, user_id: u, team_id: null, role: null, options: { own: dobPrint(EV, u, (db.t('users').find((x: any) => x.id === u) as any)?.dob) }, invited_by: u, status: 'accepted' }); // round 8 B1: bound to her own date
 const pendingAsk = (u: string) => db.t('tournament_invites').find((i: any) => i.kind === 'eligibility' && i.user_id === u && i.status === 'pending') as any;
 beforeEach(() => (notifyUsers as jest.Mock).mockClear());
 

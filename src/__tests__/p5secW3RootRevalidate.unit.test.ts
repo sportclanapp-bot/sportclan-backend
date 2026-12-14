@@ -22,7 +22,7 @@ import { setTieLineup, answerTieFit } from '../controllers/tieLineup.controller'
 // eslint-disable-next-line import/first
 import { requestDobChange, adminDecideDobRequest } from '../controllers/dobChange.controller';
 // eslint-disable-next-line import/first
-import { fitConfirmed } from '../utils/eligibilityLock';
+import { fitConfirmed, dobPrint } from '../utils/eligibilityLock';
 // eslint-disable-next-line import/first
 import { notifyUsers } from '../utils/notify';
 
@@ -113,8 +113,9 @@ test('approving again re-runs the re-check only (a re-check that didn’t finish
 test('their own confirmations in events lapse: the next check asks them again (their own act decides on the new date)', async () => {
   mk();
   db.t('tournament_invites').push(
-    { id: id(50), kind: 'eligibility', tournament_id: T, user_id: KID, invited_by: KID, status: 'accepted', options: null },
-    { id: id(51), kind: 'eligibility', tournament_id: T, user_id: KID, invited_by: KID, status: 'accepted', options: { pair: [KID, PUB].sort(), dobs: {} } },
+    // re-audit round 8 B1 (SEC-W-3l): a record carries her own birth date's fingerprint (one without it counts as lapsed)
+    { id: id(50), kind: 'eligibility', tournament_id: T, user_id: KID, invited_by: KID, status: 'accepted', options: { own: dobPrint(T, KID, '1950-01-01') } },
+    { id: id(51), kind: 'eligibility', tournament_id: T, user_id: KID, invited_by: KID, status: 'accepted', options: { own: dobPrint(T, KID, '1950-01-01'), pair: [KID, PUB].sort(), dobs: {} } },
   );
   const dobOf = (u: string) => (db.t('users').find((x: any) => x.id === u) as any)?.dob;
   expect([...(await fitConfirmed(T, [KID], null, dobOf))]).toEqual([KID]);

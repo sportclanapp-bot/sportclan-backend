@@ -79,34 +79,42 @@ const pairKey = (pair: unknown): string | null => (Array.isArray(pair) && pair.l
 export const dobPrint = (tournamentId: string, userId: string, dob: string | null | undefined): string =>
   createHash('sha256').update(`${tournamentId}:${userId}:${String(dob ?? '').slice(0, 10)}`).digest('hex').slice(0, 24);
 type PairRec = Record<string, string>; // partner id → dobPrint when confirmed
-export type FitRecords = Map<string, { any: boolean; pairs: Map<string, PairRec[]> }>;
-/** Each player's confirmations in this event: `any` (they fit, their own check), and each pair they confirmed (with
- *  the partner's birth-date fingerprint at the time). */
+/** One confirmation: `own` — re-audit round 8 B1 (SEC-W-3l): the person's OWN birth-date fingerprint when their check
+ *  passed; `pair` / `dobs` — the pair it was for and the partner's fingerprint (SEC-W-3c). */
+type FitRec = { own: string; pair: string | null; dobs: PairRec | null };
+export type FitRecords = Map<string, FitRec[]>;
+/** Each player's confirmations in this event (their own check passed), each bound to their own birth date then and,
+ *  for a pair, to the partner's. */
 export async function fitRecords(tournamentId: string, userIds: string[]): Promise<FitRecords> {
   const out: FitRecords = new Map();
   if (userIds.length === 0) return out;
   const { data, error } = await supabase.from('tournament_invites').select('user_id, options')
     .eq('kind', 'eligibility').eq('tournament_id', tournamentId).eq('status', 'accepted').in('user_id', [...new Set(userIds)]);
   if (error) throw new Error('fitConfirmed: read failed'); // never "confirmed" on a failed read
-  for (const r of (data ?? []) as Array<{ user_id: string; options?: { pair?: unknown; dobs?: unknown; lapsed?: unknown } | null }>) {
+  for (const r of (data ?? []) as Array<{ user_id: string; options?: { pair?: unknown; dobs?: unknown; lapsed?: unknown; own?: unknown } | null }>) {
     if (r.options?.lapsed) continue; // SEC-W-3 root fix: made on a date of birth an approved change replaced
-    const rec = out.get(r.user_id) ?? { any: false, pairs: new Map<string, PairRec[]>() };
-    rec.any = true;
-    const k = pairKey(r.options?.pair);
+    // SEC-W-3l: a record that doesn't say which birth date of theirs it was made on (made before this round, or an
+    // accepted ask — the record is written next to it) counts as lapsed: they are asked again, their own act decides
+    const own = r.options?.own;
+    if (typeof own !== 'string' || !own) continue;
     const dobs = r.options?.dobs;
-    if (k && dobs && typeof dobs === 'object' && !Array.isArray(dobs)) rec.pairs.set(k, [...(rec.pairs.get(k) ?? []), dobs as PairRec]);
-    out.set(r.user_id, rec);
+    out.set(r.user_id, [...(out.get(r.user_id) ?? []), { own, pair: pairKey(r.options?.pair), dobs: dobs && typeof dobs === 'object' && !Array.isArray(dobs) ? dobs as PairRec : null }]);
   }
   return out;
 }
 /** SEC-W-3c: confirmed for this check — they fit (their own check) and, for a pair under a combined-age rule, THIS
- *  pair, with the partner's birth date as it was then (`dobOf`: the partner's current one). */
+ *  pair, with the partner's birth date as it was then (`dobOf`: the partner's current one).
+ *  Re-audit round 8 B1 (SEC-W-3l): and THEIR OWN birth date is the one the record was made on. It was bound to nothing
+ *  of theirs: her own free change inside the 7 days, or an approved change before (or without) its re-check, left the
+ *  record standing and the organiser's / a captain's next check read her NEW private date ("doesn't meet this event's
+ *  rules" or approved). Any change of her date now lapses the record by itself — she is asked again. */
 export function fitFor(records: FitRecords, tournamentId: string, userId: string, pair: string[] | null, dobOf: (id: string) => string | null | undefined): boolean {
-  const r = records.get(userId);
-  if (!r) return false;
-  if (!pair) return r.any;
+  const recs = (records.get(userId) ?? []).filter((r) => r.own === dobPrint(tournamentId, userId, dobOf(userId)));
+  if (!recs.length) return false;
+  if (!pair) return true;
   const others = pair.filter((x) => x !== userId);
-  return (r.pairs.get(pairKey(pair)!) ?? []).some((d) => others.every((o) => d[o] === dobPrint(tournamentId, o, dobOf(o))));
+  const k = pairKey(pair);
+  return recs.some((r) => r.pair === k && !!r.dobs && others.every((o) => r.dobs![o] === dobPrint(tournamentId, o, dobOf(o))));
 }
 /** SEC-W-3 root fix (Dipak, 14 Dec 2026): an admin approved a change of this person's date of birth. Each of their
  *  confirmations (that they fit an event, or a pair) was their own check on the OLD date: it no longer counts (kept,
@@ -137,13 +145,16 @@ export async function fitConfirmed(tournamentId: string, userIds: string[], pair
 /** SEC-W-3b: the player's own check passed while they acted — record it (once) and lock the limits with it.
  *  SEC-W-3c: `pair` — they acted for this pair (a combined-age rule): recorded for it, so a later check of the same
  *  pair by someone else (the partner's accept, the organiser's approval, the draw) needn't ask again. */
-export async function recordFit(tournament: LockTarget, userId: string, pair: string[] | null, /** B1-a-2: the dates the check ran on */ dobOf: DobOf): Promise<void> {
+export async function recordFit(tournament: LockTarget, userId: string, pair: string[] | null, /** B1-a-2: the dates the check ran on */ dobOf: DobOf): Promise<boolean> {
   try {
-    if ((await fitConfirmed(tournament.id, [userId], pair, dobOf)).has(userId)) return;
+    if ((await fitConfirmed(tournament.id, [userId], pair, dobOf)).has(userId)) return true;
     const dobs = pair ? Object.fromEntries(pair.filter((x) => x !== userId).map((o) => [o, dobPrint(tournament.id, o, dobOf(o))])) : null;
     await lockEligibility(tournament); // R1: the lock first, then the record (which holds the lock too)
-    await supabase.from('tournament_invites').insert({ kind: 'eligibility', tournament_id: tournament.id, user_id: userId, invited_by: userId, status: 'accepted', decided_at: new Date().toISOString(), options: pair ? { pair, dobs } : null });
-  } catch { /* best effort: without the record they are simply asked again */ }
+    // SEC-W-3l: bound to her own birth date as this check read it — any change of it lapses the record
+    const own = dobPrint(tournament.id, userId, dobOf(userId));
+    const { error } = await supabase.from('tournament_invites').insert({ kind: 'eligibility', tournament_id: tournament.id, user_id: userId, invited_by: userId, status: 'accepted', decided_at: new Date().toISOString(), options: pair ? { own, pair, dobs } : { own } });
+    return !error;
+  } catch { return false; /* best effort: without the record they are simply asked again */ }
 }
 
 /** SEC-W-3b: ask these players to confirm they fit (one waiting invitation each; asking again sends nothing twice).

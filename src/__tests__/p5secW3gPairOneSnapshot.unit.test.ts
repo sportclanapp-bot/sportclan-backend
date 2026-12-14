@@ -155,7 +155,7 @@ test('a team’s entry: the captain moving his own date mid-check doesn’t have
     const { bad, all } = await sweep(async (y, k) => {
       db = mkDb(null); setDob(MATE, mateDob);
       // the team-mate confirmed this pair with the captain's date X
-      db.t('tournament_invites').push({ id: 'aaaaaaaa-aaaa-4aaa-8aaa-0000000000f1', kind: 'eligibility', tournament_id: EV, user_id: MATE, team_id: null, role: null, invited_by: MATE, status: 'accepted', options: { pair: [CAP, MATE].sort(), dobs: { [CAP]: dobPrint(EV, CAP, X) } } });
+      db.t('tournament_invites').push({ id: 'aaaaaaaa-aaaa-4aaa-8aaa-0000000000f1', kind: 'eligibility', tournament_id: EV, user_id: MATE, team_id: null, role: null, invited_by: MATE, status: 'accepted', options: { own: dobPrint(EV, MATE, mateDob), pair: [CAP, MATE].sort(), dobs: { [CAP]: dobPrint(EV, CAP, X) } } }); // round 8 B1: her own date too
       setDob(CAP, y); arm(CAP, X, k);
       const r = await run(createEntry, CAP, { team_id: TC });
       disarm();

@@ -152,8 +152,12 @@ async function confirmFit(inv: Invite, userId: string): Promise<{ status: number
   const why = categoryProblem(category, players, ageReferenceDate(t as { start_date?: string | null; settings?: unknown }));
   if (why) return { status: 400, body: { error: why, code: 'CATEGORY' } }; // their own birth date: the reason, to them alone
   await lockEligibility(t as { id: string; settings?: unknown; start_date?: string | null }); // the limits and their date stay as confirmed
-  // SEC-W-3c: this pair confirmed by them, as the partner's birth date is now (changed, they're asked again)
-  if (pair && category?.pairAgeMin != null) await recordFit(t as { id: string; settings?: unknown; start_date?: string | null }, userId, pair, dobOf);
+  // SEC-W-3c: this pair confirmed by them, as the partner's birth date is now (changed, they're asked again).
+  // Re-audit round 8 B1 (SEC-W-3l): every confirm is recorded with her own birth date's fingerprint (the accepted ask
+  // itself no longer counts — it said nothing of which date it was made on). Not recorded → nothing done, try again.
+  if (!(await recordFit(t as { id: string; settings?: unknown; start_date?: string | null }, userId, pair && category?.pairAgeMin != null ? pair : null, dobOf))) {
+    return { status: 503, body: { error: 'That didn’t go through just now — try again.', code: 'TRY_AGAIN' } };
+  }
   const opts = (inv.options ?? {}) as { replay?: string; user_ids?: unknown; ask?: unknown };
   if (opts.replay === 'players' && Array.isArray(opts.user_ids) && inv.invited_by) {
     const askFit = Array.isArray(opts.ask) ? (opts.ask as unknown[]).filter((x): x is string => typeof x === 'string') : []; // re-audit F-2: still asked, not read

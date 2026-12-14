@@ -50,6 +50,8 @@ import { addPlayersEntry, createPairInvite } from '../controllers/pairEntries.co
 import { createEntry, entryCheck } from '../controllers/tournaments.controller';
 // eslint-disable-next-line import/first
 import { answerInvite, listMyInvites } from '../controllers/tournamentInvites.controller';
+// eslint-disable-next-line import/first
+import { dobPrint } from '../utils/eligibilityLock';
 
 const run = async (fn: any, userId: string, body: object = {}, params: Record<string, string> = { id: EV }) => {
   const r: any = { statusCode: 200, body: null, setHeader: jest.fn(), on: jest.fn(), once: jest.fn() };
@@ -65,7 +67,7 @@ const seen = (r: any) => JSON.stringify({ s: r.statusCode, b: r.body }).split(P2
 /** Kiran confirmed she fits once already — on her own, with a 57-year-old (the probe's first step, done for real) */
 const confirmedOnce = async (kind: string | null) => {
   if (kind === null) { // a team event: her own confirm of an earlier ask, on her own (SEC-W-3b's accepted row)
-    db = mkDb(kind, { invites: [{ id: 'aaaaaaaa-aaaa-4aaa-8aaa-0000000000f1', kind: 'eligibility', tournament_id: EV, user_id: KID, team_id: null, role: null, options: null, invited_by: ORG, status: 'accepted' }] });
+    db = mkDb(kind, { invites: [{ id: 'aaaaaaaa-aaaa-4aaa-8aaa-0000000000f1', kind: 'eligibility', tournament_id: EV, user_id: KID, team_id: null, role: null, options: { own: dobPrint(EV, KID, '2010-03-04') }, invited_by: ORG, status: 'accepted' }] }); // round 8 B1: bound to her own date
     return;
   }
   db = mkDb(kind);

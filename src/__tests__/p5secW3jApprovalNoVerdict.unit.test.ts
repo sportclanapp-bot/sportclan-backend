@@ -102,7 +102,7 @@ test('aud7 probe R-A (regression): approvals of the puppet\'s date tell the capt
 test('aud7 probe R-B (regression): the vice-captain hears the same whatever the private captain\'s age', async () => {
   const a = await scanB('1990-06-01'); const b = await scanB('1980-06-01');
   expect(a).toBe(b);
-  expect(a).toBe('set:200 saved=4 2010:ok:TOLD 2000:ok:TOLD 1990:ok:TOLD 1980:ok:TOLD 1970:ok:TOLD');
+  expect(a).toBe('set:200 saved=4 2010:ok:TOLD 2000:ok:- 1990:ok:- 1980:ok:- 1970:ok:-'); // N5: the saved order is cleared at the first
 });
 
 test('aud7 probe R-C (regression): one-day corrections with the number moved between them read nothing of private Q', async () => {

@@ -471,8 +471,9 @@ export async function setTieLineup(req: Request, res: Response) {
  *  and no sum is worked out. The re-check used to read every pair member's date as it was then (a private partner who
  *  never acted, a private setter) and tell the captains only when the order failed: whether the notice came was one
  *  bit of a private age per approval. Now the notice carries only "this person's date changed" (the admin approved
- *  that; it is the person's own fact). A waiting order's asks are marked (a confirm of it saves nothing), and the
- *  side's captains (captain / vice-captain) hear the one neutral line — no name, rule or age. */
+ *  that; it is the person's own fact). A waiting order's asks are marked (a confirm of it saves nothing), a saved
+ *  order is cleared (N5), and the side's captains (captain / vice-captain) hear the one neutral line — no name, rule
+ *  or age. */
 export async function revalidateTieOrders(userId: string): Promise<void> {
   const tm = await selectAll<{ team_id: string }>((f, t) => supabase.from('team_members').select('team_id').eq('user_id', userId).order('team_id').range(f, t));
   const teams = [...new Set(tm.map((r) => r.team_id))];
@@ -494,9 +495,15 @@ export async function revalidateTieOrders(userId: string): Promise<void> {
       const teamId = side === 'A' ? m.team_a_id : m.team_b_id;
       if (!teamId) continue;
       let hit = false;
-      // the side's saved order
+      // the side's saved order — re-audit round 7 N5: it no longer stays saved (and playable) on a check made on the old
+      // date: it is cleared (archived, with the reason), and the captains set it again — their set checks the new date.
+      // Unconditional like the rest, so clearing it shows nobody anything.
       const saved = ups[side];
-      if (saved && pairsThem(saved)) hit = true;
+      if (saved && pairsThem(saved)) {
+        hit = true;
+        const gone = await deleteMatching('match_participants', (q) => q.eq('match_id', matchId).eq('team_side', side), null, 'tie order: a date of birth in it changed — set it again');
+        if (gone.error) throw new Error('revalidateTieOrders: write failed');
+      }
       // the side's waiting orders (their asks): marked, so a confirm of one saves nothing
       const { data: wait, error: wErr } = await supabase.from('tie_fit_asks').select('id, request, detail').eq('match_id', matchId).eq('side', side).eq('status', 'pending');
       if (wErr) throw new Error('revalidateTieOrders: read failed');

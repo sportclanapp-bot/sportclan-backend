@@ -96,7 +96,7 @@ test('a saved order an approved change makes fail: the captains are told to set 
   (notifyUsers as jest.Mock).mockClear();
   await approvedChange(PUB, '2015-01-01'); // Zed 66 + Pavan 11 < 80
   expect(toCaptain()).toEqual([NEEDS]);
-  expect(saved()).toBe(4); // it stays as it is until they set it again
+  expect(saved()).toBe(0); // re-audit round 7 N5: cleared (archived) — they set it again, on the new date
 });
 
 test('approving again re-runs the re-check only (a re-check that didn’t finish can be finished)', async () => {

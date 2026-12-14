@@ -8,8 +8,8 @@
  *   GET    /admin/dob-requests?status=pending    → the requests (admin)
  *   POST   /admin/dob-requests/:id/:action       → approve | decline  { note? } (admin)
  *
- * An approval writes the date (compare-and-set on the date the request was made against), then re-checks the orders
- * and entries it touches (dobRevalidate); the person hears the outcome either way.
+ * An approval re-checks the orders and entries it touches (dobRevalidate — no date read), writes the date (compare-
+ * and-set on the date the request was made against), re-checks once more, and only then tells the person (round 8 N6).
  */
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
@@ -165,6 +165,17 @@ export async function adminDecideDobRequest(req: Request, res: Response) {
       } catch { /* best effort */ }
       return res.json({ ok: true, status: 'declined' });
     }
+    // Re-audit round 8 N6: the re-check runs BEFORE the date is written, and the person hears it last. It reads no
+    // date (AD-DOB-ROOT-b), so running it first changes no outcome — and no check by anyone else finds a confirmation
+    // still standing on the old date next to the new one (the window E2 rode on; SEC-W-3l binds the records too).
+    const firstPass = new Date().toISOString();
+    try {
+      await revalidateAfterDobChange(r.user_id);
+    } catch {
+      // nothing changed yet: the request waits again, and approving it again does the whole approval
+      await supabase.from('dob_change_requests').update({ status: 'pending', decided_at: null, decided_by: null, note: null }).eq('id', r.id).eq('status', 'approved');
+      return res.status(500).json({ error: 'Re-checking their orders and entries didn’t finish, so the date of birth wasn’t changed. Approve it again.', code: 'RECHECK_UNFINISHED' });
+    }
     // the date as it was when the request was made — a change since (another approval) means this one is stale
     let q = supabase.from('users').update({ dob: ymd(r.requested_dob) }).eq('id', r.user_id);
     q = ymd(r.current_dob) ? q.eq('dob', ymd(r.current_dob)) : q.is('dob', null);
@@ -174,14 +185,16 @@ export async function adminDecideDobRequest(req: Request, res: Response) {
       return res.status(409).json({ error: 'The date of birth changed after this request — it was withdrawn.', code: 'DOB_CHANGED' });
     }
     forgetConsent(r.user_id);
+    // and once more after the write: an order or a confirmation made between the first pass and the write was made on
+    // the old date (orders already marked or cleared are not told twice)
+    let unfinished = false;
+    try {
+      await revalidateAfterDobChange(r.user_id, firstPass);
+    } catch { unfinished = true; }
     try {
       await notifyUsers([r.user_id], { type: 'dob_change', title: 'Date of birth changed', body: 'Your request was approved — your profile shows the new date of birth.', data: { screen: 'EditProfile' } });
     } catch { /* best effort */ }
-    try {
-      await revalidateAfterDobChange(r.user_id);
-    } catch {
-      return res.status(500).json({ error: 'The date of birth was changed, but re-checking their orders and entries didn’t finish. Approve it again to re-check.', code: 'RECHECK_UNFINISHED' });
-    }
+    if (unfinished) return res.status(500).json({ error: 'The date of birth was changed, but re-checking their orders and entries didn’t finish. Approve it again to re-check.', code: 'RECHECK_UNFINISHED' });
     return res.json({ ok: true, status: 'approved' });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });

@@ -85,11 +85,16 @@ const E2 = async (newDob: string) => {
   onNotify = null;
   return `${a} req:${rq.statusCode} approve:${ap.statusCode} org(in window):${seen}`;
 };
-const E3 = async (newDob: string) => {
+const E3 = async (newDob: string, pass: 'first' | 'second') => {
   db = mk(90); onNotify = null;
   const a = await entered();
   const rq = await run(requestDobChange, Q, { dob: newDob }, {});
-  failInvitesUpdate = true; // the re-check (lapsing her records) fails
+  // the re-check fails — round 8 N6: its first pass runs before the date is written (nothing changes), its second after
+  if (pass === 'first') failInvitesUpdate = true;
+  else {
+    const realFrom = db.client.from;
+    (db.client as any).from = (t: string) => { const b = realFrom(t); if (t === 'users') { const up = b.update; b.update = (...args: unknown[]) => { if ((args[0] as { dob?: string })?.dob) { failInvitesUpdate = true; (db.client as any).from = realFrom; } return up(...args); }; } return b; };
+  }
   const ap = await run(adminDecideDobRequest, ADMIN, {}, { id: rq.body?.pending?.id, action: 'approve' });
   failInvitesUpdate = false;
   const dob = (db.t('users') as any[]).find((u) => u.id === Q).dob;
@@ -112,9 +117,14 @@ describe('SEC-W-3l: a fit record holds only while her own birth date is the one 
   });
 
   test('E3 (aud8): an approval whose re-check failed — the organiser later is still told nothing of the new date', async () => {
-    const a = await E3('1995-01-01'); const b = await E3('1980-01-01');
-    expect(a).toMatch(/org\(later\):409:CONFIRM_FIT$/);
-    expect(b).toBe(a);
+    // the first pass fails: nothing changed (round 8 N6) — the organiser's check reads the old date, the same for both
+    const a1 = await E3('1995-01-01', 'first'); const b1 = await E3('1980-01-01', 'first');
+    expect(a1).toBe('enter:200 approve:500/RECHECK_UNFINISHED dob:old org(later):200:approved');
+    expect(b1).toBe(a1);
+    // the second pass fails after the write: the new date is never read for her
+    const a2 = await E3('1995-01-01', 'second'); const b2 = await E3('1980-01-01', 'second');
+    expect(a2).toMatch(/dob:new org\(later\):409:CONFIRM_FIT$/);
+    expect(b2).toBe(a2);
   });
 
   test('a record made before this round (no own fingerprint) counts as lapsed', async () => {

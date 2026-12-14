@@ -486,7 +486,7 @@ export async function setTieLineup(req: Request, res: Response) {
  *  that; it is the person's own fact). A waiting order's asks are marked (a confirm of it saves nothing), a saved
  *  order is cleared (N5), and the side's captains (captain / vice-captain) hear the one neutral line — no name, rule
  *  or age. */
-export async function revalidateTieOrders(userId: string): Promise<void> {
+export async function revalidateTieOrders(userId: string, /** round 8 N6: the approval's second pass — asks marked since then are done */ markedSince?: string): Promise<void> {
   const tm = await selectAll<{ team_id: string }>((f, t) => supabase.from('team_members').select('team_id').eq('user_id', userId).order('team_id').range(f, t));
   const teams = [...new Set(tm.map((r) => r.team_id))];
   const ms = teams.length ? await selectAll<{ id: string }>((f, t) => supabase.from('matches').select('id')
@@ -528,6 +528,8 @@ export async function revalidateTieOrders(userId: string): Promise<void> {
           ? expandPositions(spec, letters, Object.fromEntries(Object.entries(b.positions as Record<string, unknown>).filter(([, v]) => typeof v === 'string')) as Record<string, string>, (b.lineup ?? {}) as Lineup)
           : (b.lineup ?? {})) as Lineup;
         if (!pairsThem(lineup)) continue;
+        // re-audit round 8 N6: an order this approval's first pass already marked isn't told twice
+        if (markedSince && asks.every((a) => typeof a.detail?.stale === 'string' && a.detail.stale >= markedSince)) continue;
         hit = true;
         const stale = new Date().toISOString();
         for (const a of asks) await supabase.from('tie_fit_asks').update({ detail: { ...(a.detail ?? {}), stale } }).eq('id', a.id).eq('status', 'pending');

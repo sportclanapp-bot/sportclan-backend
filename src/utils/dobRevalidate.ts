@@ -10,7 +10,7 @@
 import { revalidateTieOrders } from '../controllers/tieLineup.controller';
 import { lapseFitRecords } from './eligibilityLock';
 
-export async function revalidateAfterDobChange(userId: string): Promise<void> {
+export async function revalidateAfterDobChange(userId: string, /** re-audit round 8 N6: a second pass after the write — what the first pass (from this time) marked isn't told twice */ markedSince?: string): Promise<void> {
   await lapseFitRecords(userId);
-  await revalidateTieOrders(userId);
+  await revalidateTieOrders(userId, markedSince);
 }

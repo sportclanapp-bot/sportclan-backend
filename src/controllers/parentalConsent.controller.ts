@@ -87,7 +87,9 @@ export async function confirmAdult(req: Request, res: Response) {
   if (s.minor) return res.status(400).json({ error: 'You’re not 18 yet by the date of birth on your profile.', code: 'NOT_ADULT_YET' });
   if (!s.adultPending) return res.json({ ok: true, limited: false });
   const { data: row } = await supabase.from('parental_consents').select('parent_phone').eq('child_id', userId).maybeSingle();
-  const ev = await logEvent({ child_id: userId, parent_id: null, parent_phone: (row as { parent_phone?: string } | null)?.parent_phone ?? '', action: ADULT_CONFIRMED, adult_confirmed: true });
+  // re-audit round 9 N1: bound to the date of birth it is made on (a keyed fingerprint in `method`, the state's own read)
+  if (!s.adultStepPrint) return res.status(500).json({ error: 'That didn’t save. Try again.' });
+  const ev = await logEvent({ child_id: userId, parent_id: null, parent_phone: (row as { parent_phone?: string } | null)?.parent_phone ?? '', action: ADULT_CONFIRMED, adult_confirmed: true, method: s.adultStepPrint });
   if (ev.error) return noTable(ev.error) ? res.status(503).json(NOT_READY) : res.status(500).json({ error: 'That didn’t save. Try again.' });
   forgetConsent(userId);
   return res.json({ ok: true, limited: false });

@@ -13,6 +13,7 @@
 import type { NextFunction, Request, Response } from 'express';
 import { supabase } from './supabase';
 import { IN_CHUNK } from './inChunks';
+import { standingPrint, standingHolds } from './privateAttrs';
 
 /** SEC-W-6: 'declined' — the number's owner said no to a PENDING request (the child can name another number). */
 export type ConsentStatus = 'none' | 'pending' | 'approved' | 'withdrawn' | 'declined';
@@ -24,6 +25,9 @@ export interface ConsentState {
   adultPending?: boolean;
   /** Minor and not approved (pending, none or withdrawn) — or adultPending. */
   limited: boolean;
+  /** Re-audit round 9 N1: what an "I'm 18 now" made now is bound to (the date of birth this state was read on, as a
+   *  keyed fingerprint — no date in it). Server-only; never returned. */
+  adultStepPrint?: string;
 }
 
 export const ADULT_AGE = 18;
@@ -74,6 +78,16 @@ export function stateOf(dob: unknown, status: ConsentStatus, now: Date = new Dat
   return { minor, status, adultPending, limited: (minor && status !== 'approved') || adultPending };
 }
 export const ADULT_CONFIRMED = 'adult_confirmed';
+/** Re-audit round 9 N1 (SEC-W-3o): "I'm 18 now" was bound to nothing — any `adult_confirmed` event of the person, ever,
+ *  counted. After an approved correction to an under-18 date the old step still stood, so on the NEW date's 18th
+ *  birthday the profile appeared by itself (the auditor's probe: hidden until 9 Mar, shown from 10 Mar 2027 — a daily
+ *  poll read the corrected private date to the day). The step is a standing confirmation like any other now
+ *  (utils/privateAttrs): it stores the keyed fingerprint of the date it was made on (in the event's `method`) and
+ *  counts only while the person's date is still that one. A change of the date — free, approved, either way across 18 —
+ *  lapses it; they say it again themself. */
+export const ADULT_STEP = 'adult-step';
+export const adultStepPrint = (userId: string, dob: unknown): string => standingPrint(ADULT_STEP, userId, { dob: typeof dob === 'string' ? dob.slice(0, 10) : null });
+const adultStepHolds = (method: unknown, userId: string, dob: unknown): boolean => standingHolds(method, ADULT_STEP, userId, { dob: typeof dob === 'string' ? dob.slice(0, 10) : null });
 
 const asStatus = (s: unknown): ConsentStatus => (s === 'pending' || s === 'approved' || s === 'withdrawn' || s === 'declined' ? s : 'none');
 
@@ -94,12 +108,13 @@ export async function consentState(userId: string, now: Date = new Date()): Prom
   const [{ data: u }, { data: row, error }, { data: ev, error: evErr }] = await Promise.all([
     supabase.from('users').select('dob, created_at').eq('id', userId).maybeSingle(),
     supabase.from('parental_consents').select('status').eq('child_id', userId).maybeSingle(),
-    supabase.from('parental_consent_events').select('child_id').eq('child_id', userId).eq('action', ADULT_CONFIRMED).limit(1),
+    supabase.from('parental_consent_events').select('child_id, method').eq('child_id', userId).eq('action', ADULT_CONFIRMED),
   ]);
   const dob = (u as { dob?: string | null } | null)?.dob ?? null;
   const status: ConsentStatus = !error || noTable(error) ? asStatus((row as { status?: string } | null)?.status) : 'none';
-  const confirmed = !evErr && ((ev ?? []) as unknown[]).length > 0; // a failed read: not confirmed (the limits stay)
-  const state = stateOf(dob, status, now, { createdAt: (u as { created_at?: string | null } | null)?.created_at ?? null, confirmed });
+  // a failed read: not confirmed (the limits stay). Round 9 N1: only a step made on the date the person has now counts
+  const confirmed = !evErr && ((ev ?? []) as Array<{ method?: unknown }>).some((e) => adultStepHolds(e.method, userId, dob));
+  const state = { ...stateOf(dob, status, now, { createdAt: (u as { created_at?: string | null } | null)?.created_at ?? null, confirmed }), adultStepPrint: adultStepPrint(userId, dob) };
   cache.set(userId, { at: now.getTime(), state });
   if (cache.size > 50_000) cache.clear();
   return state;
@@ -119,14 +134,16 @@ export async function limitedAmong(ids: string[], now: Date = new Date()): Promi
     const [{ data: users, error: usersErr }, { data: rows, error }, { data: evs, error: evErr }] = await Promise.all([
       supabase.from('users').select('id, dob, created_at').in('id', part),
       supabase.from('parental_consents').select('child_id, status').in('child_id', part),
-      supabase.from('parental_consent_events').select('child_id').in('child_id', part).eq('action', ADULT_CONFIRMED),
+      supabase.from('parental_consent_events').select('child_id, method').in('child_id', part).eq('action', ADULT_CONFIRMED),
     ]);
     // Audit N3: a failed read is not "no minors" — throw (as selectAllIn does); the caller answers 500, nothing made.
     if (usersErr) throw new Error(`limitedAmong: users read failed (${(usersErr as { code?: string }).code ?? 'error'})`);
     const status = new Map((error ? [] : (rows ?? []) as Array<{ child_id: string; status: string }>).map((r) => [r.child_id, asStatus(r.status)]));
-    const confirmed = new Set(evErr ? [] : ((evs ?? []) as Array<{ child_id: string }>).map((r) => r.child_id)); // failed: none (limits stay)
+    const steps = evErr ? [] : (evs ?? []) as Array<{ child_id: string; method?: unknown }>; // failed: none (limits stay)
     for (const u of (users ?? []) as Array<{ id: string; dob?: string | null; created_at?: string | null }>) {
-      if (stateOf(u.dob, status.get(u.id) ?? 'none', now, { createdAt: u.created_at ?? null, confirmed: confirmed.has(u.id) }).limited) out.add(u.id);
+      // round 9 N1: the step counts only while it was made on this date of birth
+      const confirmed = steps.some((e) => e.child_id === u.id && adultStepHolds(e.method, u.id, u.dob));
+      if (stateOf(u.dob, status.get(u.id) ?? 'none', now, { createdAt: u.created_at ?? null, confirmed }).limited) out.add(u.id);
     }
   }
   return out;

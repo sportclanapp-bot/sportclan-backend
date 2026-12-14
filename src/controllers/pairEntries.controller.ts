@@ -321,11 +321,16 @@ export async function addPlayersEntry(req: Request, res: Response) {
     if (ids.length === 0) return res.status(400).json({ error: 'Pick the players.', code: 'BAD_PLAYERS' });
     // Q47 (Dipak, 21 Nov 2026, GF2-149): the server follows the rule the "Add a player" search shows —
     // nobody who blocked the organiser (or whom the organiser blocked) is added; they can still enter themselves.
-    for (const id of ids) {
-      if (id !== userId && (await isBlockedBetween(userId, id))) return res.status(403).json({ error: 'You can’t add this player.', code: 'BLOCKED' });
-    }
     // SEC-W-3b (audit B1): replayed from an accepted 'eligibility' invitation, the player confirming is the one acting
     const internal = ((req as { internal?: { acceptedInvite?: boolean; fitActor?: string; askFit?: string[]; fitDobs?: Record<string, string | null> } }).internal ?? {});
+    for (const id of ids) {
+      if (id !== userId && (await isBlockedBetween(userId, id))) {
+        // round-6 note (re-audit 6): on a confirm's replay the one confirming isn't the organiser — a block between him
+        // and the other player (made after the add) isn't hers to learn of: one neutral line instead
+        if (internal.fitActor) return res.status(409).json({ error: 'This add can’t go through now — ask the organiser to add you again.', code: 'ADD_CANT_COMPLETE' });
+        return res.status(403).json({ error: 'You can’t add this player.', code: 'BLOCKED' });
+      }
+    }
     const askFit = (internal.askFit ?? []).filter((x) => ids.includes(x)); // re-audit F-2 (server-only: a pasted list's unknown accounts)
     const bad = await playersRefusal(t, ids, { asOrganiser: true, organiser: userId, actor: internal.fitActor ?? userId, askFit, replay: !!internal.fitActor, dobs: internal.fitDobs });
     if (bad && isConfirmFit(bad)) {

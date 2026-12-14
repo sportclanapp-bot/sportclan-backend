@@ -94,7 +94,7 @@ function shown(lines: Line[]): Line[] {
     void _ids; void _waiting;
     if (_known !== false || l.status === 'added') return l;
     if (REFUSED.has(l.status)) return { n: l.n, raw: l.raw, status: 'error', error: CANT_ADD, team_name: l.team_name, on_sportclan: true };
-    return { ...l, on_sportclan: true, ...('player' in l ? { player: null } : {}), ...('captain' in l ? { captain: null } : {}), ...('players' in l ? { players: undefined } : {}) };
+    return { ...l, on_sportclan: true, ...('player' in l ? { player: null } : {}), ...('captain' in l ? { captain: null } : {}), ...('players' in l ? { players: undefined } : {}), ...('team_id' in l ? { team_id: null } : {}) }; // SEC-W-2c: no team id either
   });
 }
 
@@ -140,8 +140,11 @@ export async function bulkTeams(req: Request, res: Response) {
       const shortTaken = () => (sk && shortsTaken.has(sk) ? { n: l.n, raw: l.raw, status: 'error', error: `The short name ${short.value} is already ${possessive(shortsTaken.get(sk)!)} here — pick another.`, team_name: name.value } : null);
       if (!cap) { const st = shortTaken(); if (st) { out.push(st); continue; } if (sk) shortsTaken.set(sk, name.value!); out.push({ n: l.n, raw: l.raw, status: 'not_on_sportclan', team_name: name.value, phone }); continue; }
       if (playsFor.has(cap.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: `The captain already plays for ${playsFor.get(cap.id)} in this tournament.`, team_name: name.value, _known: cap.known }); continue; }
-      // the captain's own team of that name in this sport, else a new one
-      const { data: own } = await supabase.from('team_members').select('team_id, role, team:teams!team_id(id, name, sport_id, deleted_at, short_name)').eq('user_id', cap.id).in('role', ['captain', 'vice_captain']);
+      // the captain's own team of that name in this sport, else a new one. SEC-W-2c (re-audit B2-a): only for a captain
+      // the organiser knows — for anyone else the line never looks at their teams (it told "this phone's owner captains
+      // a team called X" and gave its id); their invitation carries the typed name and their accept decides "my team X
+      // or a new one" (teamForNewEntry).
+      const { data: own } = cap.known ? await supabase.from('team_members').select('team_id, role, team:teams!team_id(id, name, sport_id, deleted_at, short_name)').eq('user_id', cap.id).in('role', ['captain', 'vice_captain']) : { data: [] };
       const mine = ((own ?? []) as Array<{ team_id: string; team: { name?: string; sport_id?: string; deleted_at?: string | null; short_name?: string | null } | null }>)
         .find((r) => r.team && !r.team.deleted_at && r.team.sport_id === t.sport_id && String(r.team.name ?? '').toLowerCase() === key);
       if (mine) {

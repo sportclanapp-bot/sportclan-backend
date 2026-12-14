@@ -82,6 +82,7 @@ import { reconcileWinCoins } from '../utils/winCoins';
 import { stepTimer } from '../utils/stepTimer';
 import { leaseRefusal, leaseView } from '../utils/leaseCore';
 import { allSports, getSport, normSportSlug } from '../utils/sportCache';
+import { tieRulesLocked } from './tieLineup.controller';
 import { bestOfFor, formatForBestOf, isAcceptableMatchLength } from '../utils/matchLength';
 import { armageddonWinner, chessTiebreakText } from '../utils/chessRules';
 import { applyChessTcDeltas, recordChessTc } from '../utils/chessTcRatings';
@@ -2540,6 +2541,15 @@ export async function updateMatch(req: Request, res: Response) {
           code: 'RULES_LOCKED',
         });
       }
+    }
+    // Phase 5 security SEC-W-3i (re-audit round 7 B1): a tie's "pairs N+ combined" numbers are fixed once an order is
+    // given (a side's order saved, or any ask to confirm a pairing) — like an event's age limits (R1). A failed read
+    // counts as locked.
+    if ('rules' in update && (await tieRulesLocked(String(id), (await getSport(match.sport_id as string))?.slug ?? null, match.rules, update.rules))) {
+      return res.status(409).json({
+        error: 'An order was given, so the combined-age numbers are fixed.',
+        code: 'TIE_RULES_LOCKED',
+      });
     }
     // Phase 3 B05-F2: every key is checked with create's rules — junk status,
     // time, city, team or overs failed with a 500, and a past time, an empty or

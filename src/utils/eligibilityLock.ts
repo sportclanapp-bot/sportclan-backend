@@ -100,29 +100,25 @@ export function fitFor(records: FitRecords, tournamentId: string, userId: string
   const others = pair.filter((x) => x !== userId);
   return (r.pairs.get(pairKey(pair)!) ?? []).some((d) => others.every((o) => d[o] === dobPrint(tournamentId, o, dobOf(o))));
 }
-/** The birth dates of these users (for the fingerprints). */
-async function dobsOf(ids: string[]): Promise<Map<string, string | null>> {
-  if (ids.length === 0) return new Map();
-  const { data, error } = await supabase.from('users').select('id, dob').in('id', [...new Set(ids)]);
-  if (error) throw new Error('fitConfirmed: read failed');
-  return new Map(((data ?? []) as Array<{ id: string; dob?: string | null }>).map((u) => [u.id, u.dob ?? null]));
-}
+/** The birth date of a player as the caller read it — once for the whole decision (re-audit round 4 B2). */
+export type DobOf = (id: string) => string | null | undefined;
 /** SEC-W-3b: of these players, the ones who confirmed they fit this event themselves (their own check passed) —
- *  SEC-W-3c: for `pair` (an entry of two under a combined-age rule), the ones who confirmed that pair (as it is now). */
-export async function fitConfirmed(tournamentId: string, userIds: string[], pair: string[] | null = null): Promise<Set<string>> {
+ *  SEC-W-3c: for `pair` (an entry of two under a combined-age rule), the ones who confirmed that pair (as it is now).
+ *  B1-a-2 (re-audit round 4 B2): the fingerprints are compared on `dobOf` — the birth dates the caller's check reads.
+ *  It used to read them again itself: a save of her own date landing between the two reads let a record bound to date
+ *  X count while the check read the other player's private date against date Y, her choice. */
+export async function fitConfirmed(tournamentId: string, userIds: string[], pair: string[] | null, dobOf: DobOf): Promise<Set<string>> {
   const recs = await fitRecords(tournamentId, userIds);
-  const dob = pair ? await dobsOf(pair) : new Map<string, string | null>();
-  return new Set(userIds.filter((u) => fitFor(recs, tournamentId, u, pair, (x) => dob.get(x))));
+  return new Set(userIds.filter((u) => fitFor(recs, tournamentId, u, pair, dobOf)));
 }
 
 /** SEC-W-3b: the player's own check passed while they acted — record it (once) and lock the limits with it.
  *  SEC-W-3c: `pair` — they acted for this pair (a combined-age rule): recorded for it, so a later check of the same
  *  pair by someone else (the partner's accept, the organiser's approval, the draw) needn't ask again. */
-export async function recordFit(tournament: LockTarget, userId: string, pair: string[] | null = null): Promise<void> {
+export async function recordFit(tournament: LockTarget, userId: string, pair: string[] | null, /** B1-a-2: the dates the check ran on */ dobOf: DobOf): Promise<void> {
   try {
-    if ((await fitConfirmed(tournament.id, [userId], pair)).has(userId)) return;
-    const dob = pair ? await dobsOf(pair) : new Map<string, string | null>();
-    const dobs = pair ? Object.fromEntries(pair.filter((x) => x !== userId).map((o) => [o, dobPrint(tournament.id, o, dob.get(o))])) : null;
+    if ((await fitConfirmed(tournament.id, [userId], pair, dobOf)).has(userId)) return;
+    const dobs = pair ? Object.fromEntries(pair.filter((x) => x !== userId).map((o) => [o, dobPrint(tournament.id, o, dobOf(o))])) : null;
     await supabase.from('tournament_invites').insert({ kind: 'eligibility', tournament_id: tournament.id, user_id: userId, invited_by: userId, status: 'accepted', decided_at: new Date().toISOString(), options: pair ? { pair, dobs } : null });
     await lockEligibility(tournament);
   } catch { /* best effort: without the record they are simply asked again */ }

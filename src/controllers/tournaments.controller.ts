@@ -1130,7 +1130,8 @@ async function categoryRefusalFor(
   const actor = check?.actor;
   const ageRule = hasAgeRule(category);
   const pair = fitPair(category, rows.map((u) => u.id)); // SEC-W-3c (re-audit B1-a): a pair's confirmation is for that pair
-  const confirmed = ageRule ? await fitConfirmed(tournament.id, rows.filter((u) => u.id !== actor && u.show_dob !== true).map((u) => u.id), pair) : new Set<string>();
+  const dobOf = (id: string) => rows.find((u) => u.id === id)?.dob ?? null; // B1-a-2 (re-audit round 4 B2): this one read, not another
+  const confirmed = ageRule ? await fitConfirmed(tournament.id, rows.filter((u) => u.id !== actor && u.show_dob !== true).map((u) => u.id), pair, dobOf) : new Set<string>();
   const players = rows.map((u) => {
     const priv = u.show_dob !== true && u.id !== actor; // SEC-W-3 / 3b: the actor hears about their own birth date
     return { name: u.name || u.username || 'A player', gender: u.gender ?? null, dob: u.dob ?? null, rating: ratings.get(u.id) ?? null,
@@ -1140,7 +1141,7 @@ async function categoryRefusalFor(
   const why = categoryProblem(category, players, ageReferenceDate(tournament));
   if (why) return { why, confirm: [], pair: null };
   const me = actor ? rows.find((u) => u.id === actor) : undefined;
-  if (ageRule && me && me.show_dob !== true) await recordFit(tournament, me.id, pair); // the actor's own check passed
+  if (ageRule && me && me.show_dob !== true) await recordFit(tournament, me.id, pair, dobOf); // the actor's own check passed
   return { why: null, confirm: rows.filter((_, i) => players[i]!.ageUnchecked).map((u, ) => ({ id: u.id, name: u.name || u.username || 'A player' })), pair };
 }
 

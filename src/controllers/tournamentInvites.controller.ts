@@ -136,23 +136,28 @@ async function confirmFit(inv: Invite, userId: string): Promise<{ status: number
   // SEC-W-3c (re-audit B1-a): asked about a pair under a combined-age rule — the pair's check is theirs too, now. The
   // partner's private birth date is read only if the partner confirmed this pair themselves (else it waits for them).
   const pair = pairOf(inv, userId);
+  // B1-a-2 (re-audit round 4 B2): each birth date read once for this confirm — her check, the partner's fingerprint,
+  // her record and the replay all use these (a save landing between two reads split them)
+  const snap = new Map<string, string | null>([[userId, u?.dob ?? null]]);
+  const dobOf = (id: string) => snap.get(id) ?? null;
   if (pair && category?.pairAgeMin != null) {
     const other = pair.find((x) => x !== userId)!;
     const { data: p } = await supabase.from('users').select('id, name, username, gender, dob, show_dob').eq('id', other).maybeSingle();
     const o = p as { name?: string | null; username?: string | null; gender?: string | null; dob?: string | null; show_dob?: boolean | null } | null;
     if (!o) return { status: 409, body: { error: 'That pair isn’t possible any more.', code: 'INVITE_CLOSED' } };
     const priv = o.show_dob !== true;
-    players.push({ name: o.name || o.username || 'Your partner', gender: o.gender ?? null, dob: o.dob ?? null, dobPrivate: priv, ageUnchecked: priv && !(await fitConfirmed(inv.tournament_id, [other], pair)).has(other) });
+    snap.set(other, o.dob ?? null);
+    players.push({ name: o.name || o.username || 'Your partner', gender: o.gender ?? null, dob: o.dob ?? null, dobPrivate: priv, ageUnchecked: priv && !(await fitConfirmed(inv.tournament_id, [other], pair, dobOf)).has(other) });
   }
   const why = categoryProblem(category, players, ageReferenceDate(t as { start_date?: string | null; settings?: unknown }));
   if (why) return { status: 400, body: { error: why, code: 'CATEGORY' } }; // their own birth date: the reason, to them alone
   await lockEligibility(t as { id: string; settings?: unknown; start_date?: string | null }); // the limits and their date stay as confirmed
   // SEC-W-3c: this pair confirmed by them, as the partner's birth date is now (changed, they're asked again)
-  if (pair && category?.pairAgeMin != null) await recordFit(t as { id: string; settings?: unknown; start_date?: string | null }, userId, pair);
+  if (pair && category?.pairAgeMin != null) await recordFit(t as { id: string; settings?: unknown; start_date?: string | null }, userId, pair, dobOf);
   const opts = (inv.options ?? {}) as { replay?: string; user_ids?: unknown; ask?: unknown };
   if (opts.replay === 'players' && Array.isArray(opts.user_ids) && inv.invited_by) {
     const askFit = Array.isArray(opts.ask) ? (opts.ask as unknown[]).filter((x): x is string => typeof x === 'string') : []; // re-audit F-2: still asked, not read
-    const r = await invokeController<{ entry?: unknown; confirm_fit?: boolean; error?: string }>(addPlayersEntry, { userId: inv.invited_by, params: { id: inv.tournament_id }, body: { user_ids: opts.user_ids as string[] }, internal: { acceptedInvite: true, fitActor: userId, askFit } });
+    const r = await invokeController<{ entry?: unknown; confirm_fit?: boolean; error?: string }>(addPlayersEntry, { userId: inv.invited_by, params: { id: inv.tournament_id }, body: { user_ids: opts.user_ids as string[] }, internal: { acceptedInvite: true, fitActor: userId, askFit, fitDobs: Object.fromEntries(snap) } });
     if (r.status !== 200) return r; // (e.g. the event filled up) — told to them; the invitation stays to try again
     return { status: 200, body: r.body?.confirm_fit ? { confirmed: true, waiting_for_partner: true } : { confirmed: true, entry: r.body?.entry ?? null } };
   }

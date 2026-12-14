@@ -98,7 +98,9 @@ export async function playersRefusal(
     /** review SF-5: the event's entered players, already read (a pasted list checks many lines against one read) */ entered?: Map<string, { entry_id: string; team_id: string; status: string }>;
     /** re-audit F-2: accounts the organiser doesn't know — their birth date isn't read whatever their profile shows (they confirm) */ askFit?: string[];
     /** re-audit round 3 G2 (F-2b): replayed from a player's confirm — an `askFit` account's real confirmation counts (else, on
-     *  the organiser's own paste, it never does: confirmed-before vs not told that they had acted in this event) */ replay?: boolean },
+     *  the organiser's own paste, it never does: confirmed-before vs not told that they had acted in this event) */ replay?: boolean;
+    /** re-audit round 4 B2: the players as the caller already read them (one read of their birth dates a request) */ people?: Map<string, Person>;
+    /** re-audit round 4 B2: replayed from a confirm — the birth dates that confirm read and checked (not read again) */ dobs?: Record<string, string | null> },
 ): Promise<Refusal | null> {
   if (t.is_parent) return { status: 409, body: ENTER_AN_EVENT };
   if (!opts.asOrganiser && settingsOf(t).consolation) return { status: 409, body: CONSOLATION_ONLY }; // Stage 9 · T8
@@ -115,7 +117,13 @@ export async function playersRefusal(
   // BD-4: a replacement takes a withdrawn entry's place after the draw (P2C-21), and the count doesn't change.
   // BD-2: a late entry is checked with the draw aside (it is fitted in, or the draw made again, after)
   if (!opts.replacement && !opts.late && t.fixtures_generated && (t as { format?: string | null }).format !== 'ladder' && (t as { format?: string | null }).format !== 'box' && !swissTakesLateEntries(t as never)) return no(409, 'REGISTRATION_CLOSED', 'Registration is closed — the draw has already been made.'); // Stage 12 · CH2: a Swiss takes late entries
-  const ppl = await people(userIds);
+  // B1-a-2 (re-audit round 4 B2): the players' birth dates are read ONCE here (or taken from the caller's / the
+  // confirm's read), and everything below — the check, who counts as confirmed, what is recorded — uses that read
+  const ppl = new Map(opts.people ?? []);
+  const unread = userIds.filter((id) => !ppl.has(id));
+  if (unread.length) for (const [k, v] of await people(unread)) ppl.set(k, v);
+  for (const [k, d] of Object.entries(opts.dobs ?? {})) { const p = ppl.get(k); if (p) ppl.set(k, { ...p, dob: d }); }
+  const dobOf = (id: string) => ppl.get(id)?.dob ?? null;
   for (const id of userIds) {
     const p = ppl.get(id);
     if (!p || p.deleted_at) return no(404, 'USER_NOT_FOUND', 'That player wasn’t found.', id);
@@ -154,7 +162,7 @@ export async function playersRefusal(
     // re-audit round 3 G2 (F-2b): on the organiser's own paste an unknown account is never "confirmed" — every one reads
     // the same `confirm` and is asked (an earlier confirmation of theirs in this event isn't the organiser's to see)
     const fresh = new Set(opts.replay ? [] : (opts.askFit ?? []));
-    const confirmed = await fitConfirmed(t.id, others.filter((id) => !fresh.has(id)), pair);
+    const confirmed = await fitConfirmed(t.id, others.filter((id) => !fresh.has(id)), pair, dobOf);
     const players = userIds.map((id) => {
       const p = ppl.get(id)!;
       const priv = hidden(id) && id !== actor; // their own birth date is the actor's to hear about
@@ -164,7 +172,7 @@ export async function playersRefusal(
     const why = categoryProblem(category, players, ageReferenceDate(t));
     if (why) return no(400, 'CATEGORY', why.replace('on the team', 'in the pair'));
     // the actor's own birth date passed: recorded, so a later check by someone else (a partner's accept, the draw) needn't ask
-    if (ageRule && actor && userIds.includes(actor) && ppl.get(actor)!.show_dob !== true) await recordFit(t, actor, pair);
+    if (ageRule && actor && userIds.includes(actor) && ppl.get(actor)!.show_dob !== true) await recordFit(t, actor, pair, dobOf);
     unchecked = userIds.filter((_, i) => players[i]!.ageUnchecked);
     confirmPair = pair;
   }
@@ -299,9 +307,9 @@ export async function addPlayersEntry(req: Request, res: Response) {
       if (id !== userId && (await isBlockedBetween(userId, id))) return res.status(403).json({ error: 'You can’t add this player.', code: 'BLOCKED' });
     }
     // SEC-W-3b (audit B1): replayed from an accepted 'eligibility' invitation, the player confirming is the one acting
-    const internal = ((req as { internal?: { acceptedInvite?: boolean; fitActor?: string; askFit?: string[] } }).internal ?? {});
+    const internal = ((req as { internal?: { acceptedInvite?: boolean; fitActor?: string; askFit?: string[]; fitDobs?: Record<string, string | null> } }).internal ?? {});
     const askFit = (internal.askFit ?? []).filter((x) => ids.includes(x)); // re-audit F-2 (server-only: a pasted list's unknown accounts)
-    const bad = await playersRefusal(t, ids, { asOrganiser: true, organiser: userId, actor: internal.fitActor ?? userId, askFit, replay: !!internal.fitActor });
+    const bad = await playersRefusal(t, ids, { asOrganiser: true, organiser: userId, actor: internal.fitActor ?? userId, askFit, replay: !!internal.fitActor, dobs: internal.fitDobs });
     if (bad && isConfirmFit(bad)) {
       // A private birth date that isn't the organiser's to read: those players confirm they fit, and the entry is made
       // when the last of them has (the same words for the organiser whatever the birth dates are).
@@ -460,7 +468,7 @@ export async function answerPairInvite(req: Request, res: Response) {
     const ppl = await people([inv.inviter_id, userId]);
     if (inv.entry_id) {
       // Partner change: the invitee takes the place of the inviter's partner.
-      const bad = await playersRefusal(t, [inv.inviter_id, userId], { asOrganiser: false, actor: userId, except: inv.entry_id });
+      const bad = await playersRefusal(t, [inv.inviter_id, userId], { asOrganiser: false, actor: userId, except: inv.entry_id, people: ppl }); // B2: this request's one read
       if (isConfirmFit(bad)) return res.status(409).json(await partnerConfirms(t, inv.inviter_id, userId, bad!.body.confirm_pair ?? null));
       if (bad) return res.status(bad.status).json(bad.body);
       const { data: entry } = await supabase.from('tournament_entries').select('id, team_id, status').eq('id', inv.entry_id).maybeSingle();
@@ -498,7 +506,7 @@ export async function answerPairInvite(req: Request, res: Response) {
       });
       return res.json({ entry: { id: inv.entry_id, team_id: teamId } });
     }
-    const bad = await playersRefusal(t, [inv.inviter_id, userId], { asOrganiser: false, actor: userId, allowFull: waitlistOn(t) });
+    const bad = await playersRefusal(t, [inv.inviter_id, userId], { asOrganiser: false, actor: userId, allowFull: waitlistOn(t), people: ppl }); // B2: this request's one read
     if (isConfirmFit(bad)) return res.status(409).json(await partnerConfirms(t, inv.inviter_id, userId, bad!.body.confirm_pair ?? null));
     if (bad) return res.status(bad.status).json(bad.body);
     // Stage 9 · T13: full — the pair waits on the waitlist.

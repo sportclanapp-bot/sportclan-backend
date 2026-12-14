@@ -31,6 +31,7 @@ import { denySessions } from '../utils/sessionDeny';
 import { insertRefreshToken, refreshedDeviceFields } from '../utils/sessionDevice';
 import { revokeSessionsNow } from '../utils/sessionRevocation';
 import { isOlderApp, updateRequired } from '../utils/clientVersion';
+import { CODE_BUSY, insertWithFreshCode } from '../utils/uniqueCode';
 
 const OTP_TTL_SECONDS = 300; // 5 minutes
 /** N-RWG4-12: a code proven for a number with no account stays good for sign-up this long (five steps of typing). */
@@ -580,27 +581,18 @@ export async function register(req: Request, res: Response) {
   // the primary (first) type so existing code that reads it still works.
   const primaryAccountType = normalizedAccountTypes[0];
 
-  // Generate a unique referral code (retry a couple of times on collision).
+  // A unique referral code: a clash on users_referral_code_key is tried again with a fresh code
+  // (P4 scale 0a; the look-up before the insert couldn't close the race).
   const { generateReferralCode } = await import('./referrals.controller');
-  let referralCode = generateReferralCode();
-  for (let i = 0; i < 3; i++) {
-    const { data: existing } = await supabase
-      .from('users')
-      .select('id')
-      .eq('referral_code', referralCode)
-      .maybeSingle();
-    if (!existing) break;
-    referralCode = generateReferralCode();
-  }
-
-  const { data: user, error } = await supabase
+  const passwordHash = password ? await bcrypt.hash(password, 10) : null;
+  const { data: user, error, busy } = await insertWithFreshCode<Record<string, any>>('referral_code', () => supabase
     .from('users')
     .insert({
       phone: p,
       name: name.trim(),
       username: username.trim(),
       email: cleanEmail,
-      password_hash: password ? await bcrypt.hash(password, 10) : null,
+      password_hash: passwordHash,
       gender: gender || null,
       dob: dob || null,
       link: link || null,
@@ -611,7 +603,7 @@ export async function register(req: Request, res: Response) {
       city_id: city_id || null,
       account_type: primaryAccountType,
       coin_balance: 0,
-      referral_code: referralCode,
+      referral_code: generateReferralCode(),
       // V048 (D19): a new account's date of birth is private until they choose
       // to show it (Settings › Privacy). Existing accounts keep their setting.
       show_dob: false,
@@ -624,7 +616,8 @@ export async function register(req: Request, res: Response) {
       ...(cleanLocalArea(local_area) ? { local_area: cleanLocalArea(local_area) } : {}),
     })
     .select('id, phone, name, username, email, gender, dob, link, bio, city_id, account_type, profile_picture_url, coin_balance, referral_code, is_available, created_at')
-    .single();
+    .single());
+  if (busy) return res.status(503).json(CODE_BUSY);
   if (error || !user) {
     return res.status(500).json({ error: error?.message || 'Failed to create user' });
   }

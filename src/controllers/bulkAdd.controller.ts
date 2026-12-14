@@ -19,6 +19,7 @@ import { notifyUsers } from '../utils/notify';
 import { invokeController } from '../utils/invokeController';
 import { directAddTeam } from './tournaments.controller';
 import { cleanTeamName, generateJoinCode } from './teams.controller';
+import { insertWithFreshCode } from '../utils/uniqueCode';
 import { normalizeShortName } from '../utils/validation';
 import { selectAllIn } from '../utils/selectAll';
 import { isUuid } from '../utils/uuid';
@@ -168,9 +169,8 @@ export async function bulkTeams(req: Request, res: Response) {
     for (const l of out.filter((x) => !x.invite && (x.status === 'new_team' || x.status === 'existing_team'))) {
       let teamId = l.team_id ?? null;
       if (!teamId) {
-        let join_code = generateJoinCode();
-        for (let i = 0; i < 5; i++) { const { data: ex } = await supabase.from('teams').select('id').eq('join_code', join_code).maybeSingle(); if (!ex) break; join_code = generateJoinCode(); }
-        const { data: team, error } = await supabase.from('teams').insert({ sport_id: t.sport_id, name: l.team_name, created_by: l.captain!.id, join_code, ...(l.short_name ? { short_name: l.short_name } : {}) }).select('id').single();
+        // P4 scale 0a: a join-code clash is tried again with a fresh code (it lost a line before).
+        const { data: team, error } = await insertWithFreshCode<{ id: string }>('join_code', () => supabase.from('teams').insert({ sport_id: t.sport_id, name: l.team_name, created_by: l.captain!.id, join_code: generateJoinCode(), ...(l.short_name ? { short_name: l.short_name } : {}) }).select('id').single());
         if (error || !team) { l.status = 'error'; l.error = 'The team couldn’t be made. Try again.'; continue; }
         teamId = (team as { id: string }).id;
         await supabase.from('team_members').insert({ team_id: teamId, user_id: l.captain!.id, role: 'captain' });

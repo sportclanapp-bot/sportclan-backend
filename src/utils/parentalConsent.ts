@@ -93,7 +93,9 @@ export async function limitedAmong(ids: string[], now: Date = new Date()): Promi
   // a failed read found no minors).
   for (let i = 0; i < uniq.length; i += IN_CHUNK) {
     const part = uniq.slice(i, i + IN_CHUNK);
-    const { data: users } = await supabase.from('users').select('id, dob').in('id', part);
+    const { data: users, error: usersErr } = await supabase.from('users').select('id, dob').in('id', part);
+    // Audit N3: a failed read is not "no minors" — throw (as selectAllIn does); the caller answers 500, nothing made.
+    if (usersErr) throw new Error(`limitedAmong: users read failed (${(usersErr as { code?: string }).code ?? 'error'})`);
     const minors = ((users ?? []) as Array<{ id: string; dob?: string | null }>).filter((u) => isMinorDob(u.dob, now)).map((u) => u.id);
     if (minors.length === 0) continue;
     const { data: rows, error } = await supabase.from('parental_consents').select('child_id, status').in('child_id', minors);

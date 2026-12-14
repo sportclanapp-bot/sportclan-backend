@@ -31,6 +31,7 @@ import { notifyUnlessBlocked } from '../utils/notify';
 import { tellOrganisers } from '../utils/organiserNotices';
 import { isBlockedBetween, blockedUserIds } from '../utils/blocks';
 import { noteOrganiserCheck } from '../utils/eligibilityLock';
+import { mayMessage, MESSAGE_WITHHELD } from '../utils/messagePrivacy';
 import { settingsOf, entryCategory, categoryProblem, amateurDeclarationRefusal, waitlistOn } from '../utils/tournamentSettings';
 import { syncTournamentChatMembers, syncAfterSuccess } from '../utils/tournamentChat';
 import { ENTER_AN_EVENT } from '../utils/tournamentEvents';
@@ -330,23 +331,27 @@ export async function createPairInvite(req: Request, res: Response) {
       if (probe) return res.status(probe.status).json(probe.body);
     }
     if (invitee && (await isBlockedBetween(userId, invitee))) return res.status(403).json({ error: 'You can’t invite this player.', code: 'BLOCKED' });
+    // Audit N4 (S-22 neighbour, as SEC-W-9 for gifts / play invites): the request goes; its note follows the invitee's
+    // "Who can message you" — withheld, it is neither in the notice nor kept on the request they read.
+    const withheld = !open && !!invitee && !!note && !(await mayMessage(userId, invitee));
+    const sentNote = withheld ? null : note;
 
     // One live request each (the database's uq_pair_invites_live): a new one replaces my last.
     await supabase.from('tournament_pair_invites').update({ status: 'cancelled', responded_at: new Date().toISOString() })
       .eq('tournament_id', t.id).eq('inviter_id', userId).in('status', ['open', 'pending']);
     const { data: inv, error } = await supabase.from('tournament_pair_invites').insert({
-      tournament_id: t.id, inviter_id: userId, invitee_id: open ? null : invitee, entry_id: entryId, status: open ? 'open' : 'pending', note,
+      tournament_id: t.id, inviter_id: userId, invitee_id: open ? null : invitee, entry_id: entryId, status: open ? 'open' : 'pending', note: sentNote,
     }).select('*').single();
     if (error || !inv) return res.status(500).json({ error: sanitizeError(error) || 'Couldn’t send the invite.' });
     if (!open && invitee) {
       const { data: me } = await supabase.from('users').select('name, username').eq('id', userId).maybeSingle();
       void notifyUnlessBlocked(userId, {
         userId: invitee, type: 'pair_invite', title: 'Partner request',
-        body: `${nameOf(me)} wants you as their partner in ${t.name ?? 'a doubles event'}.${note ? ` “${note}”` : ''}`,
+        body: `${nameOf(me)} wants you as their partner in ${t.name ?? 'a doubles event'}.${sentNote ? ` “${sentNote}”` : ''}`,
         data: { tournamentId: t.id, inviteId: inv.id },
       });
     }
-    return res.json({ invite: inv });
+    return res.json({ invite: inv, ...(withheld ? { message_withheld: true, notice: MESSAGE_WITHHELD } : {}) });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }

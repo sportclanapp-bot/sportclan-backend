@@ -1,7 +1,8 @@
 /**
  * AD-DOB-COOLDOWN (Dipak, 15 Dec 2026 — confirmed): at most ONE approved date-of-birth change per 30 days per person.
  *  - GET /users/me/dob-request says when the next change can be asked for (next_change_from, India's date).
- *  - A request inside the window is refused (409 DOB_COOLDOWN) in plain words, with that date.
+ *  - A request inside the window reaches the admins marked "needs an override" (round 9 N2, AD-DOB-N2 — it was refused
+ *    with 409 DOB_COOLDOWN, so the override could never be used); the person is told, in plain words, with the date.
  *  - An admin may approve one inside the window only with override + a reason (10+ characters): the reason is kept on
  *    the request, written to the admin log, and counted in the row's history (overrides).
  *  - Edges for the round-9 check: India's calendar (not UTC), a withdrawn or declined request starts no window, a
@@ -37,7 +38,7 @@ const approve = async (id: string, body: Record<string, unknown> = {}) => call(a
 const dob = () => (db.t('users') as any[]).find((u) => u.id === P).dob;
 afterEach(() => jest.useRealTimers());
 
-test('one approved change, then 30 India days: the date is said, a request inside is refused in plain words, on the day it goes', async () => {
+test('one approved change, then 30 India days: the date is said, a request inside waits for an admin\'s override (said in plain words), on the day it goes', async () => {
   mk();
   at('2026-12-14T20:00:00Z'); // 15 Dec 2026, 01:30 in India
   const r1 = await ask('1990-06-02');
@@ -46,11 +47,13 @@ test('one approved change, then 30 India days: the date is said, a request insid
   expect((await call(getMyDobRequest, P)).body.next_change_from).toBe('2027-01-14');
   at('2027-01-13T18:29:00Z'); // 13 Jan, 23:59 in India — still inside
   const no = await ask('1990-06-03');
-  expect(`${no.statusCode}:${no.body.code}:${no.body.next_change_from}`).toBe('409:DOB_COOLDOWN:2027-01-14');
-  expect(no.body.error).toBe('Your date of birth was changed on 15 Dec 2026. It can be changed once every 30 days, so you can ask for another change from 14 Jan 2027.');
-  expect((db.t('dob_change_requests') as any[]).filter((r) => r.status === 'pending')).toEqual([]);
+  // round 9 N2 (changed expectation): it reaches the admins, marked — it was 409 DOB_COOLDOWN with these words
+  expect(`${no.statusCode}:${no.body.pending.needs_override}:${no.body.next_change_from}`).toBe('200:true:2027-01-14');
+  expect(no.body.pending.message).toBe('Waiting for an admin: your last change was on 15 Dec 2026. A date of birth changes once every 30 days, so before 14 Jan 2027 an admin has to approve it early.');
+  expect((db.t('dob_change_requests') as any[]).filter((r) => r.status === 'pending')).toHaveLength(1);
   at('2027-01-13T18:31:00Z'); // 14 Jan, 00:01 in India
-  expect((await call(getMyDobRequest, P)).body.next_change_from).toBeNull();
+  const g = (await call(getMyDobRequest, P)).body;
+  expect([g.next_change_from, g.pending.needs_override]).toEqual([null, false]); // the wait is over: an ordinary request
   const yes = await ask('1990-06-03');
   expect(yes.statusCode).toBe(200);
 });
@@ -97,9 +100,9 @@ test('a declined or withdrawn request starts no window; withdrawing inside a win
   const c = await ask('1990-06-04');
   expect((await approve(c.body.pending.id)).body.status).toBe('approved');
   at('2026-12-20T06:00:00Z');
-  expect((await ask('1990-06-05')).body.code).toBe('DOB_COOLDOWN');
+  expect((await ask('1990-06-05')).body.pending.needs_override).toBe(true); // round 9 N2: waits for an override
   await call(cancelMyDobRequest, P);
-  expect((await ask('1990-06-05')).body.code).toBe('DOB_COOLDOWN');
+  expect((await ask('1990-06-05')).body.pending.needs_override).toBe(true); // withdrawing reset nothing
 });
 
 test('nobody else reads it: another person\'s GET carries no date of theirs; a failed read refuses (never "no window")', async () => {

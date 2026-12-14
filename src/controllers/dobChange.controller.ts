@@ -9,8 +9,10 @@
  *   POST   /admin/dob-requests/:id/:action       → approve | decline  { note?, override?, reason? } (admin)
  *
  * AD-DOB-COOLDOWN (Dipak, 15 Dec 2026): one approved change per 30 days (utils/dobChange). GET says when the next can
- * be asked for (next_change_from); a request inside the window is refused with that date; an admin can approve one
- * anyway with override + a reason (kept on the request, in the admin log, and counted in the row's history).
+ * be approved without an override (next_change_from); AD-DOB-N2 (round 9): a request inside the window reaches the
+ * admin list marked "needs an override" (the person is told it waits for an admin, with their last change's date); an
+ * admin approves it only with override + a reason (kept on the request, in the admin log, counted in the row's history).
+ * Round 9 N3: an admin never decides their own request.
  *
  * An approval re-checks the orders and entries it touches (dobRevalidate — no date read), writes the date (compare-
  * and-set on the date the request was made against), re-checks once more, and only then tells the person (round 8 N6).
@@ -59,7 +61,14 @@ async function lastApproved(userId: string, except?: string): Promise<string | n
   const asked = ((undated ?? []) as Array<{ created_at: string | null }>)[0]?.created_at ?? null;
   return [dated, asked].filter((x): x is string => !!x && Number.isFinite(Date.parse(x))).sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? null;
 }
-const cooldownWords = (lastAt: string, next: string) => `Your date of birth was changed on ${plainDay(dobIndiaDay(lastAt))}. It can be changed once every ${DOB_COOLDOWN_DAYS} days, so you can ask for another change from ${plainDay(next)}.`;
+/** AD-DOB-N2 (round 9): a request inside the 30 days goes to the admins marked "needs an override"; the person is told. */
+const waitingWords = (lastAt: string, next: string) => `Waiting for an admin: your last change was on ${plainDay(dobIndiaDay(lastAt))}. A date of birth changes once every ${DOB_COOLDOWN_DAYS} days, so before ${plainDay(next)} an admin has to approve it early.`;
+/** The cool-down state of a person now, for their own request: null outside the window. */
+async function cooldownNow(userId: string): Promise<{ last_changed_on: string; next_change_from: string; message: string } | null> {
+  const lastAt = await lastApproved(userId);
+  const until = dobCooldownUntil(lastAt);
+  return lastAt && until ? { last_changed_on: dobIndiaDay(lastAt), next_change_from: until, message: waitingWords(lastAt, until) } : null;
+}
 
 async function waiting(userId: string) {
   const { data, error } = await supabase.from('dob_change_requests').select('id, requested_dob, created_at, status').eq('user_id', userId).eq('status', 'pending').maybeSingle();
@@ -75,8 +84,10 @@ export async function getMyDobRequest(req: Request, res: Response) {
     const m = await me(userId);
     if (!m) return res.status(404).json({ error: 'User not found' });
     const p = await waiting(userId);
-    const next = dobCooldownUntil(await lastApproved(userId)); // AD-DOB-COOLDOWN: the person's own date, to themself
-    return res.json({ free_until: dobFreeUntil(m.created_at)?.toISOString() ?? null, editable: freeNow(m), pending: p ? { id: p.id, requested_dob: ymd(p.requested_dob), created_at: p.created_at } : null, next_change_from: next });
+    const cd = await cooldownNow(userId); // AD-DOB-COOLDOWN: the person's own date, to themself
+    // AD-DOB-N2: a waiting request inside the 30 days says it needs an admin's override
+    const pending = p ? { id: p.id, requested_dob: ymd(p.requested_dob), created_at: p.created_at, needs_override: !!cd, ...(cd ? { last_changed_on: cd.last_changed_on, message: cd.message } : {}) } : null;
+    return res.json({ free_until: dobFreeUntil(m.created_at)?.toISOString() ?? null, editable: freeNow(m), pending, next_change_from: cd?.next_change_from ?? null });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }
@@ -95,16 +106,18 @@ export async function requestDobChange(req: Request, res: Response) {
     if (!m) return res.status(404).json({ error: 'User not found' });
     if (freeNow(m)) return res.status(409).json({ error: 'You can still change your date of birth yourself — use Edit profile.', code: 'DOB_EDIT_FREE' });
     if (ymd(m.dob) === next) return res.status(400).json({ error: 'That’s the date of birth you have now.', code: 'DOB_SAME' });
-    // AD-DOB-COOLDOWN: one approved change per 30 days — inside the window a request is refused, with the date
-    const lastAt = await lastApproved(userId);
-    const until = dobCooldownUntil(lastAt);
-    if (lastAt && until) return res.status(409).json({ error: cooldownWords(lastAt, until), code: 'DOB_COOLDOWN', next_change_from: until });
+    // AD-DOB-COOLDOWN: one approved change per 30 days. Re-audit round 9 N2 (AD-DOB-N2, decided 15 Dec 2026 —
+    // reversible, Dipak to confirm): a request inside the window was refused here, so none ever reached the admins and
+    // the override (for a genuine urgent correction — e.g. the approved date was itself a typo) could never be used. It
+    // now goes to the admin list marked "needs an override"; the person is told it waits for an admin, with the date of
+    // their last change. The approval-time gate stays: approving it needs override + a reason, kept and logged.
+    const cd = await cooldownNow(userId);
     // one waiting request a person: a new one replaces the old
     await supabase.from('dob_change_requests').update({ status: 'cancelled', decided_at: new Date().toISOString() }).eq('user_id', userId).eq('status', 'pending');
     const { data, error } = await supabase.from('dob_change_requests').insert({ user_id: userId, current_dob: ymd(m.dob), requested_dob: next, status: 'pending' }).select('id, requested_dob, created_at').single();
     if (error || !data) return res.status(500).json({ error: 'The request wasn’t saved. Try again.' });
     const r = data as { id: string; requested_dob: string; created_at: string };
-    return res.json({ ok: true, pending: { id: r.id, requested_dob: ymd(r.requested_dob), created_at: r.created_at } });
+    return res.json({ ok: true, pending: { id: r.id, requested_dob: ymd(r.requested_dob), created_at: r.created_at, needs_override: !!cd, ...(cd ? { last_changed_on: cd.last_changed_on, message: cd.message } : {}) }, ...(cd ? { next_change_from: cd.next_change_from } : {}) });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }
@@ -166,7 +179,8 @@ export async function adminListDobRequests(req: Request, res: Response) {
       return { under_18_now: now, under_18_after: after, crosses_18: now !== after, parent_approval: now || after ? (consents.get(r.user_id) ?? 'none') : null };
     };
     // round 9 N3: the admin's own request is marked — another admin decides it
-    const requests = rows.map((r) => ({ ...r, current_dob: ymd(r.current_dob), requested_dob: ymd(r.requested_dob), user: who.get(r.user_id) ?? null, history: historyOf(r), flags: flagsOf(r), own: r.user_id === req.userId }));
+    // AD-DOB-N2 (round 9): a request inside the person's 30 days is marked "needs an override" on the list
+    const requests = rows.map((r) => { const history = historyOf(r); return { ...r, current_dob: ymd(r.current_dob), requested_dob: ymd(r.requested_dob), user: who.get(r.user_id) ?? null, history, flags: flagsOf(r), own: r.user_id === req.userId, needs_override: r.status === 'pending' && !!history.next_change_from }; });
     const total = count ?? rows.length;
     return res.json({ requests, total, has_more: p.from + rows.length < total });
   } catch {

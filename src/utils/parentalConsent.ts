@@ -141,7 +141,12 @@ export function refuseLimitedTarget(...fields: string[]) {
       if ((await limitedAmong(others)).size > 0) {
         return res.status(403).json({ error: 'This player can’t be added yet.', code: 'USER_NEEDS_PARENT_APPROVAL' });
       }
-    } catch { /* fall through, as above */ }
+    } catch {
+      // Re-audit N3-b: a failed read is not "no limited child" — the one action waits (it went ahead before: a DM, a
+      // group, a team add or a play invite with a limited child). Unlike refuseLimitedMinor (the caller themself,
+      // which must not lock everyone out on a failing read), this blocks only this request.
+      return res.status(503).json({ error: 'Couldn’t check this right now. Try again in a moment.', code: 'TRY_AGAIN' });
+    }
     return next();
   };
 }

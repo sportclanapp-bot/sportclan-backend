@@ -165,7 +165,8 @@ export async function adminListDobRequests(req: Request, res: Response) {
       const now = isMinorDob(ymd(r.current_dob)); const after = isMinorDob(ymd(r.requested_dob));
       return { under_18_now: now, under_18_after: after, crosses_18: now !== after, parent_approval: now || after ? (consents.get(r.user_id) ?? 'none') : null };
     };
-    const requests = rows.map((r) => ({ ...r, current_dob: ymd(r.current_dob), requested_dob: ymd(r.requested_dob), user: who.get(r.user_id) ?? null, history: historyOf(r), flags: flagsOf(r) }));
+    // round 9 N3: the admin's own request is marked — another admin decides it
+    const requests = rows.map((r) => ({ ...r, current_dob: ymd(r.current_dob), requested_dob: ymd(r.requested_dob), user: who.get(r.user_id) ?? null, history: historyOf(r), flags: flagsOf(r), own: r.user_id === req.userId }));
     const total = count ?? rows.length;
     return res.json({ requests, total, has_more: p.from + rows.length < total });
   } catch {
@@ -186,6 +187,10 @@ export async function adminDecideDobRequest(req: Request, res: Response) {
     const { data: row } = await supabase.from('dob_change_requests').select('id, user_id, current_dob, requested_dob, status').eq('id', id).maybeSingle();
     const r = row as { id: string; user_id: string; current_dob: string | null; requested_dob: string; status: string } | null;
     if (!r) return res.status(404).json({ error: 'Request not found' });
+    // Re-audit round 9 N3: an admin never decides their OWN request (approve, decline or approve again) — "an admin
+    // checks it" was void for admins, and with an override the cool-down too. Another admin decides it; they can still
+    // withdraw it themself (DELETE /users/me/dob-request).
+    if (r.user_id === adminId) return res.status(403).json({ error: 'Another admin decides your own request.', code: 'OWN_DOB_REQUEST' });
     // an approval whose re-check didn't finish: approving it again runs the re-check again (nothing else)
     if (action === 'approve' && r.status === 'approved') {
       await revalidateAfterDobChange(r.user_id);

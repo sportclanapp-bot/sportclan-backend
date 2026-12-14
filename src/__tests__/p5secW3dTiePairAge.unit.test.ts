@@ -124,3 +124,24 @@ test('only the player asked can answer, and a decline saves nothing', async () =
   expect(asksOf(KID)[0].status).toBe('declined');
   expect(saved()).toHaveLength(0);
 });
+
+test('two private players: once one has confirmed, the other’s retries after moving their own birth date read nothing more', async () => {
+  const K2 = id(8);
+  const two = (k2Dob: string) => {
+    mk(40);
+    db.t('users').push({ id: K2, name: 'Kavi', username: 'kavi', dob: k2Dob, show_dob: false });
+    db.t('team_members').push({ id: id(79), team_id: TA, user_id: K2 });
+  };
+  const flow = async (k2Retry: string) => {
+    two('2015-01-01'); // 11: 16 + 11 < 40
+    await set([KID, K2]);
+    expect((await run(answerTieFit, KID, {}, { id: M, askId: asksOf(KID)[0].id, action: 'accept' })).body.waiting_for_partner).toBe(true);
+    expect((await run(answerTieFit, K2, {}, { id: M, askId: asksOf(K2)[0].id, action: 'accept' })).statusCode).toBe(400); // the pair's check, hers
+    (db.t('users').find((u: any) => u.id === K2) as any).dob = k2Retry; // she moves her own birth date
+    return run(answerTieFit, K2, {}, { id: M, askId: asksOf(K2)[0].id, action: 'accept' });
+  };
+  const r23 = await flow('2003-06-01'); const s23 = saved().length; // 16 + 23 < 40
+  const r24 = await flow('2002-06-01'); const s24 = saved().length; // 16 + 24 ≥ 40
+  expect(seen(r23)).toBe(seen(r24));
+  expect([s23, s24]).toEqual([0, 0]); // Kiran is asked again (her partner's birth date changed)
+});

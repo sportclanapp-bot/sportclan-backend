@@ -41,6 +41,7 @@ import { setTrump, trumpsFor } from '../utils/tieTrumps';
 import { ageOn } from '../utils/tournamentSettings';
 import { notifyUsers } from '../utils/notify';
 import { invokeController } from '../utils/invokeController';
+import { dobPrint } from '../utils/eligibilityLock';
 import { matchSideLabels, matchSideTexts, sideTexts, UNNAMED_SIDE } from '../utils/matchNames';
 import { shortLineupRefusal } from '../utils/walkoverRules';
 import { fewestPlayersFor, tieOrderNeeds } from './squads.controller';
@@ -354,12 +355,21 @@ function tieFitRequest(side: Side, body: unknown): Record<string, unknown> {
   const b = (body ?? {}) as Record<string, unknown>;
   return { side, lineup: b.lineup ?? null, positions: b.positions ?? null, trump: b.trump ?? null };
 }
-/** SEC-W-3d: who confirmed this same order for this side (an accepted ask). */
+/** SEC-W-3d: who confirmed this same order for this side (an accepted ask) — while their partners' birth dates are
+ *  as they were then (a partner moving their own birth date and trying again would otherwise read theirs each time). */
 async function tieFitConfirmed(matchId: string, side: Side, request: Record<string, unknown>): Promise<Set<string>> {
-  const { data, error } = await supabase.from('tie_fit_asks').select('user_id, request').eq('match_id', matchId).eq('side', side).eq('status', 'accepted');
+  const { data, error } = await supabase.from('tie_fit_asks').select('user_id, request, detail').eq('match_id', matchId).eq('side', side).eq('status', 'accepted');
   if (error) throw new Error('tieFitConfirmed: read failed'); // never "confirmed" on a failed read
   const key = canon(request);
-  return new Set(((data ?? []) as Array<{ user_id: string; request: unknown }>).filter((a) => canon(a.request) === key).map((a) => a.user_id));
+  const same = ((data ?? []) as Array<{ user_id: string; request: unknown; detail: { partners?: string[]; dobs?: Record<string, string> } | null }>).filter((a) => canon(a.request) === key);
+  const dob = await partnerDobs(same.flatMap((a) => a.detail?.partners ?? []));
+  return new Set(same.filter((a) => (a.detail?.partners ?? []).every((p) => a.detail?.dobs?.[p] === dobPrint(matchId, p, dob.get(p)))).map((a) => a.user_id));
+}
+async function partnerDobs(ids: string[]): Promise<Map<string, string | null>> {
+  if (!ids.length) return new Map();
+  const { data, error } = await supabase.from('users').select('id, dob').in('id', [...new Set(ids)]);
+  if (error) throw new Error('tieFitConfirmed: read failed');
+  return new Map(((data ?? []) as Array<{ id: string; dob: string | null }>).map((u) => [u.id, u.dob]));
 }
 /** SEC-W-3d: ask these players to confirm their pairing (one waiting ask each per side; another order's are over). */
 async function askTieFit(m: { id: string; team_a_id: string | null; team_b_id: string | null; team_a_name: string | null; team_b_name: string | null }, side: Side, by: string,
@@ -397,8 +407,8 @@ export async function answerTieFit(req: Request, res: Response) {
     const action = String(req.params.action);
     if (!isUuid(id) || !isUuid(askId)) return res.status(404).json({ error: 'Request not found', code: 'NOT_FOUND' });
     if (action !== 'accept' && action !== 'decline') return res.status(400).json({ error: 'Accept or decline.', code: 'BAD_ACTION' });
-    const { data } = await supabase.from('tie_fit_asks').select('id, match_id, side, user_id, asked_by, request, status').eq('id', askId).maybeSingle();
-    const ask = data as { id: string; match_id: string; side: Side; user_id: string; asked_by: string | null; request: Record<string, unknown> | null; status: string } | null;
+    const { data } = await supabase.from('tie_fit_asks').select('id, match_id, side, user_id, asked_by, request, detail, status').eq('id', askId).maybeSingle();
+    const ask = data as { id: string; match_id: string; side: Side; user_id: string; asked_by: string | null; request: Record<string, unknown> | null; detail: { rubbers?: string[]; partners?: string[] } | null; status: string } | null;
     if (!ask || ask.match_id !== id || ask.user_id !== userId) return res.status(404).json({ error: 'Request not found', code: 'NOT_FOUND' });
     if (ask.status !== 'pending') return res.status(409).json({ error: 'This request was already answered, or the order was set again.', code: 'ASK_CLOSED' });
     const now = new Date().toISOString();
@@ -410,7 +420,11 @@ export async function answerTieFit(req: Request, res: Response) {
     const body = Object.fromEntries(Object.entries(ask.request ?? {}).filter(([, v]) => v != null));
     const r = await invokeController<{ ok?: boolean; confirm_fit?: boolean; error?: string }>(setTieLineup, { userId: ask.asked_by, params: { id }, body, internal: { fitActor: userId, fitAsk: ask.id } });
     if (r.status !== 200) return res.status(r.status).json(r.body); // their own check: the reason to them alone, the ask stays
-    await supabase.from('tie_fit_asks').update({ status: 'accepted', decided_at: now }).eq('id', ask.id).eq('status', 'pending');
+    // their consent holds for this order while their partners' birth dates are as they are now
+    const partners = ask.detail?.partners ?? [];
+    const pd = await partnerDobs(partners);
+    const dobs = Object.fromEntries(partners.map((p) => [p, dobPrint(id, p, pd.get(p))]));
+    await supabase.from('tie_fit_asks').update({ status: 'accepted', decided_at: now, detail: { ...(ask.detail ?? {}), dobs } }).eq('id', ask.id).eq('status', 'pending');
     const saved = !r.body?.confirm_fit;
     if (saved) {
       try {

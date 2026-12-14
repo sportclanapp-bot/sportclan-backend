@@ -33,7 +33,7 @@ jest.mock('../utils/tournamentAuth', () => ({ ...jest.requireActual('../utils/to
 // eslint-disable-next-line import/first
 import { addPlayersEntry } from '../controllers/pairEntries.controller';
 // eslint-disable-next-line import/first
-import { answerInvite } from '../controllers/tournamentInvites.controller';
+import { answerInvite, listMyInvites } from '../controllers/tournamentInvites.controller';
 
 const run = async (fn: any, userId: string, body: object = {}, params: Record<string, string> = { id: EV }) => {
   const r: any = { statusCode: 200, body: null, setHeader: jest.fn(), on: jest.fn(), once: jest.fn() };
@@ -42,6 +42,8 @@ const run = async (fn: any, userId: string, body: object = {}, params: Record<st
   await fn({ userId, params, query: {}, body, headers: {} } as any, r);
   return r;
 };
+/** re-audit round 3 G3: the request as her Invitations list shows it now (a changed one is accepted as looked at again) */
+const seenNow = async () => (await run(listMyInvites, OLD)).body.invites.find((i: any) => i.kind === 'eligibility').seen;
 const asks = () => db.t('tournament_invites').filter((i: any) => i.kind === 'eligibility' && i.user_id === OLD) as any[];
 /** the players of each entry made, by name */
 const entered = () => db.t('tournament_entries').map((e: any) => db.t('team_members').filter((m: any) => m.team_id === e.team_id)
@@ -54,7 +56,7 @@ test('PROBE aud2 F-1: the organiser changes the pending pair (OLD + P57 → OLD 
   expect(a.body.confirm_fit).toBe(true);
   expect(b.body.confirm_fit).toBe(true);
   expect(asks()).toHaveLength(1); // still one waiting ask (nothing sent twice)
-  const acc = await run(answerInvite, OLD, {}, { inviteId: asks()[0].id, action: 'accept' });
+  const acc = await run(answerInvite, OLD, { seen: await seenNow() }, { inviteId: asks()[0].id, action: 'accept' });
   expect(acc.statusCode).toBe(200);
   expect(entered()).toEqual(['Olu+Pat']);
 });
@@ -63,7 +65,7 @@ test('a waiting ask with nothing to replay (a team entry’s) takes the organise
   db = mkDb({ minAge: 17 }, [{ id: 'aaaaaaaa-aaaa-4aaa-8aaa-0000000000f1', kind: 'eligibility', tournament_id: EV, user_id: OLD, team_id: null, role: null, options: null, invited_by: P57, status: 'pending' }]);
   await run(addPlayersEntry, ORG, { user_ids: [OLD, P24] });
   expect(asks()).toHaveLength(1);
-  const acc = await run(answerInvite, OLD, {}, { inviteId: asks()[0].id, action: 'accept' });
+  const acc = await run(answerInvite, OLD, { seen: await seenNow() }, { inviteId: asks()[0].id, action: 'accept' });
   expect(acc.statusCode).toBe(200);
   expect(entered()).toEqual(['Olu+Pat']);
 });
@@ -74,7 +76,7 @@ test('under a combined-age rule the waiting ask follows the new pair too (its pa
   await run(addPlayersEntry, ORG, { user_ids: [OLD, P24] });
   expect(asks()).toHaveLength(1);
   expect(asks()[0].options.pair).toEqual([OLD, P24].sort());
-  const acc = await run(answerInvite, OLD, {}, { inviteId: asks()[0].id, action: 'accept' });
+  const acc = await run(answerInvite, OLD, { seen: await seenNow() }, { inviteId: asks()[0].id, action: 'accept' });
   expect(acc.statusCode).toBe(200); // 18 + 24 ≥ 40: her own check of THIS pair
   expect(entered()).toEqual(['Olu+Pat']);
 });

@@ -16,7 +16,7 @@ import { notifyUsers } from '../utils/notify';
 import { isTeamManager } from '../utils/teamAuth';
 import { isTournamentOrganiser } from '../utils/tournamentAuth';
 import { invokeController } from '../utils/invokeController';
-import { INVITE_COLS, personName, tournamentName, type Invite } from '../utils/tournamentInvites';
+import { INVITE_COLS, inviteChanged, inviteSeen, personName, tournamentName, type Invite } from '../utils/tournamentInvites';
 import { directAddTeam, addTournamentOrganiser, replaceWithdrawnTeam } from './tournaments.controller';
 import { addTournamentOfficial } from './features.controller';
 import { lateEntry } from './lateEntry.controller';
@@ -65,6 +65,7 @@ export async function listMyInvites(req: Request, res: Response) {
         invited_by: i.invited_by ? { id: i.invited_by, name: uBy.get(i.invited_by)?.name ?? 'Someone', username: uBy.get(i.invited_by)?.username ?? null } : null,
         ...(partnerOf(i) ? { partner: { id: partnerOf(i)!, name: uBy.get(partnerOf(i)!)?.name ?? 'Player' } } : {}),
         created_at: i.created_at,
+        seen: inviteSeen(i), // re-audit round 3 G3: the version shown — an accept sends it back
       })),
     });
   } catch {
@@ -191,6 +192,11 @@ export async function answerInvite(req: Request, res: Response) {
       await tell(false);
       return res.json({ ok: true, status: 'declined' });
     }
+    // Re-audit round 3 G3 (F-1b): the accept completes exactly what was shown. A request changed since it was listed
+    // (a newer add swapped the partner, another organiser's add replaced it) — or, sent without the version, changed
+    // since it was sent — is looked at again first; nothing is done and it stays.
+    const seen = typeof req.body?.seen === 'string' ? req.body.seen : null;
+    if (seen ? seen !== inviteSeen(inv) : inviteChanged(inv)) return res.status(409).json({ error: 'This request changed — look at it again.', code: 'INVITE_CHANGED' });
     // never across a block — one that landed after the invitation was sent
     if (inv.invited_by && (await isBlockedBetween(inv.invited_by, userId))) return res.status(403).json({ error: 'This invitation can’t be accepted.', code: 'BLOCKED' });
     const r = await replay(inv, userId);

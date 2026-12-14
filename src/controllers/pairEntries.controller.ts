@@ -27,7 +27,7 @@ import { supabase } from '../utils/supabase';
 import { isUuid } from '../utils/uuid';
 import { sanitizeError } from '../utils/response';
 import { isTournamentOrganiser, swissTakesLateEntries } from '../utils/tournamentAuth';
-import { notifyUnlessBlocked } from '../utils/notify';
+import { notifyUnlessBlocked, notifyUsers } from '../utils/notify';
 import { tellOrganisers } from '../utils/organiserNotices';
 import { isBlockedBetween, blockedUserIds } from '../utils/blocks';
 import { noteOrganiserCheck, fitConfirmed, recordFit, askToConfirmFit, fitPair } from '../utils/eligibilityLock';
@@ -308,6 +308,16 @@ export async function addPlayersEntry(req: Request, res: Response) {
       // (replayed from a confirm too: a partner whose confirmation no longer holds — their partner's birth date changed
       // since — is asked again; one still waiting is not sent anything twice)
       await askToConfirmFit(t, (bad.body.confirm_user_ids ?? []).filter((u) => u !== internal.fitActor), userId, { replay: 'players', user_ids: ids, ...(askFit.length ? { ask: askFit } : {}) }, bad.body.confirm_pair ?? null);
+      // Re-audit round 3 G3 (F-1b): replayed from a player's confirm, the organiser in the pair needs his own check
+      // again (nobody can ask him for it) — he's told to add the pair again, or the add would stall unseen
+      if (internal.fitActor && (bad.body.confirm_user_ids ?? []).includes(userId)) {
+        try {
+          const who = nameOf((await people([internal.fitActor])).get(internal.fitActor));
+          await notifyUsers([userId], { type: 'tournament_invite_answered', title: 'Add the pair again',
+            body: `${who} confirmed they fit ${t.name ?? 'the event'}. Add the pair again to finish the entry.`,
+            data: { tournamentId: t.id, kind: 'eligibility' } }, { actorId: internal.fitActor });
+        } catch { /* best effort */ }
+      }
       return res.json({ invited: true, entry: null, confirm_fit: true, waiting_for: bad.body.confirm_user_ids, notice: bad.body.error });
     }
     if (bad) return res.status(bad.status).json(bad.body);

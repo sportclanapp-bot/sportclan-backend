@@ -18,6 +18,7 @@
  */
 import { createHash } from 'crypto';
 import { supabase } from './supabase';
+import { notifyUsers } from './notify';
 import { writeSettings } from './settingsKeys';
 import { hasAgeRule, settingsOf, ageReferenceYmd, type Category } from './tournamentSettings';
 import { createInvite } from './tournamentInvites';
@@ -148,8 +149,25 @@ export async function askToConfirmFit(tournament: LockTarget & { name?: string |
     // their confirm completes (it used to keep the first add's replay: the organiser changed the pair, the old one was
     // entered; a waiting team-entry ask meant a later add never completed). Still one waiting ask, nothing sent twice.
     const waiting = (r.body as { already?: boolean; invite?: { id?: string; options?: unknown; invited_by?: string | null } }).already ? (r.body as { invite?: { id?: string; options?: unknown; invited_by?: string | null } }).invite : null;
-    if (waiting?.id && options && (JSON.stringify(waiting.options ?? null) !== JSON.stringify(options) || waiting.invited_by !== invitedBy)) {
-      await supabase.from('tournament_invites').update({ options, invited_by: invitedBy }).eq('id', waiting.id).eq('status', 'pending');
+    const wOpts = (waiting?.options ?? null) as { rev?: unknown; replay?: unknown } | null;
+    const { rev: _rev, ...wBare } = wOpts ?? {}; void _rev;
+    if (waiting?.id && options && (JSON.stringify(wOpts ? wBare : null) !== JSON.stringify(options) || waiting.invited_by !== invitedBy)) {
+      // Re-audit round 3 G3 (F-1b): someone else's ask that only names a pair (a partner request's accept, a captain's
+      // entry) doesn't drop an organiser's waiting add — their own flow asks again once this one is answered.
+      const fromOther = !!waiting.invited_by && waiting.invited_by !== invitedBy;
+      if (wOpts?.replay && !replay && fromOther) continue;
+      // the request changed: `rev` marks it, so an accept must show it was looked at again (tournamentInvites: seen)
+      await supabase.from('tournament_invites').update({ options: { ...options, rev: Number(wOpts?.rev ?? 0) + 1 }, invited_by: invitedBy }).eq('id', waiting.id).eq('status', 'pending');
+      // another organiser's add replaced this one's waiting add: they're told (it would otherwise never complete)
+      if (wOpts?.replay && fromOther) {
+        try {
+          const { data: who } = await supabase.from('users').select('name, username').eq('id', u).maybeSingle();
+          const name = (who as { name?: string | null; username?: string | null } | null)?.name || (who as { username?: string | null } | null)?.username || 'A player';
+          await notifyUsers([waiting.invited_by!], { type: 'tournament_invite_answered', title: 'Add again if you still want it',
+            body: `${by} added ${name} to ${tournament.name ?? 'a tournament'} after you, so your add of ${name} won’t complete — add again if you still want it.`,
+            data: { tournamentId: tournament.id, kind: 'eligibility' } }, { actorId: invitedBy });
+        } catch { /* best effort */ }
+      }
     }
   }
 }

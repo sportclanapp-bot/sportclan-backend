@@ -30,6 +30,7 @@ import {
   heartbeat,
 } from '../controllers/users.controller';
 import { getSeasonRecap } from '../controllers/features.controller';
+import { getMyDobRequest, requestDobChange, cancelMyDobRequest } from '../controllers/dobChange.controller';
 import { getUserInsights } from '../controllers/insights.controller';
 import { getAdvancedStats } from '../controllers/advancedStats.controller';
 import { authenticateToken } from '../middleware/auth.middleware';
@@ -45,6 +46,10 @@ guardIdParams(router);
 router.post('/me/signing-key', authenticateToken, registerSigningKey);
 
 router.get('/me', authenticateToken, getMe);
+// SEC-W-3 root fix (Dipak, 14 Dec 2026): after the first 7 days a date-of-birth change is a request an admin approves
+router.get('/me/dob-request', authenticateToken, getMyDobRequest);
+router.post('/me/dob-request', authenticateToken, requestDobChange);
+router.delete('/me/dob-request', authenticateToken, cancelMyDobRequest);
 router.patch('/me', authenticateToken, updateMe);
 router.patch('/me/sports', authenticateToken, updateMySports);
 router.patch('/me/account-types', authenticateToken, updateAccountTypes);

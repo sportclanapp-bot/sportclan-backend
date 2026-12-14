@@ -1,0 +1,151 @@
+/**
+ * Phase 5 security, SEC-W-3 root fix (Dipak's decision, 14 Dec 2026): after a person's first 7 days, a date-of-birth
+ * change is a REQUEST that an admin approves (utils/dobChange). One waiting request a person; a new one replaces it.
+ *
+ *   GET    /users/me/dob-request                 → { free_until, editable, pending }
+ *   POST   /users/me/dob-request   { dob }       → the waiting request
+ *   DELETE /users/me/dob-request                 → the waiting request withdrawn
+ *   GET    /admin/dob-requests?status=pending    → the requests (admin)
+ *   POST   /admin/dob-requests/:id/:action       → approve | decline  { note? } (admin)
+ *
+ * An approval writes the date (compare-and-set on the date the request was made against), then re-checks the orders
+ * and entries it touches (dobRevalidate); the person hears the outcome either way.
+ */
+import { Request, Response } from 'express';
+import { supabase } from '../utils/supabase';
+import { isUuid } from '../utils/uuid';
+import { dobProblem } from '../utils/profileRules';
+import { dobChangeIsFree, dobFreeUntil } from '../utils/dobChange';
+import { forgetConsent } from '../utils/parentalConsent';
+import { notifyUsers } from '../utils/notify';
+import { parsePagination } from '../utils/pagination';
+
+type Me = { dob: string | null; created_at: string | null };
+const ymd = (d: unknown): string | null => (typeof d === 'string' && d ? d.slice(0, 10) : null);
+
+async function me(userId: string): Promise<Me | null> {
+  const { data, error } = await supabase.from('users').select('dob, created_at').eq('id', userId).maybeSingle();
+  if (error) throw new Error('dobChange: read failed');
+  return (data as Me | null) ?? null;
+}
+async function waiting(userId: string) {
+  const { data, error } = await supabase.from('dob_change_requests').select('id, requested_dob, created_at, status').eq('user_id', userId).eq('status', 'pending').maybeSingle();
+  if (error) throw new Error('dobChange: read failed');
+  return (data as { id: string; requested_dob: string; created_at: string; status: string } | null) ?? null;
+}
+
+// GET /users/me/dob-request
+export async function getMyDobRequest(req: Request, res: Response) {
+  const userId = req.userId;
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+  try {
+    const m = await me(userId);
+    if (!m) return res.status(404).json({ error: 'User not found' });
+    const p = await waiting(userId);
+    return res.json({ free_until: dobFreeUntil(m.created_at)?.toISOString() ?? null, editable: dobChangeIsFree(m), pending: p ? { id: p.id, requested_dob: ymd(p.requested_dob), created_at: p.created_at } : null });
+  } catch {
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+}
+
+// POST /users/me/dob-request  { dob: 'YYYY-MM-DD' }
+export async function requestDobChange(req: Request, res: Response) {
+  const userId = req.userId;
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+  try {
+    const next = ymd(req.body?.dob);
+    if (!next || !/^\d{4}-\d{2}-\d{2}$/.test(next)) return res.status(400).json({ error: 'Pick the date of birth you want.', code: 'INVALID_DOB' });
+    const why = dobProblem(next);
+    if (why) return res.status(400).json({ error: why, code: 'INVALID_DOB' });
+    const m = await me(userId);
+    if (!m) return res.status(404).json({ error: 'User not found' });
+    if (dobChangeIsFree(m)) return res.status(409).json({ error: 'You can still change your date of birth yourself — use Edit profile.', code: 'DOB_EDIT_FREE' });
+    if (ymd(m.dob) === next) return res.status(400).json({ error: 'That’s the date of birth you have now.', code: 'DOB_SAME' });
+    // one waiting request a person: a new one replaces the old
+    await supabase.from('dob_change_requests').update({ status: 'cancelled', decided_at: new Date().toISOString() }).eq('user_id', userId).eq('status', 'pending');
+    const { data, error } = await supabase.from('dob_change_requests').insert({ user_id: userId, current_dob: ymd(m.dob), requested_dob: next, status: 'pending' }).select('id, requested_dob, created_at').single();
+    if (error || !data) return res.status(500).json({ error: 'The request wasn’t saved. Try again.' });
+    const r = data as { id: string; requested_dob: string; created_at: string };
+    return res.json({ ok: true, pending: { id: r.id, requested_dob: ymd(r.requested_dob), created_at: r.created_at } });
+  } catch {
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+}
+
+// DELETE /users/me/dob-request
+export async function cancelMyDobRequest(req: Request, res: Response) {
+  const userId = req.userId;
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+  try {
+    await supabase.from('dob_change_requests').update({ status: 'cancelled', decided_at: new Date().toISOString() }).eq('user_id', userId).eq('status', 'pending');
+    return res.json({ ok: true });
+  } catch {
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+}
+
+const STATUSES = ['pending', 'approved', 'declined', 'cancelled'] as const;
+
+// GET /admin/dob-requests?status=pending&page=… (admin)
+export async function adminListDobRequests(req: Request, res: Response) {
+  try {
+    const status = typeof req.query.status === 'string' ? req.query.status : 'pending';
+    if (!(STATUSES as readonly string[]).includes(status)) return res.status(400).json({ error: `status must be one of: ${STATUSES.join(', ')}` });
+    const p = parsePagination(req.query as Record<string, unknown>, { defaultLimit: 30, maxLimit: 100 });
+    const { data, error, count } = await supabase.from('dob_change_requests')
+      .select('id, user_id, current_dob, requested_dob, status, note, created_at, decided_at', { count: 'exact' })
+      .eq('status', status).order('created_at', { ascending: status === 'pending' }).order('id', { ascending: true }).range(p.from, p.to);
+    if (error) return res.status(500).json({ error: 'Could not load the requests.' });
+    const rows = (data ?? []) as Array<{ id: string; user_id: string; current_dob: string | null; requested_dob: string; status: string; note: string | null; created_at: string; decided_at: string | null }>;
+    const ids = [...new Set(rows.map((r) => r.user_id))];
+    const { data: us } = ids.length ? await supabase.from('users').select('id, name, username, created_at').in('id', ids) : { data: [] };
+    const who = new Map(((us ?? []) as Array<{ id: string; name: string | null; username: string | null; created_at: string | null }>).map((u) => [u.id, u]));
+    const requests = rows.map((r) => ({ ...r, current_dob: ymd(r.current_dob), requested_dob: ymd(r.requested_dob), user: who.get(r.user_id) ?? null }));
+    const total = count ?? rows.length;
+    return res.json({ requests, total, has_more: p.from + rows.length < total });
+  } catch {
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+}
+
+// POST /admin/dob-requests/:id/:action  { note? } (admin)
+export async function adminDecideDobRequest(req: Request, res: Response) {
+  const adminId = req.userId;
+  if (!adminId) return res.status(401).json({ error: 'Unauthorized' });
+  try {
+    const id = String(req.params.id);
+    const action = String(req.params.action);
+    if (!isUuid(id)) return res.status(404).json({ error: 'Request not found' });
+    if (action !== 'approve' && action !== 'decline') return res.status(400).json({ error: 'Approve or decline.', code: 'BAD_ACTION' });
+    const note = typeof req.body?.note === 'string' && req.body.note.trim() ? req.body.note.trim().slice(0, 300) : null;
+    const { data: row } = await supabase.from('dob_change_requests').select('id, user_id, current_dob, requested_dob, status').eq('id', id).maybeSingle();
+    const r = row as { id: string; user_id: string; current_dob: string | null; requested_dob: string; status: string } | null;
+    if (!r) return res.status(404).json({ error: 'Request not found' });
+    const now = new Date().toISOString();
+    // compare-and-set: another admin (or the person withdrawing it) got there first → nothing is done twice
+    const { data: hit } = await supabase.from('dob_change_requests').update({ status: action === 'approve' ? 'approved' : 'declined', decided_at: now, decided_by: adminId, note })
+      .eq('id', r.id).eq('status', 'pending').select('id');
+    if (!((hit ?? []) as unknown[]).length) return res.status(409).json({ error: 'This request was already decided or withdrawn.', code: 'DOB_REQUEST_CLOSED' });
+    if (action === 'decline') {
+      try {
+        await notifyUsers([r.user_id], { type: 'dob_change', title: 'Date of birth not changed', body: note ? `Your request to change your date of birth wasn’t approved: ${note}` : 'Your request to change your date of birth wasn’t approved.', data: { screen: 'EditProfile' } });
+      } catch { /* best effort */ }
+      return res.json({ ok: true, status: 'declined' });
+    }
+    // the date as it was when the request was made — a change since (another approval) means this one is stale
+    let q = supabase.from('users').update({ dob: ymd(r.requested_dob) }).eq('id', r.user_id);
+    q = ymd(r.current_dob) ? q.eq('dob', ymd(r.current_dob)) : q.is('dob', null);
+    const { data: wrote, error: wErr } = await q.select('id');
+    if (wErr || !((wrote ?? []) as unknown[]).length) {
+      await supabase.from('dob_change_requests').update({ status: 'cancelled', note: 'The date of birth changed after this request.' }).eq('id', r.id);
+      return res.status(409).json({ error: 'The date of birth changed after this request — it was withdrawn.', code: 'DOB_CHANGED' });
+    }
+    forgetConsent(r.user_id);
+    try {
+      await notifyUsers([r.user_id], { type: 'dob_change', title: 'Date of birth changed', body: 'Your request was approved — your profile shows the new date of birth.', data: { screen: 'EditProfile' } });
+    } catch { /* best effort */ }
+    return res.json({ ok: true, status: 'approved' });
+  } catch {
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+}

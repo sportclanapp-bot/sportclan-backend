@@ -117,4 +117,23 @@ CREATE INDEX IF NOT EXISTS tie_fit_asks_match_idx ON public.tie_fit_asks (match_
 CREATE INDEX IF NOT EXISTS tie_fit_asks_user_idx ON public.tie_fit_asks (user_id, status);
 ALTER TABLE public.tie_fit_asks ENABLE ROW LEVEL SECURITY;
 
+-- SEC-W-3 root fix (Dipak's decision, 14 Dec 2026): a date of birth is the person's own to change freely only in their
+-- first 7 days (a typo fix); after that a change is a REQUEST an admin approves. A row here is one request: the date
+-- it was made against (current_dob, null when there was none), the date asked for, and the admin's answer. One
+-- waiting request a person (a new one replaces it). RLS on, no policies: only the server reads it.
+CREATE TABLE IF NOT EXISTS public.dob_change_requests (
+  id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id        uuid NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+  current_dob    date,
+  requested_dob  date NOT NULL,
+  status         text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'declined', 'cancelled')),
+  note           text,
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  decided_at     timestamptz,
+  decided_by     uuid REFERENCES public.users(id) ON DELETE SET NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS dob_change_requests_one_pending ON public.dob_change_requests (user_id) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS dob_change_requests_status_idx ON public.dob_change_requests (status, created_at);
+ALTER TABLE public.dob_change_requests ENABLE ROW LEVEL SECURITY;
+
 COMMIT;

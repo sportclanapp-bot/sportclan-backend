@@ -182,7 +182,19 @@ export async function answerInvite(req: Request, res: Response) {
     if (!inv || !(await mayAnswer(inv, userId))) return res.status(404).json({ error: 'Invitation not found', code: 'NOT_FOUND' });
     if (inv.status !== 'pending') return res.status(409).json({ error: 'This invitation was already answered or taken back.', code: 'INVITE_CLOSED' });
     const now = new Date().toISOString();
-    const close = (status: 'accepted' | 'declined') => supabase.from('tournament_invites').update({ status, decided_at: now }).eq('id', inv.id).eq('status', 'pending');
+    // Re-audit round 4 N2 (F-1c): closed by compare-and-set on the version answered (who asks, `options.rev`). A request
+    // rewritten meanwhile — another add replaced it — is not closed by an answer to the old one (that consumed the
+    // newer add silently). Returns whether this version was the one closed.
+    const close = async (status: 'accepted' | 'declined'): Promise<boolean> => {
+      const rev = (inv.options as { rev?: unknown } | null)?.rev;
+      let q = supabase.from('tournament_invites').update({ status, decided_at: now }).eq('id', inv.id).eq('status', 'pending');
+      q = inv.invited_by ? q.eq('invited_by', inv.invited_by) : q.is('invited_by', null);
+      q = rev == null ? q.is('options->>rev', null) : q.eq('options->>rev', String(rev));
+      const { data: hit } = await q.select('id');
+      return ((hit ?? []) as unknown[]).length > 0;
+    };
+    /** after a missed close: is the invitation still waiting (so: rewritten), not answered or taken back? */
+    const stillWaiting = async () => ((await supabase.from('tournament_invites').select('status').eq('id', inv.id).maybeSingle()).data as { status?: string } | null)?.status === 'pending';
     const [tn, me] = await Promise.all([tournamentName(inv.tournament_id), personName(userId)]);
     const tell = async (accepted: boolean) => {
       if (!inv.invited_by) return;
@@ -193,7 +205,11 @@ export async function answerInvite(req: Request, res: Response) {
       } catch { /* best effort */ }
     };
     if (action === 'decline') {
-      await close('declined');
+      if (!(await close('declined'))) {
+        return (await stillWaiting())
+          ? res.status(409).json({ error: 'This request changed — look at it again.', code: 'INVITE_CHANGED' })
+          : res.status(409).json({ error: 'This invitation was already answered or taken back.', code: 'INVITE_CLOSED' });
+      }
       await tell(false);
       return res.json({ ok: true, status: 'declined' });
     }
@@ -206,7 +222,18 @@ export async function answerInvite(req: Request, res: Response) {
     if (inv.invited_by && (await isBlockedBetween(inv.invited_by, userId))) return res.status(403).json({ error: 'This invitation can’t be accepted.', code: 'BLOCKED' });
     const r = await replay(inv, userId);
     if (r.status !== 200) return res.status(r.status).json(r.body);
-    await close('accepted');
+    if (!(await close('accepted')) && (await stillWaiting())) {
+      // F-1c: rewritten while her accept ran — what she was shown is done; the newer request stays for her to look at,
+      // and whoever was told their add "won't complete" hears it went through after all
+      if (inv.invited_by) {
+        try {
+          await notifyUsers([inv.invited_by], { type: 'tournament_invite_answered', title: 'Your add went through',
+            body: `${me} confirmed for ${tn} before the newer add, so your add went through after all.`,
+            data: { tournamentId: inv.tournament_id, inviteId: inv.id, kind: inv.kind } }, { actorId: userId });
+        } catch { /* best effort */ }
+      }
+      return res.json({ ok: true, status: 'accepted', result: r.body, newer: true });
+    }
     await tell(true);
     return res.json({ ok: true, status: 'accepted', result: r.body });
   } catch {

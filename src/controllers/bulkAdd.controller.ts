@@ -28,6 +28,7 @@ import { IN_CHUNK } from '../utils/inChunks';
 import { limitedAmong } from '../utils/parentalConsent';
 import { addPlayersEntry, loadTournament, playersRefusal, entryTeamName, enteredPlayers, isConfirmFit } from './pairEntries.controller';
 import { ENTER_AN_EVENT } from '../utils/tournamentEvents';
+import { entryCategory, hasAgeRule, settingsOf } from '../utils/tournamentSettings';
 import { createInvite } from '../utils/tournamentInvites';
 
 /** "98765 43210", "+91 98765-43210", "919876543210" → "+919876543210"; anything else null. */
@@ -45,7 +46,7 @@ export function pasteLines(text: unknown): Array<{ n: number; raw: string; field
     .filter((l) => l.raw.length > 0);
 }
 
-type Line = { /** SEC-W-8: the captain is asked (an entry invitation) — someone other than the organiser */ invite?: boolean; /** SEC-W-2: internal — the account found (never sent; `player` / `captain` / `players` say only what may be shown) */ _ids?: string[]; _known?: boolean; /** SEC-W-2b: an unknown account's request already waiting */ _waiting?: boolean; on_sportclan?: boolean; n: number; raw: string; status: string; error?: string; team_name?: string; players?: Array<{ id: string; name: string }>; entry_id?: string; short_name?: string | null; captain?: { id: string; name: string } | null; player?: { id: string; name: string } | null; phone?: string | null; team_id?: string | null };
+type Line = { /** re-audit F-2: internal — unknown accounts asked to confirm they fit (never sent) */ _ask?: string[]; /** SEC-W-8: the captain is asked (an entry invitation) — someone other than the organiser */ invite?: boolean; /** SEC-W-2: internal — the account found (never sent; `player` / `captain` / `players` say only what may be shown) */ _ids?: string[]; _known?: boolean; /** SEC-W-2b: an unknown account's request already waiting */ _waiting?: boolean; on_sportclan?: boolean; n: number; raw: string; status: string; error?: string; team_name?: string; players?: Array<{ id: string; name: string }>; entry_id?: string; short_name?: string | null; captain?: { id: string; name: string } | null; player?: { id: string; name: string } | null; phone?: string | null; team_id?: string | null };
 /**
  * Phase 5 security SEC-W-2 (S-3, Dipak 12 Dec 2026): the bulk previews were a phone → account (id + name) lookup at
  * any scale, ignoring "Who can find you", blocks and suspension. Now:
@@ -90,8 +91,8 @@ const REFUSED = new Set(['error', 'refused', 'already_member', 'already_entered'
 /** SEC-W-2: what a line may show — an account the caller doesn't know is "on SportClan" only (no id, no name), and
  *  (SEC-W-2b) any refusal of it is one neutral line: no reason (a limited minor, another team, …), no team named. */
 function shown(lines: Line[]): Line[] {
-  return lines.map(({ _ids, _known, _waiting, ...l }) => {
-    void _ids; void _waiting;
+  return lines.map(({ _ids, _known, _waiting, _ask, ...l }) => {
+    void _ids; void _waiting; void _ask;
     if (_known !== false || l.status === 'added') return l;
     if (REFUSED.has(l.status)) return { n: l.n, raw: l.raw, status: 'error', error: CANT_ADD, team_name: l.team_name, on_sportclan: true };
     return { ...l, on_sportclan: true, ...('player' in l ? { player: null } : {}), ...('captain' in l ? { captain: null } : {}), ...('players' in l ? { players: undefined } : {}), ...('team_id' in l ? { team_id: null } : {}) }; // SEC-W-2c: no team id either
@@ -338,6 +339,7 @@ export async function bulkEntries(req: Request, res: Response) {
     const { count: approvedNow } = await supabase.from('tournament_entries').select('id', { count: 'exact', head: true }).eq('tournament_id', id).eq('status', 'approved');
     let room = t.max_teams ? t.max_teams - (approvedNow ?? 0) : Number.POSITIVE_INFINITY;
     const inEvent = await enteredPlayers(id);
+    const ageLimited = hasAgeRule(entryCategory(settingsOf(t).category, settingsOf(t))); // re-audit F-2
     const out: Line[] = []; const seen = new Set<string>();
     for (const l of lines) {
       const names = pair ? [l.fields[0] ?? '', l.fields[2] ?? ''] : [l.fields[0] ?? ''];
@@ -368,23 +370,26 @@ export async function bulkEntries(req: Request, res: Response) {
       for (const pid of ids) if (pid !== userId && (await isBlockedBetween(userId, pid))) { blocked = true; break; }
       if (blocked) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'You can’t add this player.', team_name: label, players, ...k }); continue; }
       // review SF-5: the event read once for the whole list; the event's size is counted here (room)
-      const bad = await playersRefusal(t, ids, { asOrganiser: true, organiser: userId, entered: inEvent, allowFull: true });
+      // re-audit F-2: in an age-limited event an account the organiser doesn't know confirms they fit themselves —
+      // the line reads `confirm` whatever its profile shows about the birth date (confirm vs add told that setting)
+      const askFit = ageLimited ? users.filter((u) => !u!.known).map((u) => u!.id) : [];
+      const bad = await playersRefusal(t, ids, { asOrganiser: true, organiser: userId, entered: inEvent, allowFull: true, askFit });
       // the same player / pair already in is no error (pasting the list again adds nothing twice); a pair with one player
       // already in another entry is (playersRefusal names who)
       const inIt = ids.map((pid) => inEvent.get(pid)?.entry_id ?? null);
       if (inIt[0] && inIt.every((e) => e === inIt[0])) { out.push({ n: l.n, raw: l.raw, status: 'already_entered', team_name: label, players, ...k }); continue; }
       // SEC-W-3b (audit B1): a private birth date isn't the organiser's to read — the player confirms they fit (the
       // same line whatever it is); applied, they're asked and the entry is made when they have
-      if (bad && isConfirmFit(bad)) { out.push({ n: l.n, raw: l.raw, status: 'confirm', team_name: label, players, ...k }); continue; }
+      if (bad && isConfirmFit(bad)) { out.push({ n: l.n, raw: l.raw, status: 'confirm', team_name: label, players, ...k, _ask: askFit }); continue; }
       if (bad) { out.push({ n: l.n, raw: l.raw, status: 'error', error: unname(bad.body.error), team_name: label, players, ...k }); continue; }
       if (room <= 0) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'This event is full.', team_name: label, players, ...k }); continue; }
       room--;
-      out.push({ n: l.n, raw: l.raw, status: 'add', team_name: label, players, ...k });
+      out.push({ n: l.n, raw: l.raw, status: 'add', team_name: label, players, ...k, _ask: askFit });
     }
     if (!req.body?.apply) return res.json({ lines: shown(out), code });
     let added = 0; let sent = 0;
     for (const l of out.filter((x) => x.status === 'add' || x.status === 'confirm')) {
-      const r = await invokeController<{ entry?: { id?: string }; error?: string; confirm_fit?: boolean }>(addPlayersEntry, { userId, params: { id }, body: { user_ids: l.players!.map((p) => p.id) } });
+      const r = await invokeController<{ entry?: { id?: string }; error?: string; confirm_fit?: boolean }>(addPlayersEntry, { userId, params: { id }, body: { user_ids: l.players!.map((p) => p.id) }, internal: { askFit: l._ask ?? [] } }); // re-audit F-2
       if (r.status === 200 && r.body?.confirm_fit) { l.status = 'sent'; sent++; continue; } // SEC-W-3b: asked to confirm they fit
       if (r.status !== 200) { l.status = 'refused'; l.error = (r.body as { error?: string })?.error ?? 'Not added.'; continue; } // SEC-W-2b: shown() makes an unknown account's CANT_ADD
       l.status = 'added'; l.entry_id = (r.body as { entry?: { id?: string } }).entry?.id; added++;

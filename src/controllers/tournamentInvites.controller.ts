@@ -146,9 +146,10 @@ async function confirmFit(inv: Invite, userId: string): Promise<{ status: number
   const why = categoryProblem(category, players, ageReferenceDate(t as { start_date?: string | null; settings?: unknown }));
   if (why) return { status: 400, body: { error: why, code: 'CATEGORY' } }; // their own birth date: the reason, to them alone
   await lockEligibility(t as { id: string; settings?: unknown; start_date?: string | null }); // the limits and their date stay as confirmed
-  const opts = (inv.options ?? {}) as { replay?: string; user_ids?: unknown };
+  const opts = (inv.options ?? {}) as { replay?: string; user_ids?: unknown; ask?: unknown };
   if (opts.replay === 'players' && Array.isArray(opts.user_ids) && inv.invited_by) {
-    const r = await invokeController<{ entry?: unknown; confirm_fit?: boolean; error?: string }>(addPlayersEntry, { userId: inv.invited_by, params: { id: inv.tournament_id }, body: { user_ids: opts.user_ids as string[] }, internal: { acceptedInvite: true, fitActor: userId } });
+    const askFit = Array.isArray(opts.ask) ? (opts.ask as unknown[]).filter((x): x is string => typeof x === 'string') : []; // re-audit F-2: still asked, not read
+    const r = await invokeController<{ entry?: unknown; confirm_fit?: boolean; error?: string }>(addPlayersEntry, { userId: inv.invited_by, params: { id: inv.tournament_id }, body: { user_ids: opts.user_ids as string[] }, internal: { acceptedInvite: true, fitActor: userId, askFit } });
     if (r.status !== 200) return r; // (e.g. the event filled up) — told to them; the invitation stays to try again
     return { status: 200, body: r.body?.confirm_fit ? { confirmed: true, waiting_for_partner: true } : { confirmed: true, entry: r.body?.entry ?? null } };
   }

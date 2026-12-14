@@ -24,6 +24,10 @@ jest.mock('../utils/notify', () => ({ ...jest.requireActual('../utils/notify'), 
 import { setTieLineup, answerTieFit } from '../controllers/tieLineup.controller';
 // eslint-disable-next-line import/first
 import { notifyUsers } from '../utils/notify';
+// eslint-disable-next-line import/first
+import { ageOn } from '../utils/tournamentSettings';
+/** re-audit round 7 N2: the snapshot keeps ages on the order's day, never raw dates */
+const age = (d: string) => ageOn(d, new Date());
 
 const RUBBERS = [{ key: 'R1', label: 'Doubles 1', players: 2, pairAgeMin: 80 }, { key: 'R2', label: 'Doubles 2', players: 2, pairAgeMin: 20 }];
 const mk = (capDob: string, zedPublic: boolean) => {
@@ -88,13 +92,14 @@ test('PROBE aud6 C: an asked private partner (never answering) turns public and 
   expect(pending(ZED)).toBeDefined();
 });
 
-test('the setter’s set snapshots exactly the dates its check read: his own and the public ones — never a private one', async () => {
+test('the setter’s set snapshots exactly the dates its check read (as ages on the order’s day — N2): his own and the public ones — never a private one', async () => {
   mk('1980-06-01', true);
   await run(setTieLineup, CAP, ORDER);
-  expect(pending(KID).detail.set_dobs).toEqual({ [CAP]: '1980-06-01', [ZED]: '1930-01-01', [PUB]: '1960-01-01' });
+  expect(pending(KID).detail.set_ages).toEqual({ [CAP]: age('1980-06-01'), [ZED]: age('1930-01-01'), [PUB]: age('1960-01-01') });
+  expect(JSON.stringify(pending(KID).detail)).not.toMatch(/\d{4}-\d{2}-\d{2}T|19[0-9]{2}-\d{2}-\d{2}|20[01][0-9]-\d{2}-\d{2}/); // no raw date
   mk('1980-06-01', false);
   await run(setTieLineup, CAP, ORDER);
-  for (const u of [KID, ZED]) expect(pending(u).detail.set_dobs).toEqual({ [CAP]: '1980-06-01', [PUB]: '1960-01-01' });
+  for (const u of [KID, ZED]) expect(pending(u).detail.set_ages).toEqual({ [CAP]: age('1980-06-01'), [PUB]: age('1960-01-01') });
 });
 
 test('kept: a public partner whose date hasn’t moved still lets a confirm save the order', async () => {
@@ -122,7 +127,7 @@ test('defence in depth: a replay never refuses about a match the one confirming 
   await run(setTieLineup, CAP, ORDER);
   // a snapshot that can't come from a passing set (Cap 16 + Zed 16 < 80): the check of the captain's match fails
   const ask = pending(KID);
-  ask.detail = { ...ask.detail, set_dobs: { ...ask.detail.set_dobs, [CAP]: '2010-01-01', [ZED]: '2010-01-01' } };
+  ask.detail = { ...ask.detail, set_ages: { ...ask.detail.set_ages, [CAP]: 16, [ZED]: 16 } };
   const k = await accept(KID);
   expect(k.statusCode).toBe(200);
   expect(k.body).toMatchObject({ saved: false, waiting_for_partner: true });
@@ -137,7 +142,7 @@ test('an ask without a snapshot (made before it existed) never reads the setter�
     mk(capDob, true);
     (db.t('matches')[0] as any).rules.tie.rubbers = [{ key: 'R1', label: 'Doubles 1', players: 2, pairAgeMin: 120 }];
     await run(setTieLineup, CAP, { side: 'A', lineup: { R1: [CAP, KID] } });
-    const ask = pending(KID); delete ask.detail.set_dobs;
+    const ask = pending(KID); delete ask.detail.set_ages;
     const k = await accept(KID);
     seen.push(`${k.statusCode}:${JSON.stringify(k.body)}:${saved()}:${toCaptain().join(',')}`);
   }

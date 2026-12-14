@@ -280,7 +280,7 @@ export async function setTieLineup(req: Request, res: Response) {
     // or not on the profile) isn't checked by the setter: that player confirms the pairing themselves (tie_fit_asks) —
     // the setter sees the same words whatever the ages, nothing is saved until they confirm, and their confirm replays
     // this order with them as the one acting (the pair's check is theirs; its refusal goes to them alone).
-    const fit = (req as { internal?: { fitActor?: string; fitAsk?: string; fitAgeOn?: string; fitDobs?: Record<string, string | null>; fitClaim?: string; fitDetail?: Record<string, unknown> | null; putBack?: { rows: string[]; set_dobs?: Record<string, unknown> | null; set_rules?: unknown } } }).internal ?? {};
+    const fit = (req as { internal?: { fitActor?: string; fitAsk?: string; fitAgeOn?: string; fitDobs?: Record<string, string | null>; fitClaim?: string; fitDetail?: Record<string, unknown> | null; putBack?: { rows: string[]; set_ages?: Record<string, unknown> | null; set_rules?: unknown } } }).internal ?? {};
     const actor = fit.fitActor ?? userId;
     // SEC-W-3e (re-audit round 3 G1): replayed from a confirm, the ages are taken on the day the order was set (waiting
     // for someone's birthday and trying again gives nothing new)
@@ -293,11 +293,13 @@ export async function setTieLineup(req: Request, res: Response) {
     let dobOf: (u: string) => string | null = () => null;
     // SEC-W-3h (re-audit round 6 B1; Dipak's root fix, 14 Dec 2026): every age check of an order uses the birth dates
     // as they were when the order was SET — the public ones too. The setter's set snapshots each date its check read
-    // (his own, and every date public then) on the asks it makes (`set_dobs`, server-only rows). A replay (someone
+    // (his own, and every date public then) on the asks it makes (`set_ages`, server-only rows). A replay (someone
     // else's confirm) reads the setter's and the then-public players' dates from that snapshot, never as they are now:
     // a teammate moving their public date (or making a private one public) between a third player's retries used to
     // re-check the private captain's rubber against each new date — one more bit of his age a retry.
-    const setDobs: Record<string, string> = {};
+    // re-audit round 7 N2: kept as each player's AGE on the order's day (`set_ages`) — all a replay needs — never the
+    // raw date (the snapshot rows outlived the accounts whose dates they held)
+    const setAges: Record<string, number> = {};
     let lapse = false; // a replay that can't be decided on what the setter's set bound: the "needs setting again" branch
     // SEC-W-3 root fix: an approved date-of-birth change since the set made this order fail (revalidateTieOrders): a
     // replay decides nothing on it — the "needs setting again" branch, before any check runs
@@ -319,10 +321,10 @@ export async function setTieLineup(req: Request, res: Response) {
       dobOf = (u) => user.get(u)?.dob ?? null;
       const confirmed = tieFitConfirmed(id, accepted, dobOf);
       // N4: a put-back decides on the crossing set's own snapshot (the dates his set read), like a replay on its set's
-      const snapped = (fit.fitActor ? fit.fitDetail?.set_dobs : fit.putBack ? fit.putBack.set_dobs : null) as Record<string, unknown> | null | undefined;
-      const atSet = (u: string): string | null => (snapped && typeof snapped[u] === 'string' ? snapped[u] as string : null);
+      const snapped = (fit.fitActor ? fit.fitDetail?.set_ages : fit.putBack ? fit.putBack.set_ages : null) as Record<string, unknown> | null | undefined;
+      const atSet = (u: string): number | null => (snapped && typeof snapped[u] === 'number' && Number.isFinite(snapped[u]) ? snapped[u] as number : null);
       /** the date a check reads: the one acting's own (bound to her ask); on a replay, the setter's set's snapshot */
-      const dateOf = (u: string): string | null => (((fit.fitActor && u !== actor) || fit.putBack) && atSet(u) ? atSet(u) : dobOf(u));
+      const ageAt = (u: string): number | null => (((fit.fitActor && u !== actor) || fit.putBack) && atSet(u) != null ? atSet(u) : (dobOf(u) ? ageOn(dobOf(u) as string, ageDay) : null));
       for (const r of aged) {
         const ids2 = lineup[r.key] ?? [];
         const pair = ids2.map((u) => user.get(u));
@@ -331,11 +333,11 @@ export async function setTieLineup(req: Request, res: Response) {
         if (mine >= 0 && !pair[mine]?.dob) return res.status(400).json({ error: `Your profile doesn’t list your date of birth, and ${r.label} is for pairs ${r.pairAgeMin}+ combined. Add it to your profile first.`, code: 'PAIR_AGE' });
         // the setter's own set: his own date and the dates public NOW (snapshotted for its replays). A replay: the one
         // acting, the dates the setter's set read (its snapshot), and players who confirmed this order (bound to theirs)
-        const readable = (u: string, i: number) => (fit.putBack ? !!atSet(u) : u === actor || (fit.fitActor
-          ? (!!atSet(u) || (!!pair[i]?.dob && confirmed.has(u)))
+        const readable = (u: string, i: number) => (fit.putBack ? atSet(u) != null : u === actor || (fit.fitActor
+          ? (atSet(u) != null || (!!pair[i]?.dob && confirmed.has(u)))
           : (!!pair[i]?.dob && pair[i]?.show_dob === true)));
         const unread = ids2.filter((u, i) => !readable(u, i));
-        if (!fit.fitActor && !fit.putBack) for (const u of ids2) if (!unread.includes(u) && dobOf(u)) setDobs[u] = String(dobOf(u)).slice(0, 10);
+        if (!fit.fitActor && !fit.putBack) for (const u of ids2) { const a = !unread.includes(u) && dobOf(u) ? ageOn(dobOf(u) as string, ageDay) : null; if (a != null) setAges[u] = a; }
         if (unread.length) {
           for (const u of unread) {
             const a = toAsk.get(u) ?? { rubbers: [], partners: [] };
@@ -344,7 +346,7 @@ export async function setTieLineup(req: Request, res: Response) {
           }
           continue;
         }
-        const ages = ids2.map((u) => { const d = dateOf(u); return d ? ageOn(d, ageDay) : null; });
+        const ages = ids2.map(ageAt);
         const sum = (ages[0] as number) + (ages[1] as number);
         // SEC-W-3h, defence in depth: a replay never answers a refusal about a match the one acting isn't in (on the
         // snapshot it can't fail — the setter's set passed it); were it reached, the neutral lapse instead
@@ -379,7 +381,7 @@ export async function setTieLineup(req: Request, res: Response) {
       // F-1d: the setter's own set wins over a confirm of an earlier order still going through — its claim is over
       // (that replay writes nothing if it hasn't yet; if it already wrote, it puts this order back: `crossed`)
       // (N3: a put-back is no set of his — it crosses nothing)
-      await crossClaims(id, side, userId, request, setDobs, setRules);
+      await crossClaims(id, side, userId, request, setAges, setRules);
     }
     // SEC-W-3g (re-audit round 5 G1): replayed from a confirm, nobody is asked afresh and no ask is bound again. A
     // replay is the setter's order run on someone else's confirm, not a new act of the setter — it used to ask any
@@ -412,7 +414,7 @@ export async function setTieLineup(req: Request, res: Response) {
       // SEC-W-3e: each ask keeps the asked player's birth date as it is now (a fingerprint) and the day of the order
       // (SEC-W-3f: the date this request read — the one its check saw)
       const day = (fit.fitAgeOn && ageDayOf(fit.fitAgeOn) ? fit.fitAgeOn : new Date().toISOString().slice(0, 10));
-      await askTieFit(m as never, side, userId, request, toAsk, nameOf.get(userId) ?? 'Your captain', (u) => ({ asked_dob: dobPrint(id, u, dobOf(u)), age_on: day, set_dobs: setDobs, set_rules: setRules }));
+      await askTieFit(m as never, side, userId, request, toAsk, nameOf.get(userId) ?? 'Your captain', (u) => ({ asked_dob: dobPrint(id, u, dobOf(u)), age_on: day, set_ages: setAges, set_rules: setRules }));
       const who = [...toAsk.keys()].map((u) => nameOf.get(u) ?? 'A player');
       const labels = [...new Set([...toAsk.values()].flatMap((a) => a.rubbers))];
       return res.json({ ok: true, saved: false, confirm_fit: true, waiting_for: [...toAsk.keys()],
@@ -539,14 +541,14 @@ async function claimHolds(askId: string, claim: string | undefined): Promise<boo
 }
 /** F-1d: the setter's set ends every confirm of this side still going through (claimed, not done) — each keeps the
  *  order that crossed it, so a confirm that already wrote its older order puts this one back. */
-async function crossClaims(matchId: string, side: Side, by: string, request: Record<string, unknown>, /** N4: the dates this set read */ setDobs: Record<string, string>,
+async function crossClaims(matchId: string, side: Side, by: string, request: Record<string, unknown>, /** N4: the ages this set read (N2: never raw dates) */ setAges: Record<string, number>,
   /** SEC-W-3i: the numbers this set checked */ setRules: Record<string, number>): Promise<void> {
   const { data, error } = await supabase.from('tie_fit_asks').select('id, detail').eq('match_id', matchId).eq('side', side).eq('status', 'accepted');
   if (error) throw new Error('crossClaims: read failed');
   for (const a of (data ?? []) as Array<{ id: string; detail: Record<string, unknown> | null }>) {
     const claim = a.detail?.claim;
     if (typeof claim !== 'string') continue;
-    await supabase.from('tie_fit_asks').update({ status: 'cancelled', decided_at: new Date().toISOString(), detail: { ...(a.detail ?? {}), crossed: { by, request, set_dobs: setDobs, set_rules: setRules } } })
+    await supabase.from('tie_fit_asks').update({ status: 'cancelled', decided_at: new Date().toISOString(), detail: { ...(a.detail ?? {}), crossed: { by, request, set_ages: setAges, set_rules: setRules } } })
       .eq('id', a.id).eq('status', 'accepted').eq('detail->>claim', claim);
   }
 }
@@ -585,7 +587,7 @@ function tieFitConfirmed(matchId: string, accepted: AcceptedAsk[], dobOf: (u: st
 async function askTieFit(m: { id: string; team_a_id: string | null; team_b_id: string | null; team_a_name: string | null; team_b_name: string | null }, side: Side, by: string,
   request: Record<string, unknown>, toAsk: Map<string, { rubbers: string[]; partners: string[] }>, byName: string,
   /** SEC-W-3e: what each ask is bound to — the asked player's birth-date fingerprint now, and the order's day */
-  boundOf: (u: string) => { asked_dob: string; age_on: string; set_dobs: Record<string, string>; set_rules: Record<string, number> }): Promise<void> {
+  boundOf: (u: string) => { asked_dob: string; age_on: string; set_ages: Record<string, number>; set_rules: Record<string, number> }): Promise<void> {
   const key = canon(request);
   const { data: waiting } = await supabase.from('tie_fit_asks').select('id, user_id, request').eq('match_id', m.id).eq('side', side).eq('status', 'pending');
   const now = new Date().toISOString();
@@ -668,7 +670,7 @@ export async function answerTieFit(req: Request, res: Response) {
     const { data: done } = await supabase.from('tie_fit_asks').update({ status: 'accepted', decided_at: now, detail: { ...(ask.detail ?? {}), dobs } }).eq('id', ask.id).eq('status', 'accepted').eq('detail->>claim', claim).select('id');
     if (!((done ?? []) as unknown[]).length) {
       const { data: gone } = await supabase.from('tie_fit_asks').select('detail').eq('id', ask.id).maybeSingle();
-      const crossed = ((gone as { detail?: { crossed?: { by?: unknown; request?: unknown; set_dobs?: unknown; set_rules?: unknown } } | null } | null)?.detail?.crossed) ?? null;
+      const crossed = ((gone as { detail?: { crossed?: { by?: unknown; request?: unknown; set_ages?: unknown; set_rules?: unknown } } | null } | null)?.detail?.crossed) ?? null;
       if (saved && crossed && typeof crossed.by === 'string' && crossed.request && typeof crossed.request === 'object') {
         const again = Object.fromEntries(Object.entries(crossed.request as Record<string, unknown>).filter(([, v]) => v != null));
         // re-audit round 6 N3: put back only while nothing newer waits (a later set of his asking, or a confirm going
@@ -677,7 +679,7 @@ export async function answerTieFit(req: Request, res: Response) {
         const wrote = Array.isArray((r.body as { wrote?: unknown } | null)?.wrote) ? ((r.body as { wrote: unknown[] }).wrote.filter((x): x is string => typeof x === 'string')) : [];
         const { data: live } = await supabase.from('tie_fit_asks').select('id, status, detail').eq('match_id', id).eq('side', ask.side).in('status', ['pending', 'accepted']);
         const waits = ((live ?? []) as Array<{ status: string; detail: { claim?: unknown } | null }>).some((a) => a.status === 'pending' || typeof a.detail?.claim === 'string');
-        if (wrote.length && !waits) await invokeController(setTieLineup, { userId: crossed.by, params: { id }, body: again, internal: { putBack: { rows: wrote, set_dobs: (crossed.set_dobs && typeof crossed.set_dobs === 'object' ? crossed.set_dobs : {}) as Record<string, unknown>, set_rules: crossed.set_rules ?? null } } });
+        if (wrote.length && !waits) await invokeController(setTieLineup, { userId: crossed.by, params: { id }, body: again, internal: { putBack: { rows: wrote, set_ages: (crossed.set_ages && typeof crossed.set_ages === 'object' ? crossed.set_ages : {}) as Record<string, unknown>, set_rules: crossed.set_rules ?? null } } });
         try {
           const { data: me } = await supabase.from('users').select('name, username').eq('id', userId).maybeSingle();
           const who = (me as { name?: string | null; username?: string | null } | null)?.name || (me as { username?: string | null } | null)?.username || 'A player';

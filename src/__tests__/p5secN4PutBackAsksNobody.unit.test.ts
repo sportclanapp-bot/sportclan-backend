@@ -136,3 +136,16 @@ test('SEC-W-3i (re-audit round 7 B1): a put-back whose "pairs N+" numbers arenâ€
   expect(lineup()).toBe('CAP,KID'); // not put back: it can't be decided on what the crossing set checked
   expect(titles()).toContain('Check the order');
 });
+
+test('SEC-W-3k (re-audit round 7 class sweep): a put-back named by other letters (the toss) than the crossing set isnâ€™t put back', async () => {
+  mk();
+  (db.t('users').find((u: any) => u.id === KID) as any).dob = '1950-01-01';
+  await run(setTieLineup, CAP, { side: 'A', lineup: { R1: [CAP, KID] } });
+  const ask = pending(KID);
+  atWrite = async () => { await run(setTieLineup, CAP, { side: 'A', lineup: { R1: [CAP, PUB] } }); };
+  // a toss written straight in the database before the put-back (as if its lock were bypassed): Lions name X, Y, Z
+  Object.assign(hook, { table: 'match_participants', op: 'insert', n: 2, seen: 0, fn: async () => { (db.t('matches') as any[])[0].tie_toss = { how: 'pick', abc: 'B' }; } });
+  const k = await run(answerTieFit, KID, {}, { id: M, askId: ask.id, action: 'accept' });
+  expect(k.statusCode).toBe(409);
+  expect(lineup()).toBe('CAP,KID');
+});

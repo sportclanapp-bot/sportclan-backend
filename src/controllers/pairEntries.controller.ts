@@ -96,7 +96,9 @@ export async function playersRefusal(
   t: T, userIds: string[], opts: { asOrganiser: boolean; /** SEC-W-3: the organiser checking (their own birth date isn't private to them) */ organiser?: string;
     /** SEC-W-3b (audit B1): who is acting — the only player whose private birth date this check reads (default: the organiser) */ actor?: string; except?: string | null; capCounts?: Array<'pending' | 'approved'>; partial?: boolean; allowFull?: boolean; replacement?: boolean; late?: boolean;
     /** review SF-5: the event's entered players, already read (a pasted list checks many lines against one read) */ entered?: Map<string, { entry_id: string; team_id: string; status: string }>;
-    /** re-audit F-2: accounts the organiser doesn't know — their birth date isn't read whatever their profile shows (they confirm) */ askFit?: string[] },
+    /** re-audit F-2: accounts the organiser doesn't know — their birth date isn't read whatever their profile shows (they confirm) */ askFit?: string[];
+    /** re-audit round 3 G2 (F-2b): replayed from a player's confirm — an `askFit` account's real confirmation counts (else, on
+     *  the organiser's own paste, it never does: confirmed-before vs not told that they had acted in this event) */ replay?: boolean },
 ): Promise<Refusal | null> {
   if (t.is_parent) return { status: 409, body: ENTER_AN_EVENT };
   if (!opts.asOrganiser && settingsOf(t).consolation) return { status: 409, body: CONSOLATION_ONLY }; // Stage 9 · T8
@@ -149,7 +151,10 @@ export async function playersRefusal(
     const others = ageRule ? userIds.filter((id) => id !== actor && hidden(id)) : [];
     // SEC-W-3c (re-audit B1-a): under a combined-age rule a confirmation counts for the pair it was given for only
     const pair = opts.partial ? null : fitPair(category, userIds);
-    const confirmed = await fitConfirmed(t.id, others, pair);
+    // re-audit round 3 G2 (F-2b): on the organiser's own paste an unknown account is never "confirmed" — every one reads
+    // the same `confirm` and is asked (an earlier confirmation of theirs in this event isn't the organiser's to see)
+    const fresh = new Set(opts.replay ? [] : (opts.askFit ?? []));
+    const confirmed = await fitConfirmed(t.id, others.filter((id) => !fresh.has(id)), pair);
     const players = userIds.map((id) => {
       const p = ppl.get(id)!;
       const priv = hidden(id) && id !== actor; // their own birth date is the actor's to hear about
@@ -296,7 +301,7 @@ export async function addPlayersEntry(req: Request, res: Response) {
     // SEC-W-3b (audit B1): replayed from an accepted 'eligibility' invitation, the player confirming is the one acting
     const internal = ((req as { internal?: { acceptedInvite?: boolean; fitActor?: string; askFit?: string[] } }).internal ?? {});
     const askFit = (internal.askFit ?? []).filter((x) => ids.includes(x)); // re-audit F-2 (server-only: a pasted list's unknown accounts)
-    const bad = await playersRefusal(t, ids, { asOrganiser: true, organiser: userId, actor: internal.fitActor ?? userId, askFit });
+    const bad = await playersRefusal(t, ids, { asOrganiser: true, organiser: userId, actor: internal.fitActor ?? userId, askFit, replay: !!internal.fitActor });
     if (bad && isConfirmFit(bad)) {
       // A private birth date that isn't the organiser's to read: those players confirm they fit, and the entry is made
       // when the last of them has (the same words for the organiser whatever the birth dates are).

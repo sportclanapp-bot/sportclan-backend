@@ -141,7 +141,8 @@ export async function askToConfirmFit(tournament: LockTarget & { name?: string |
     const r = await createInvite({
       kind: 'eligibility', tournamentId: tournament.id, userId: u, invitedBy, options,
       title: 'Confirm you fit this event',
-      body: `${by} wants you in ${tournament.name ?? 'a tournament'}. It has an age limit and your birth date is private, so you confirm you fit it — under Invitations.`,
+      // re-audit round 3 G2: no claim about their birth date's privacy (an unknown account asked from a pasted list may show it)
+      body: `${by} wants you in ${tournament.name ?? 'a tournament'}. It has an age limit, so you confirm you fit it yourself — under Invitations.`,
     });
     // Re-audit F-1: asked again while an ask waits — the newest ask that says what to do (a replay, a pair) is what
     // their confirm completes (it used to keep the first add's replay: the organiser changed the pair, the old one was

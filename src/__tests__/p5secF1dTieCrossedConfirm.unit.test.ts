@@ -119,3 +119,39 @@ test('without a race: saved, "Order saved", her confirmation bound and the claim
   expect(done.detail.claim).toBeUndefined();
   expect(Object.keys(done.detail.dobs).sort()).toEqual([CAP, KID].sort());
 });
+
+// Re-audit round 6 N2: the claim holds only for the ask as her accept read it (`detail->>asked_dob` / `age_on`). The
+// captain setting the SAME order again in that window re-binds her ask (her date as it is now): her claim must miss —
+// 409, her re-bound ask still waiting — never land on the re-bound ask with the old binding.
+test('the same order set again between her read and her claim re-binds her ask: her claim misses, the re-bound ask waits', async () => {
+  mk();
+  await run(setTieLineup, CAP, OLD);
+  const ask = pending(KID);
+  const before = ask.detail.asked_dob;
+  // tie_fit_asks calls of the accept: 1 its read, 2 the accepted asks (the re-set lands as it returns), 3 the claim
+  win.atAsks = { n: 2, fn: async () => {
+    (db.t('users').find((u: any) => u.id === KID) as any).dob = '1969-01-01'; // her date moved since her read
+    await run(setTieLineup, CAP, OLD); // the same order again: her ask re-bound to her date now
+  } };
+  const r = await run(answerTieFit, KID, {}, { id: M, askId: ask.id, action: 'accept' });
+  expect(r.statusCode).toBe(409);
+  expect(r.body.code).toBe('ASK_CLOSED');
+  const now = pending(KID);
+  expect(now?.id).toBe(ask.id);
+  expect(now.detail.asked_dob).not.toBe(before);
+  expect(now.detail.claim).toBeUndefined();
+  expect(lineup()).toEqual([]);
+});
+
+// SEC-W-3 root fix: an approved date-of-birth change that makes the order fail marks its waiting asks `stale`; one
+// marked between her read and her claim makes the claim miss too (never saved on the binding read before the mark).
+test('an ask marked stale (an approved change made the order fail) between her read and her claim: her claim misses, nothing saved', async () => {
+  mk();
+  await run(setTieLineup, CAP, OLD);
+  const ask = pending(KID);
+  win.atAsks = { n: 2, fn: async () => { ask.detail = { ...ask.detail, stale: new Date().toISOString() }; } };
+  const r = await run(answerTieFit, KID, {}, { id: M, askId: ask.id, action: 'accept' });
+  expect(r.statusCode).toBe(409);
+  expect(r.body.code).toBe('ASK_CLOSED');
+  expect(lineup()).toEqual([]);
+});

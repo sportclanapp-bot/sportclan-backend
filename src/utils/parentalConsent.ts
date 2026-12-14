@@ -19,7 +19,10 @@ export type ConsentStatus = 'none' | 'pending' | 'approved' | 'withdrawn' | 'dec
 export interface ConsentState {
   minor: boolean;
   status: ConsentStatus;
-  /** Minor and not approved (pending, none or withdrawn). */
+  /** Re-audit round 8 N3: 18 or over by the date, but turned 18 while on SportClan (a minor on their sign-up day), never
+   *  approved, and hasn't yet said so themself ("I'm 18 now", Parent approval) — the limits stay until they do. */
+  adultPending?: boolean;
+  /** Minor and not approved (pending, none or withdrawn) — or adultPending. */
   limited: boolean;
 }
 
@@ -51,10 +54,24 @@ export function isMinorDob(dob: unknown, now: Date = new Date()): boolean {
   return age != null && age < ADULT_AGE;
 }
 
-export function stateOf(dob: unknown, status: ConsentStatus, now: Date = new Date()): ConsentState {
-  const minor = isMinorDob(dob, now);
-  return { minor, status, limited: minor && status !== 'approved' };
+/** Re-audit round 8 N3: under 18 on the day the account was made (India's date) — so the limits applied to them on
+ *  SportClan. An unknown sign-up time: not (users.created_at is NOT NULL DEFAULT now()). */
+export function minorAtSignup(dob: unknown, createdAt: unknown): boolean {
+  if (typeof createdAt !== 'string' || !Number.isFinite(Date.parse(createdAt))) return false;
+  const age = ageOnDay(dob, indiaToday(new Date(createdAt)));
+  return age != null && age < ADULT_AGE;
 }
+
+/** PD-5 state. Re-audit round 8 N3: the limits never lift by the calendar alone. Worked out from the date on every read,
+ *  a limited minor's profile (404, like no account) appeared by itself on the 18th birthday — anyone polling it daily
+ *  read the birth date to the day. Now someone who turned 18 on SportClan stays limited until their own act — the
+ *  "I'm 18 now" step in Parent approval (logged, `adult_confirmed`), or a parent's approval while still a minor. */
+export function stateOf(dob: unknown, status: ConsentStatus, now: Date = new Date(), turned18?: { createdAt: unknown; confirmed: boolean }): ConsentState {
+  const minor = isMinorDob(dob, now);
+  const adultPending = !minor && !!turned18 && status !== 'approved' && !turned18.confirmed && minorAtSignup(dob, turned18.createdAt);
+  return { minor, status, adultPending, limited: (minor && status !== 'approved') || adultPending };
+}
+export const ADULT_CONFIRMED = 'adult_confirmed';
 
 const asStatus = (s: unknown): ConsentStatus => (s === 'pending' || s === 'approved' || s === 'withdrawn' || s === 'declined' ? s : 'none');
 
@@ -71,14 +88,16 @@ export const noTable = (e: { code?: string } | null | undefined): boolean => e?.
 export async function consentState(userId: string, now: Date = new Date()): Promise<ConsentState> {
   const hit = cache.get(userId);
   if (hit && now.getTime() - hit.at < CACHE_MS) return hit.state;
-  const { data: u } = await supabase.from('users').select('dob').eq('id', userId).maybeSingle();
+  // round 8 N3: the same reads whatever the date says (the consent row and the "I'm 18 now" log, always)
+  const [{ data: u }, { data: row, error }, { data: ev, error: evErr }] = await Promise.all([
+    supabase.from('users').select('dob, created_at').eq('id', userId).maybeSingle(),
+    supabase.from('parental_consents').select('status').eq('child_id', userId).maybeSingle(),
+    supabase.from('parental_consent_events').select('child_id').eq('child_id', userId).eq('action', ADULT_CONFIRMED).limit(1),
+  ]);
   const dob = (u as { dob?: string | null } | null)?.dob ?? null;
-  let status: ConsentStatus = 'none';
-  if (isMinorDob(dob, now)) {
-    const { data: row, error } = await supabase.from('parental_consents').select('status').eq('child_id', userId).maybeSingle();
-    if (!error || noTable(error)) status = asStatus((row as { status?: string } | null)?.status);
-  }
-  const state = stateOf(dob, status, now);
+  const status: ConsentStatus = !error || noTable(error) ? asStatus((row as { status?: string } | null)?.status) : 'none';
+  const confirmed = !evErr && ((ev ?? []) as unknown[]).length > 0; // a failed read: not confirmed (the limits stay)
+  const state = stateOf(dob, status, now, { createdAt: (u as { created_at?: string | null } | null)?.created_at ?? null, confirmed });
   cache.set(userId, { at: now.getTime(), state });
   if (cache.size > 50_000) cache.clear();
   return state;
@@ -93,19 +112,27 @@ export async function limitedAmong(ids: string[], now: Date = new Date()): Promi
   // a failed read found no minors).
   for (let i = 0; i < uniq.length; i += IN_CHUNK) {
     const part = uniq.slice(i, i + IN_CHUNK);
-    const { data: users, error: usersErr } = await supabase.from('users').select('id, dob').in('id', part);
+    // Re-audit round 8 N3: the same three reads, together, whatever anyone's date says — the consents were read only
+    // for minors, so a visible (approved) minor cost one more read than an adult: "under 18" by response time.
+    const [{ data: users, error: usersErr }, { data: rows, error }, { data: evs, error: evErr }] = await Promise.all([
+      supabase.from('users').select('id, dob, created_at').in('id', part),
+      supabase.from('parental_consents').select('child_id, status').in('child_id', part),
+      supabase.from('parental_consent_events').select('child_id').in('child_id', part).eq('action', ADULT_CONFIRMED),
+    ]);
     // Audit N3: a failed read is not "no minors" — throw (as selectAllIn does); the caller answers 500, nothing made.
     if (usersErr) throw new Error(`limitedAmong: users read failed (${(usersErr as { code?: string }).code ?? 'error'})`);
-    const minors = ((users ?? []) as Array<{ id: string; dob?: string | null }>).filter((u) => isMinorDob(u.dob, now)).map((u) => u.id);
-    if (minors.length === 0) continue;
-    const { data: rows, error } = await supabase.from('parental_consents').select('child_id, status').in('child_id', minors);
-    const approved = new Set(error ? [] : ((rows ?? []) as Array<{ child_id: string; status: string }>).filter((r) => r.status === 'approved').map((r) => r.child_id));
-    for (const id of minors) if (!approved.has(id)) out.add(id);
+    const status = new Map((error ? [] : (rows ?? []) as Array<{ child_id: string; status: string }>).map((r) => [r.child_id, asStatus(r.status)]));
+    const confirmed = new Set(evErr ? [] : ((evs ?? []) as Array<{ child_id: string }>).map((r) => r.child_id)); // failed: none (limits stay)
+    for (const u of (users ?? []) as Array<{ id: string; dob?: string | null; created_at?: string | null }>) {
+      if (stateOf(u.dob, status.get(u.id) ?? 'none', now, { createdAt: u.created_at ?? null, confirmed: confirmed.has(u.id) }).limited) out.add(u.id);
+    }
   }
   return out;
 }
 
 export function limitedBody(state: ConsentState) {
+  // round 8 N3: 18 now — the limits lift when they say so themself
+  if (state.adultPending) return { error: 'You’re 18 now — confirm it in Settings → Parent approval to lift the limits.', code: 'ADULT_CONFIRM_NEEDED' };
   if (state.status === 'withdrawn') return { error: 'Your parent has withdrawn their approval, so this account is locked.', code: 'PARENT_WITHDREW' };
   // SEC-W-6: a declined request — the same code as no approval yet (the app opens Parent approval), its own words
   if (state.status === 'declined') return { error: 'That number declined your request. Ask another parent or guardian: open Settings → Parent approval.', code: 'PARENT_APPROVAL_NEEDED' };

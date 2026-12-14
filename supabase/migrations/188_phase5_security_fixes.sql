@@ -38,8 +38,10 @@ BEGIN
 END $$;
 ALTER TABLE public.parental_consents ADD CONSTRAINT parental_consents_status_check
   CHECK (status IN ('pending', 'approved', 'withdrawn', 'declined'));
+-- Re-audit round 8 N3: 'adult_confirmed' — someone who turned 18 on SportClan lifts the limits themself ("I'm 18 now");
+-- the limits never lift by the calendar alone (a profile appearing on the 18th birthday told the date).
 ALTER TABLE public.parental_consent_events ADD CONSTRAINT parental_consent_events_action_check
-  CHECK (action IN ('requested', 'approved', 'withdrawn', 'declined'));
+  CHECK (action IN ('requested', 'approved', 'withdrawn', 'declined', 'adult_confirmed'));
 
 -- SEC-W-1 (S-2): an organiser who doesn't run a team no longer adds accounts to it in bulk — each is a join
 -- request the captain / co-captain approves, marked with who suggested it (null = the player asked themselves).

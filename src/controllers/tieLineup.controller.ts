@@ -30,6 +30,7 @@
  */
 import { deleteMatching } from '../utils/softDelete';
 import { Request, Response } from 'express';
+import { randomUUID } from 'crypto';
 import { supabase } from '../utils/supabase';
 import { isUuid } from '../utils/uuid';
 import { isTournamentOrganiser } from '../utils/tournamentAuth';
@@ -254,7 +255,7 @@ export async function setTieLineup(req: Request, res: Response) {
     // or not on the profile) isn't checked by the setter: that player confirms the pairing themselves (tie_fit_asks) —
     // the setter sees the same words whatever the ages, nothing is saved until they confirm, and their confirm replays
     // this order with them as the one acting (the pair's check is theirs; its refusal goes to them alone).
-    const fit = (req as { internal?: { fitActor?: string; fitAsk?: string; fitAgeOn?: string; fitDobs?: Record<string, string | null> } }).internal ?? {};
+    const fit = (req as { internal?: { fitActor?: string; fitAsk?: string; fitAgeOn?: string; fitDobs?: Record<string, string | null>; fitClaim?: string; fitDetail?: Record<string, unknown> | null } }).internal ?? {};
     const actor = fit.fitActor ?? userId;
     // SEC-W-3e (re-audit round 3 G1): replayed from a confirm, the ages are taken on the day the order was set (waiting
     // for someone's birthday and trying again gives nothing new)
@@ -313,9 +314,17 @@ export async function setTieLineup(req: Request, res: Response) {
     // F-1c (the tie's analogue, round-4 class sweep): replayed from a confirm, its ask is claimed by compare-and-set
     // before anything is written — an order set again meanwhile (which cancels the waiting asks) wins; this replay
     // writes nothing (it used to cancel the new order's asks and save the old order over it)
+    // F-1d (re-audit round 5 N1): the claim is marked (`detail.claim`) until the confirm is done, and holds only for the
+    // ask as her accept read it (not re-bound by the setter meanwhile)
     if (fit.fitAsk) {
-      const { data: claimed } = await supabase.from('tie_fit_asks').update({ status: 'accepted', decided_at: new Date().toISOString() }).eq('id', fit.fitAsk).eq('status', 'pending').select('id');
+      let q = supabase.from('tie_fit_asks').update({ status: 'accepted', decided_at: new Date().toISOString(), detail: { ...(fit.fitDetail ?? {}), claim: fit.fitClaim ?? null } }).eq('id', fit.fitAsk).eq('status', 'pending');
+      for (const k of ['asked_dob', 'age_on']) { const v = fit.fitDetail?.[k]; q = typeof v === 'string' ? q.eq(`detail->>${k}`, v) : q.is(`detail->>${k}`, null); }
+      const { data: claimed } = await q.select('id');
       if (!((claimed ?? []) as unknown[]).length) return res.status(409).json({ error: 'This request was already answered, or the order was set again.', code: 'ASK_CLOSED' });
+    } else {
+      // F-1d: the setter's own set wins over a confirm of an earlier order still going through — its claim is over
+      // (that replay writes nothing if it hasn't yet; if it already wrote, it puts this order back: `crossed`)
+      await crossClaims(id, side, userId, request);
     }
     // SEC-W-3g (re-audit round 5 G1): replayed from a confirm, nobody is asked afresh and no ask is bound again. A
     // replay is the setter's order run on someone else's confirm, not a new act of the setter — it used to ask any
@@ -351,6 +360,8 @@ export async function setTieLineup(req: Request, res: Response) {
       return res.json({ ok: true, saved: false, confirm_fit: true, waiting_for: [...toAsk.keys()],
         notice: `Sent — ${listWords(who)} ${who.length > 1 ? 'confirm' : 'confirms'} they fit ${listWords(labels)} themselves. The order is saved once they have.` });
     }
+    // F-1d: a set of the setter's since this replay's claim wins — nothing is written
+    if (fit.fitAsk && !(await claimHolds(fit.fitAsk, fit.fitClaim))) return res.status(409).json({ error: 'This request was already answered, or the order was set again.', code: 'ASK_CLOSED' });
     // SEC-W-3d: a waiting confirm of another order for this side is over (the one being confirmed now is closed by its answer)
     {
       let q = supabase.from('tie_fit_asks').update({ status: 'cancelled', decided_at: new Date().toISOString() }).eq('match_id', id).eq('side', side).eq('status', 'pending');
@@ -385,6 +396,25 @@ export async function setTieLineup(req: Request, res: Response) {
   }
 }
 
+/** F-1d: a confirm's claim on its ask still holds (no set of the setter's crossed it). */
+async function claimHolds(askId: string, claim: string | undefined): Promise<boolean> {
+  if (!claim) return false;
+  const { data, error } = await supabase.from('tie_fit_asks').select('id').eq('id', askId).eq('status', 'accepted').eq('detail->>claim', claim).maybeSingle();
+  if (error) throw new Error('claimHolds: read failed');
+  return !!data;
+}
+/** F-1d: the setter's set ends every confirm of this side still going through (claimed, not done) — each keeps the
+ *  order that crossed it, so a confirm that already wrote its older order puts this one back. */
+async function crossClaims(matchId: string, side: Side, by: string, request: Record<string, unknown>): Promise<void> {
+  const { data, error } = await supabase.from('tie_fit_asks').select('id, detail').eq('match_id', matchId).eq('side', side).eq('status', 'accepted');
+  if (error) throw new Error('crossClaims: read failed');
+  for (const a of (data ?? []) as Array<{ id: string; detail: Record<string, unknown> | null }>) {
+    const claim = a.detail?.claim;
+    if (typeof claim !== 'string') continue;
+    await supabase.from('tie_fit_asks').update({ status: 'cancelled', decided_at: new Date().toISOString(), detail: { ...(a.detail ?? {}), crossed: { by, request } } })
+      .eq('id', a.id).eq('status', 'accepted').eq('detail->>claim', claim);
+  }
+}
 /** SEC-W-3e: an ask's day ("2026-06-14") as a date, or null. */
 const ageDayOf = (d: unknown): Date | null => (typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) ? new Date(`${d}T00:00:00Z`) : null);
 /** "a", "a and b", "a, b and c". */
@@ -486,17 +516,35 @@ export async function answerTieFit(req: Request, res: Response) {
       return res.status(409).json({ error: 'This order can’t be checked now — ask whoever set it to set it again.', code: 'LINEUP_CHANGED' });
     }
     const body = Object.fromEntries(Object.entries(ask.request ?? {}).filter(([, v]) => v != null));
-    const r = await invokeController<{ ok?: boolean; confirm_fit?: boolean; error?: string }>(setTieLineup, { userId: ask.asked_by, params: { id }, body, internal: { fitActor: userId, fitAsk: ask.id, fitAgeOn: ask.detail.age_on, fitDobs: Object.fromEntries(snap) } });
+    const claim = randomUUID(); // F-1d: this confirm's claim on its ask
+    const r = await invokeController<{ ok?: boolean; confirm_fit?: boolean; error?: string }>(setTieLineup, { userId: ask.asked_by, params: { id }, body, internal: { fitActor: userId, fitAsk: ask.id, fitAgeOn: ask.detail.age_on, fitDobs: Object.fromEntries(snap), fitClaim: claim, fitDetail: ask.detail } });
     if (r.status !== 200) {
       // a write that failed after the replay claimed the ask: it waits again (F-1c), so she can try again
-      if (r.status >= 500) await supabase.from('tie_fit_asks').update({ status: 'pending', decided_at: null }).eq('id', ask.id).eq('status', 'accepted');
+      if (r.status >= 500) await supabase.from('tie_fit_asks').update({ status: 'pending', decided_at: null, detail: ask.detail }).eq('id', ask.id).eq('status', 'accepted').eq('detail->>claim', claim);
       return res.status(r.status).json(r.body); // their own check: the reason to them alone, the ask stays
     }
     // their consent holds for this order while their partners' birth dates — and their own (SEC-W-3e) — are the ones
     // this check ran on (SEC-W-3f: the same read, not a later one)
     const dobs = Object.fromEntries([...partners, userId].map((p) => [p, dobPrint(id, p, snap.get(p) ?? null)]));
-    await supabase.from('tie_fit_asks').update({ status: 'accepted', decided_at: now, detail: { ...(ask.detail ?? {}), dobs } }).eq('id', ask.id).eq('status', 'accepted'); // claimed by the replay (F-1c)
     const saved = !r.body?.confirm_fit;
+    // F-1d (re-audit round 5 N1): done by compare-and-set on the claim. The setter set an order while this confirm went
+    // through (it ended the claim): his newer order stands — one this confirm already saved over is put back (his set
+    // again, as he sent it) — and he is told to look, never "Order saved"; her confirm is over, like an order set first.
+    const { data: done } = await supabase.from('tie_fit_asks').update({ status: 'accepted', decided_at: now, detail: { ...(ask.detail ?? {}), dobs } }).eq('id', ask.id).eq('status', 'accepted').eq('detail->>claim', claim).select('id');
+    if (!((done ?? []) as unknown[]).length) {
+      const { data: gone } = await supabase.from('tie_fit_asks').select('detail').eq('id', ask.id).maybeSingle();
+      const crossed = ((gone as { detail?: { crossed?: { by?: unknown; request?: unknown } } | null } | null)?.detail?.crossed) ?? null;
+      if (saved && crossed && typeof crossed.by === 'string' && crossed.request && typeof crossed.request === 'object') {
+        const again = Object.fromEntries(Object.entries(crossed.request as Record<string, unknown>).filter(([, v]) => v != null));
+        await invokeController(setTieLineup, { userId: crossed.by, params: { id }, body: again });
+        try {
+          const { data: me } = await supabase.from('users').select('name, username').eq('id', userId).maybeSingle();
+          const who = (me as { name?: string | null; username?: string | null } | null)?.name || (me as { username?: string | null } | null)?.username || 'A player';
+          await notifyUsers([crossed.by], { type: 'tie_lineup', title: 'Check the order', body: `${who}’s confirm of the earlier order crossed your change — check the order is the one you want.`, data: { matchId: id } }, { actorId: userId });
+        } catch { /* best effort */ }
+      }
+      return res.status(409).json({ error: 'This request was already answered, or the order was set again.', code: 'ASK_CLOSED' });
+    }
     if (saved) {
       try {
         const { data: me } = await supabase.from('users').select('name, username').eq('id', userId).maybeSingle();

@@ -45,49 +45,55 @@ export function pasteLines(text: unknown): Array<{ n: number; raw: string; field
     .filter((l) => l.raw.length > 0);
 }
 
-type Line = { /** SEC-W-8: the captain is asked (an entry invitation) — someone other than the organiser */ invite?: boolean; /** SEC-W-2: internal — the account found (never sent; `player` / `captain` / `players` say only what may be shown) */ _ids?: string[]; _known?: boolean; on_sportclan?: boolean; n: number; raw: string; status: string; error?: string; team_name?: string; players?: Array<{ id: string; name: string }>; entry_id?: string; short_name?: string | null; captain?: { id: string; name: string } | null; player?: { id: string; name: string } | null; phone?: string | null; team_id?: string | null };
+type Line = { /** SEC-W-8: the captain is asked (an entry invitation) — someone other than the organiser */ invite?: boolean; /** SEC-W-2: internal — the account found (never sent; `player` / `captain` / `players` say only what may be shown) */ _ids?: string[]; _known?: boolean; /** SEC-W-2b: an unknown account's request already waiting */ _waiting?: boolean; on_sportclan?: boolean; n: number; raw: string; status: string; error?: string; team_name?: string; players?: Array<{ id: string; name: string }>; entry_id?: string; short_name?: string | null; captain?: { id: string; name: string } | null; player?: { id: string; name: string } | null; phone?: string | null; team_id?: string | null };
 /**
  * Phase 5 security SEC-W-2 (S-3, Dipak 12 Dec 2026): the bulk previews were a phone → account (id + name) lookup at
  * any scale, ignoring "Who can find you", blocks and suspension. Now:
  *  - a number whose owner can't be found by this caller (Who can find you: No one; Followers and the caller doesn't
- *    follow them; a block either way; a suspended account) reads `not_findable` — "can't be added by phone, share the
- *    join link" — exactly like a number with no account: nothing says an account exists;
- *  - a findable account the caller doesn't already know (they follow each other either way, or share a team) shows
- *    only "on SportClan" (`on_sportclan: true`, no id, no name) until it is added.
+ *    follow them; a block either way; a suspended account) is simply not found — the same line, fields and words as a
+ *    number with no account ("not on SportClan yet"): nothing says an account exists (SEC-W-2b, audit B2: it used to
+ *    read `not_findable`, which told the two apart — an existence and "blocked me" oracle);
+ *  - a findable account the caller doesn't already know shows only "on SportClan" (`on_sportclan: true`, no id, no
+ *    name) until it is added, and any refusal of it is one neutral line with no reason (CANT_ADD);
+ *  - "already know" = the caller follows them, or they share a team (SEC-W-2b: someone who follows the caller is not
+ *    someone the caller knows).
  * No cap on lines (Dipak's no-caps rule).
  */
-export const NOT_FINDABLE = 'Can’t be added by phone — share the join link.';
+export const CANT_ADD = 'Can’t be added — share the join link.';
 type Found = { id: string; name: string; known: boolean };
-async function usersByPhone(phones: string[], callerId: string): Promise<{ found: Map<string, Found>; hidden: Set<string> }> {
+async function usersByPhone(phones: string[], callerId: string): Promise<{ found: Map<string, Found> }> {
   const rows = (await selectAllIn(phones, (c, f, to) => supabase.from('users').select('id, name, phone, discoverability, suspended_at').in('phone', c).is('deleted_at', null).order('id').range(f, to))) as Array<{ id: string; name: string | null; phone: string; discoverability?: string | null; suspended_at?: string | null }>;
   const ids = [...new Set(rows.map((r) => r.id).filter((id) => id !== callerId))];
-  const [iFollow, followMe, blocked, myTeams] = ids.length ? await Promise.all([
+  const [iFollow, blocked, myTeams] = ids.length ? await Promise.all([
     selectAllIn<{ following_id: string }>(ids, (c, f, to) => supabase.from('follow_relationships').select('following_id').eq('follower_id', callerId).in('following_id', c).order('following_id').range(f, to)).then((r) => new Set(r.map((x) => x.following_id))),
-    selectAllIn<{ follower_id: string }>(ids, (c, f, to) => supabase.from('follow_relationships').select('follower_id').eq('following_id', callerId).in('follower_id', c).order('follower_id').range(f, to)).then((r) => new Set(r.map((x) => x.follower_id))),
     blockedUserIds(callerId),
     supabase.from('team_members').select('team_id').eq('user_id', callerId).then(({ data }) => [...new Set(((data ?? []) as Array<{ team_id: string }>).map((m) => m.team_id))]),
-  ]) : [new Set<string>(), new Set<string>(), new Set<string>(), [] as string[]];
+  ]) : [new Set<string>(), new Set<string>(), [] as string[]];
   const mates = new Set<string>();
   for (let i = 0; i < myTeams.length && ids.length; i += IN_CHUNK) {
     const teams = myTeams.slice(i, i + IN_CHUNK);
     const r = await selectAllIn<{ user_id: string }>(ids, (c, f, to) => supabase.from('team_members').select('user_id').in('team_id', teams).in('user_id', c).order('user_id').range(f, to));
     for (const m of r) mates.add(m.user_id);
   }
-  const found = new Map<string, Found>(); const hidden = new Set<string>();
+  const found = new Map<string, Found>();
   for (const r of rows) {
     const self = r.id === callerId;
     const d = r.discoverability ?? 'everyone';
     const findable = self || (!blocked.has(r.id) && !r.suspended_at && d !== 'nobody' && (d !== 'followers' || iFollow.has(r.id)));
-    if (!findable) { hidden.add(r.phone); continue; }
-    found.set(r.phone, { id: r.id, name: r.name ?? 'Player', known: self || iFollow.has(r.id) || followMe.has(r.id) || mates.has(r.id) });
+    if (!findable) continue; // SEC-W-2b: not found — exactly as a number with no account
+    found.set(r.phone, { id: r.id, name: r.name ?? 'Player', known: self || iFollow.has(r.id) || mates.has(r.id) });
   }
-  return { found, hidden };
+  return { found };
 }
-/** SEC-W-2: what a line may show — an account the caller doesn't know is "on SportClan" only (no id, no name). */
+/** SEC-W-2b: an unknown account's line that isn't going ahead — every reason reads the same. */
+const REFUSED = new Set(['error', 'refused', 'already_member', 'already_entered']);
+/** SEC-W-2: what a line may show — an account the caller doesn't know is "on SportClan" only (no id, no name), and
+ *  (SEC-W-2b) any refusal of it is one neutral line: no reason (a limited minor, another team, …), no team named. */
 function shown(lines: Line[]): Line[] {
-  return lines.map(({ _ids, _known, ...l }) => {
-    void _ids;
+  return lines.map(({ _ids, _known, _waiting, ...l }) => {
+    void _ids; void _waiting;
     if (_known !== false || l.status === 'added') return l;
+    if (REFUSED.has(l.status)) return { n: l.n, raw: l.raw, status: 'error', error: CANT_ADD, team_name: l.team_name, on_sportclan: true };
     return { ...l, on_sportclan: true, ...('player' in l ? { player: null } : {}), ...('captain' in l ? { captain: null } : {}), ...('players' in l ? { players: undefined } : {}) };
   });
 }
@@ -105,7 +111,7 @@ export async function bulkTeams(req: Request, res: Response) {
     if (!lines.length) return res.status(400).json({ error: 'Paste one team a line: name, short name, captain’s phone.', code: 'NOTHING_PASTED' });
     const out: Line[] = [];
     const phones = lines.map((l) => normalizePhone(l.fields[2] ?? '')).filter((p): p is string => !!p);
-    const { found, hidden } = await usersByPhone([...new Set(phones)], userId);
+    const { found } = await usersByPhone([...new Set(phones)], userId);
     const seen = new Set<string>();
     const { data: entered } = await supabase.from('tournament_entries').select('team_id, team:teams!team_id(name, short_name)').eq('tournament_id', id).in('status', ['pending', 'approved', 'waitlisted']);
     const enteredRows = (entered ?? []) as Array<{ team_id: string; team: { name?: string; short_name?: string | null } | null }>;
@@ -130,11 +136,10 @@ export async function bulkTeams(req: Request, res: Response) {
       if (enteredNames.has(key)) { out.push({ n: l.n, raw: l.raw, status: 'already_entered', team_name: name.value }); continue; }
       const sk = short.value ? short.value.toLowerCase() : null;
       const cap = found.get(phone) ?? null;
-      if (hidden.has(phone)) { out.push({ n: l.n, raw: l.raw, status: 'not_findable', error: NOT_FINDABLE, team_name: name.value, phone }); continue; } // SEC-W-2
       // a new team's short name (it is chosen now) mustn't be one already used here; not found by phone: as before
       const shortTaken = () => (sk && shortsTaken.has(sk) ? { n: l.n, raw: l.raw, status: 'error', error: `The short name ${short.value} is already ${possessive(shortsTaken.get(sk)!)} here — pick another.`, team_name: name.value } : null);
       if (!cap) { const st = shortTaken(); if (st) { out.push(st); continue; } if (sk) shortsTaken.set(sk, name.value!); out.push({ n: l.n, raw: l.raw, status: 'not_on_sportclan', team_name: name.value, phone }); continue; }
-      if (playsFor.has(cap.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: `The captain already plays for ${playsFor.get(cap.id)} in this tournament.`, team_name: name.value }); continue; }
+      if (playsFor.has(cap.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: `The captain already plays for ${playsFor.get(cap.id)} in this tournament.`, team_name: name.value, _known: cap.known }); continue; }
       // the captain's own team of that name in this sport, else a new one
       const { data: own } = await supabase.from('team_members').select('team_id, role, team:teams!team_id(id, name, sport_id, deleted_at, short_name)').eq('user_id', cap.id).in('role', ['captain', 'vice_captain']);
       const mine = ((own ?? []) as Array<{ team_id: string; team: { name?: string; sport_id?: string; deleted_at?: string | null; short_name?: string | null } | null }>)
@@ -163,7 +168,7 @@ export async function bulkTeams(req: Request, res: Response) {
         : await (async () => { const x = await createInvite({ kind: 'entry', tournamentId: id, userId: l.captain!.id, invitedBy: userId, teamName: l.team_name ?? null, shortName: l.short_name ?? null,
           title: 'Tournament entry invitation', body: `${by?.name ?? 'An organiser'} invites you to enter a team, ${l.team_name ?? 'your team'}, in ${t.name ?? 'a tournament'}. Accept or decline under Invitations.` }); return { status: x.status, body: x.body as { invited?: boolean; error?: string } }; })();
       if (r.status === 200 && (r.body as { entry?: unknown })?.entry) { l.status = 'added'; l.team_id = l.team_id ?? null; added++; continue; } // the organiser runs that team too
-      if (r.status !== 200 || !r.body?.invited) { l.status = 'refused'; l.error = l._known === false ? 'Couldn’t be invited — check the line and try again.' : (r.body as { error?: string })?.error ?? 'Not invited.'; continue; }
+      if (r.status !== 200 || !r.body?.invited) { l.status = 'refused'; l.error = (r.body as { error?: string })?.error ?? 'Not invited.'; continue; } // shown(): an unknown captain's reads CANT_ADD
       l.status = 'invited'; invited++;
     }
     for (const l of out.filter((x) => !x.invite && (x.status === 'new_team' || x.status === 'existing_team'))) {
@@ -205,7 +210,7 @@ export async function bulkPlayers(req: Request, res: Response) {
     const lines = pasteLines(req.body?.text);
     if (!lines.length) return res.status(400).json({ error: 'Paste one player a line: name, phone.', code: 'NOTHING_PASTED' });
     const phones = lines.map((l) => normalizePhone(l.fields[1] ?? '')).filter((p): p is string => !!p);
-    const { found, hidden } = await usersByPhone([...new Set(phones)], userId);
+    const { found } = await usersByPhone([...new Set(phones)], userId);
     const { data: mem } = await supabase.from('team_members').select('user_id').eq('team_id', teamId);
     const members = new Set(((mem ?? []) as Array<{ user_id: string }>).map((m) => m.user_id));
     // a player on another team in the same tournament can't join this one (SC-240)
@@ -242,7 +247,6 @@ export async function bulkPlayers(req: Request, res: Response) {
       if (!phone) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'The phone number is missing or isn’t one.' }); continue; }
       if (seen.has(phone)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: 'This phone is in the list twice.' }); continue; }
       seen.add(phone);
-      if (hidden.has(phone)) { out.push({ n: l.n, raw: l.raw, status: 'not_findable', error: NOT_FINDABLE, phone, team_name: nameIn || undefined }); continue; } // SEC-W-2
       const f = found.get(phone) ?? null;
       if (!f) { out.push({ n: l.n, raw: l.raw, status: 'not_on_sportclan', phone, team_name: nameIn || undefined }); continue; }
       const u = { id: f.id, name: f.name };
@@ -255,7 +259,9 @@ export async function bulkPlayers(req: Request, res: Response) {
       if (otherMembers.has(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: `Plays for ${otherMembers.get(u.id)} in the same tournament.`, player: u, ...k }); continue; }
       // Phase 5 security SEC-W-1 (S-2): an organiser who doesn't run the team no longer adds accounts to it — each
       // becomes a request its captain / co-captain approves (typed guest names elsewhere are unchanged).
-      if (!manager && pendingAsk.has(u.id)) { out.push({ n: l.n, raw: l.raw, status: 'already_requested', player: u, ...k }); continue; }
+      // SEC-W-2b: for an unknown account "already waiting" would say they (or someone) asked to join — it reads as a
+      // fresh request (and, applied, sends nothing twice)
+      if (!manager && pendingAsk.has(u.id)) { out.push({ n: l.n, raw: l.raw, status: f.known ? 'already_requested' : 'request', player: u, ...k, ...(f.known ? {} : { _waiting: true }) }); continue; }
       out.push({ n: l.n, raw: l.raw, status: manager ? 'add' : 'request', player: u, ...k });
     }
     // SEC-W-1: a private team's join code only to the people who run it
@@ -271,6 +277,7 @@ export async function bulkPlayers(req: Request, res: Response) {
     const asked: string[] = [];
     for (const l of out.filter((x) => x.status === 'request')) {
       const pid = l.player!.id;
+      if (l._waiting) { l.status = 'requested'; requested++; continue; } // SEC-W-2b: already waiting — nothing sent twice
       const { data: prior } = await supabase.from('team_join_requests').select('id, status').eq('team_id', teamId).eq('user_id', pid).maybeSingle();
       const now = new Date().toISOString();
       const { error } = prior
@@ -324,7 +331,7 @@ export async function bulkEntries(req: Request, res: Response) {
     const { data: codeRow } = await supabase.from('tournaments').select('entry_code').eq('id', id).maybeSingle();
     const code = (codeRow as { entry_code?: string | null } | null)?.entry_code ?? null;
     const phones = lines.flatMap((l) => [l.fields[1], pair ? l.fields[3] : undefined]).map((f) => normalizePhone(f ?? '')).filter((p): p is string => !!p);
-    const { found, hidden } = await usersByPhone([...new Set(phones)], userId);
+    const { found } = await usersByPhone([...new Set(phones)], userId);
     const { count: approvedNow } = await supabase.from('tournament_entries').select('id', { count: 'exact', head: true }).eq('tournament_id', id).eq('status', 'approved');
     let room = t.max_teams ? t.max_teams - (approvedNow ?? 0) : Number.POSITIVE_INFINITY;
     const inEvent = await enteredPlayers(id);
@@ -341,7 +348,6 @@ export async function bulkEntries(req: Request, res: Response) {
       const twice = (ph as string[]).find((p) => seen.has(p));
       if (twice) { out.push({ n: l.n, raw: l.raw, status: 'error', error: twice === ph[0] ? 'This player is in the list twice.' : 'The partner is in the list twice.', team_name: typed }); continue; }
       (ph as string[]).forEach((p) => seen.add(p));
-      if ((ph as string[]).some((p) => hidden.has(p))) { out.push({ n: l.n, raw: l.raw, status: 'not_findable', error: NOT_FINDABLE, team_name: typed, phone: (ph as string[]).find((p) => hidden.has(p)) ?? null }); continue; } // SEC-W-2
       const users = (ph as string[]).map((p) => found.get(p) ?? null);
       if (users.some((u) => !u)) {
         const missing = users.map((u, i) => (u ? null : names[i]?.trim() || (ph[i] as string))).filter(Boolean) as string[];
@@ -373,7 +379,7 @@ export async function bulkEntries(req: Request, res: Response) {
     let added = 0;
     for (const l of out.filter((x) => x.status === 'add')) {
       const r = await invokeController<{ entry?: { id?: string }; error?: string }>(addPlayersEntry, { userId, params: { id }, body: { user_ids: l.players!.map((p) => p.id) } });
-      if (r.status !== 200) { l.status = 'refused'; l.error = l._known === false ? 'Couldn’t be added — check the line and try again.' : (r.body as { error?: string })?.error ?? 'Not added.'; continue; } // SEC-W-2: no account name
+      if (r.status !== 200) { l.status = 'refused'; l.error = (r.body as { error?: string })?.error ?? 'Not added.'; continue; } // SEC-W-2b: shown() makes an unknown account's CANT_ADD
       l.status = 'added'; l.entry_id = (r.body as { entry?: { id?: string } }).entry?.id; added++;
       if (l._known === false) l.team_name = entryTeamName((l.players ?? []).map((p) => p.name)); // SEC-W-2: named once added
     }

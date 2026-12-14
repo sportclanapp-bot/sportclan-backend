@@ -76,7 +76,7 @@ async function latePlayers(req: Request, res: Response, id: string, userId: stri
   const pt = await loadPairTournament(id);
   if (!pt) return res.status(404).json({ error: 'Tournament not found' });
   // the players first: ones who can't enter change nothing
-  const bad = await playersRefusal(pt, ids, { asOrganiser: true, organiser: userId, actor: userId, late: true });
+  const bad = await playersRefusal(pt, ids, { asOrganiser: true, organiser: userId, actor: userId, late: true, viewer: userId });
   if (bad && isConfirmFit(bad)) {
     // SEC-W-3b (audit B1): a private birth date isn't the organiser's to read — those players confirm they fit first
     const notAsked = await askToConfirmFit(pt, bad.body.confirm_user_ids ?? [], userId, undefined, bad.body.confirm_pair ?? null); // SEC-W-3c: this pair

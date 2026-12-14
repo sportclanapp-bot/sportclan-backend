@@ -373,7 +373,7 @@ export async function bulkEntries(req: Request, res: Response) {
       // re-audit F-2: in an age-limited event an account the organiser doesn't know confirms they fit themselves —
       // the line reads `confirm` whatever its profile shows about the birth date (confirm vs add told that setting)
       const askFit = ageLimited ? users.filter((u) => !u!.known).map((u) => u!.id) : [];
-      const bad = await playersRefusal(t, ids, { asOrganiser: true, organiser: userId, entered: inEvent, allowFull: true, askFit });
+      const bad = await playersRefusal(t, ids, { asOrganiser: true, organiser: userId, entered: inEvent, allowFull: true, askFit, viewer: userId });
       // the same player / pair already in is no error (pasting the list again adds nothing twice); a pair with one player
       // already in another entry is (playersRefusal names who)
       const inIt = ids.map((pid) => inEvent.get(pid)?.entry_id ?? null);

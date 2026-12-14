@@ -26,6 +26,7 @@ import { selectAllIn } from '../utils/selectAll';
 import { acceptSquadInvite } from './squads.controller';
 import { addPlayersEntry } from './pairEntries.controller';
 import { lockEligibility, fitConfirmed, recordFit } from '../utils/eligibilityLock';
+import { dobPrivacyFor } from '../utils/privateAttrs'; // re-audit round 9 N7
 import { settingsOf, entryCategory, categoryProblem, ageReferenceDate, type CategoryPlayer } from '../utils/tournamentSettings';
 
 const KIND_WORDS: Record<string, string> = { entry: 'tournament entry', official: 'official role', organiser: 'co-organiser role', squad: 'squad place', eligibility: 'request to confirm they fit' };
@@ -145,7 +146,7 @@ async function confirmFit(inv: Invite, userId: string): Promise<{ status: number
     const { data: p } = await supabase.from('users').select('id, name, username, gender, dob, show_dob').eq('id', other).maybeSingle();
     const o = p as { name?: string | null; username?: string | null; gender?: string | null; dob?: string | null; show_dob?: boolean | null } | null;
     if (!o) return { status: 409, body: { error: 'That pair isn’t possible any more.', code: 'INVITE_CLOSED' } };
-    const priv = o.show_dob !== true;
+    const priv = (await dobPrivacyFor([userId, inv.invited_by], [other]))(o); // re-audit round 9 N7: toward her and the asker
     snap.set(other, o.dob ?? null);
     players.push({ name: o.name || o.username || 'Your partner', gender: o.gender ?? null, dob: o.dob ?? null, dobPrivate: priv, ageUnchecked: priv && !(await fitConfirmed(inv.tournament_id, [other], pair, dobOf)).has(other) });
   }

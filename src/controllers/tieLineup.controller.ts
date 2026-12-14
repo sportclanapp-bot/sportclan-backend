@@ -43,7 +43,7 @@ import { ageOn } from '../utils/tournamentSettings';
 import { notifyUsers } from '../utils/notify';
 import { invokeController } from '../utils/invokeController';
 import { selectAll } from '../utils/selectAll';
-import { dobPrint } from '../utils/eligibilityLock';
+import { dobPrint, dobPrivacyFor } from '../utils/privateAttrs'; // re-audit round 9 N7
 import { matchSideLabels, matchSideTexts, sideTexts, UNNAMED_SIDE } from '../utils/matchNames';
 import { shortLineupRefusal } from '../utils/walkoverRules';
 import { fewestPlayersFor, tieOrderNeeds } from './squads.controller';
@@ -331,6 +331,8 @@ export async function setTieLineup(req: Request, res: Response) {
       for (const [u, d] of Object.entries(fit.fitDobs ?? {})) { const x = user.get(u); if (x) user.set(u, { ...x, dob: d }); }
       dobOf = (u) => user.get(u)?.dob ?? null;
       const confirmed = tieFitConfirmed(id, accepted, dobOf);
+      // re-audit round 9 N7: whose date is private toward the setter — decided in the one private-attribute module
+      const privTo = await dobPrivacyFor([userId, actor], [...user.keys()]);
       // N4: a put-back decides on the crossing set's own snapshot (the dates his set read), like a replay on its set's
       const snapped = (fit.fitActor ? fit.fitDetail?.set_ages : fit.putBack ? fit.putBack.set_ages : null) as Record<string, unknown> | null | undefined;
       const atSet = (u: string): number | null => (snapped && typeof snapped[u] === 'number' && Number.isFinite(snapped[u]) ? snapped[u] as number : null);
@@ -346,7 +348,7 @@ export async function setTieLineup(req: Request, res: Response) {
         // acting, the dates the setter's set read (its snapshot), and players who confirmed this order (bound to theirs)
         const readable = (u: string, i: number) => (fit.putBack ? atSet(u) != null : u === actor || (fit.fitActor
           ? (atSet(u) != null || (!!pair[i]?.dob && confirmed.has(u)))
-          : (!!pair[i]?.dob && pair[i]?.show_dob === true)));
+          : (!!pair[i]?.dob && !privTo(pair[i]))));
         const unread = ids2.filter((u, i) => !readable(u, i));
         if (!fit.fitActor && !fit.putBack) for (const u of ids2) { const a = !unread.includes(u) && dobOf(u) ? ageOn(dobOf(u) as string, ageDay) : null; if (a != null) setAges[u] = a; }
         if (unread.length) {

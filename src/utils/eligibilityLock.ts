@@ -16,13 +16,13 @@
  *    refusal goes to them alone. A player whose own check passed is recorded as confirmed (an accepted 'eligibility'
  *    row) — the limits and the reference date are locked from then on, so it stays true.
  */
-import { createHmac } from 'crypto';
 import { supabase } from './supabase';
 import { notifyUsers } from './notify';
 import { writeSettings } from './settingsKeys';
 import { hasAgeRule, settingsOf, ageReferenceYmd, type Category } from './tournamentSettings';
 import { createInvite } from './tournamentInvites';
 import { selectAll } from './selectAll';
+import { dobPrint } from './privateAttrs';
 
 type LockTarget = { id: string; settings?: unknown; start_date?: string | null };
 
@@ -99,18 +99,8 @@ const pairKey = (pair: unknown): string | null => (Array.isArray(pair) && pair.l
  * birth date and re-add the same pair, reading her private date again on every try. Kept as a one-way fingerprint
  * (the event, the partner, the date) — no birth date is copied into the record.
  */
-export const dobPrint = (tournamentId: string, userId: string, dob: string | null | undefined): string =>
-  createHmac('sha256', dobPrintKey()).update(`${tournamentId}:${userId}:${String(dob ?? '').slice(0, 10)}`).digest('hex').slice(0, 24);
-/** Re-audit round 8 N4: the fingerprint was an unkeyed hash — ~40,000 plausible dates tried offline gave the date back
- *  from the row. It is keyed with a server secret now (DOB_PRINT_KEY). Unset in production, every fingerprint (so every
- *  check that needs one) fails — closed, never a public default; outside production a fixed development key. */
-export const DEV_DOB_PRINT_KEY = 'dev-dob-print-key-change-me';
-export function dobPrintKey(): string {
-  const k = process.env.DOB_PRINT_KEY;
-  if (k && k.length >= 16) return k;
-  if (process.env.NODE_ENV === 'production') throw new Error('DOB_PRINT_KEY must be set (16+ characters) in production — birth-date fingerprints refuse the development key.');
-  return DEV_DOB_PRINT_KEY;
-}
+// Re-audit round 9 N7: the keyed fingerprints live in the one private-attribute module (re-exported for callers here).
+export { dobPrint, dobPrintKey, DEV_DOB_PRINT_KEY } from './privateAttrs';
 type PairRec = Record<string, string>; // partner id → dobPrint when confirmed
 /** One confirmation: `own` — re-audit round 8 B1 (SEC-W-3l): the person's OWN birth-date fingerprint when their check
  *  passed; `pair` / `dobs` — the pair it was for and the partner's fingerprint (SEC-W-3c). */

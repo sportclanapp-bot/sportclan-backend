@@ -17,6 +17,7 @@ import { racketStats, tennisServeStats, type RacketMatch } from '../utils/racket
 import { isAdminUser } from '../middleware/admin.middleware';
 import { officiatedCount } from '../utils/officiated';
 import { supabase } from '../utils/supabase';
+import { dobShown } from '../utils/privateAttrs';
 import { sanitizeError } from '../utils/response';
 import { inviteFreshCutoffIso } from './invites.controller';
 import { resolveSportId } from '../utils/sportId';
@@ -399,7 +400,7 @@ export async function getUserById(req: Request, res: Response) {
   // N-RWG1-4 (launch test plan): only a person who switched "Show date of
   // birth" on shares it (the profile now shows it). A missing setting (null)
   // passed the date through, as only an explicit false hid it.
-  if (safeUser.show_dob !== true) {
+  if (!dobShown(safeUser)) { // re-audit round 9 N7: decided in the one private-attribute module
     safeUser.dob = null;
   }
 

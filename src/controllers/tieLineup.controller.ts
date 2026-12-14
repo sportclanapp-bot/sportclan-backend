@@ -317,6 +317,27 @@ export async function setTieLineup(req: Request, res: Response) {
       const { data: claimed } = await supabase.from('tie_fit_asks').update({ status: 'accepted', decided_at: new Date().toISOString() }).eq('id', fit.fitAsk).eq('status', 'pending').select('id');
       if (!((claimed ?? []) as unknown[]).length) return res.status(409).json({ error: 'This request was already answered, or the order was set again.', code: 'ASK_CLOSED' });
     }
+    // SEC-W-3g (re-audit round 5 G1): replayed from a confirm, nobody is asked afresh and no ask is bound again. A
+    // replay is the setter's order run on someone else's confirm, not a new act of the setter — it used to ask any
+    // player whose consent had lapsed by her own act (a confirmation lapsed by moving her own birth date, a decline, a
+    // date made private since) afresh, bound to the date she has NOW: two team accounts of one person took turns moving
+    // their own dates, and each turn read the private captain's age against a new date with no act of his. Now the
+    // players still asked about this same order stay asked (their asks keep what the setter's set bound them to); one
+    // whose consent lapsed isn't asked: the confirm is recorded, nothing is saved, and the setter is told the order
+    // needs setting again (one neutral line — no name, age or reason). Only the setter's own set asks afresh.
+    if (toAsk.size && fit.fitActor) {
+      const { data: wait, error: waitErr } = await supabase.from('tie_fit_asks').select('user_id, request').eq('match_id', id).eq('side', side).eq('status', 'pending');
+      if (waitErr) throw new Error('setTieLineup: read failed');
+      const key = canon(request);
+      const still = new Set(((wait ?? []) as Array<{ user_id: string; request: unknown }>).filter((a) => canon(a.request) === key).map((a) => a.user_id));
+      if ([...toAsk.keys()].some((u) => !still.has(u))) {
+        try {
+          const nm = await matchSideTexts(m as never);
+          await notifyUsers([userId], { type: 'tie_lineup', title: 'Set the order again', body: `The order for ${nm.A} vs ${nm.B} needs setting again before it can be saved.`, data: { matchId: id } }, { actorId: fit.fitActor });
+        } catch { /* best effort */ }
+      }
+      return res.json({ ok: true, saved: false, confirm_fit: true });
+    }
     // SEC-W-3d: players to confirm the pairing first — nothing is saved; the same answer whatever their ages
     if (toAsk.size) {
       const { data: us } = await supabase.from('users').select('id, name, username').in('id', [...toAsk.keys(), userId]);
@@ -324,7 +345,7 @@ export async function setTieLineup(req: Request, res: Response) {
       // SEC-W-3e: each ask keeps the asked player's birth date as it is now (a fingerprint) and the day of the order
       // (SEC-W-3f: the date this request read — the one its check saw)
       const day = (fit.fitAgeOn && ageDayOf(fit.fitAgeOn) ? fit.fitAgeOn : new Date().toISOString().slice(0, 10));
-      await askTieFit(m as never, side, userId, request, toAsk, nameOf.get(userId) ?? 'Your captain', fit.fitAsk ?? null, (u) => ({ asked_dob: dobPrint(id, u, dobOf(u)), age_on: day }));
+      await askTieFit(m as never, side, userId, request, toAsk, nameOf.get(userId) ?? 'Your captain', (u) => ({ asked_dob: dobPrint(id, u, dobOf(u)), age_on: day }));
       const who = [...toAsk.keys()].map((u) => nameOf.get(u) ?? 'A player');
       const labels = [...new Set([...toAsk.values()].flatMap((a) => a.rubbers))];
       return res.json({ ok: true, saved: false, confirm_fit: true, waiting_for: [...toAsk.keys()],
@@ -394,9 +415,10 @@ const boundTo = (a: Pick<AcceptedAsk, 'user_id' | 'detail'>) => [...(a.detail?.p
 function tieFitConfirmed(matchId: string, accepted: AcceptedAsk[], dobOf: (u: string) => string | null): Set<string> {
   return new Set(accepted.filter((a) => boundTo(a).every((p) => a.detail?.dobs?.[p] === dobPrint(matchId, p, dobOf(p)))).map((a) => a.user_id));
 }
-/** SEC-W-3d: ask these players to confirm their pairing (one waiting ask each per side; another order's are over). */
+/** SEC-W-3d: ask these players to confirm their pairing (one waiting ask each per side; another order's are over).
+ *  SEC-W-3g: the setter's own set only — a replay never comes here. */
 async function askTieFit(m: { id: string; team_a_id: string | null; team_b_id: string | null; team_a_name: string | null; team_b_name: string | null }, side: Side, by: string,
-  request: Record<string, unknown>, toAsk: Map<string, { rubbers: string[]; partners: string[] }>, byName: string, keep: string | null,
+  request: Record<string, unknown>, toAsk: Map<string, { rubbers: string[]; partners: string[] }>, byName: string,
   /** SEC-W-3e: what each ask is bound to — the asked player's birth-date fingerprint now, and the order's day */
   boundOf: (u: string) => { asked_dob: string; age_on: string }): Promise<void> {
   const key = canon(request);
@@ -404,13 +426,11 @@ async function askTieFit(m: { id: string; team_a_id: string | null; team_b_id: s
   const now = new Date().toISOString();
   const kept = new Set<string>();
   for (const a of (waiting ?? []) as Array<{ id: string; user_id: string; request: unknown }>) {
-    if (a.id === keep || (canon(a.request) === key && toAsk.has(a.user_id))) {
+    if (canon(a.request) === key && toAsk.has(a.user_id)) {
       kept.add(a.user_id);
       // SEC-W-3e: the setter setting the same order again asks afresh (her birth date and the day as they are now)
-      if (!keep && toAsk.has(a.user_id)) {
-        const { data: cur } = await supabase.from('tie_fit_asks').select('detail').eq('id', a.id).maybeSingle();
-        await supabase.from('tie_fit_asks').update({ detail: { ...(((cur as { detail?: Record<string, unknown> | null } | null)?.detail) ?? {}), ...boundOf(a.user_id) } }).eq('id', a.id).eq('status', 'pending');
-      }
+      const { data: cur } = await supabase.from('tie_fit_asks').select('detail').eq('id', a.id).maybeSingle();
+      await supabase.from('tie_fit_asks').update({ detail: { ...(((cur as { detail?: Record<string, unknown> | null } | null)?.detail) ?? {}), ...boundOf(a.user_id) } }).eq('id', a.id).eq('status', 'pending');
       continue;
     }
     await supabase.from('tie_fit_asks').update({ status: 'cancelled', decided_at: now }).eq('id', a.id).eq('status', 'pending');

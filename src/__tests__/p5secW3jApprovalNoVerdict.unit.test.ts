@@ -11,6 +11,7 @@ import { fakeDb } from './helpers/fakeSupabase';
 
 const id = (n: number) => `dddddddd-dddd-4ddd-8ddd-${String(n).padStart(12, '0')}`;
 const M = id(2); const CAP = id(3); const Q = id(4); const P = id(6); const PUB = id(7); const V = id(8); const PL = id(9); const TA = id(10); const TB = id(11); const ADMIN = id(99);
+process.env.ADMIN_USER_IDS = ADMIN; // re-audit round 10 N10-3: only a server-whitelisted super-admin decides a DOB request
 let db = fakeDb({});
 let managers = new Set<string>([CAP]);
 /** every column list read from `users` (to show the re-check reads no date) */

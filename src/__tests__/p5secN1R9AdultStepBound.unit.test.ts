@@ -12,6 +12,7 @@ import { fakeDb } from './helpers/fakeSupabase';
 const K = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000002';
 const V = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000003';
 const ADMIN = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000099';
+process.env.ADMIN_USER_IDS = ADMIN; // re-audit round 10 N10-3: only a server-whitelisted super-admin decides a DOB request
 let db = fakeDb({});
 jest.mock('../utils/supabase', () => ({ get supabase() { return db.client; } }));
 jest.mock('../utils/notify', () => ({ notifyUnlessBlocked: jest.fn(), notifyUser: jest.fn(), notifyUsers: jest.fn(), matchAudienceIds: jest.fn(async () => []), matchFollowerIds: jest.fn(async () => []), allowedRecipients: jest.fn(async () => []), sendPushToUsers: jest.fn() }));

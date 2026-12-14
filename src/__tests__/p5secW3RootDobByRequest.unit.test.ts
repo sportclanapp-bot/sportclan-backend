@@ -25,6 +25,7 @@ import { requireAdmin } from '../middleware/admin.middleware';
 import { dobEditRefusal, dobChangeIsFree } from '../utils/dobChange';
 
 const ADMIN = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000001';
+process.env.ADMIN_USER_IDS = ADMIN; // re-audit round 10 N10-3: only a server-whitelisted super-admin decides a DOB request
 const DAY = 86_400_000;
 const joined = (daysAgo: number) => new Date(Date.now() - daysAgo * DAY).toISOString();
 const call = async (fn: any, userId: string, body: Record<string, unknown> = {}, params: Record<string, string> = {}, query: Record<string, string> = {}) => {

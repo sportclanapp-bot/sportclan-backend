@@ -14,6 +14,7 @@ import { join } from 'path';
 import { fakeDb } from './helpers/fakeSupabase';
 
 const ADMIN = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000001';
+process.env.ADMIN_USER_IDS = ADMIN; // re-audit round 10 N10-3: only a server-whitelisted super-admin decides a DOB request
 const P = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000002';
 let db = fakeDb();
 jest.mock('../utils/supabase', () => ({ get supabase() { return db.client; } }));

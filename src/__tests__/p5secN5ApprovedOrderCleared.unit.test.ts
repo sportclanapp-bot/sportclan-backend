@@ -9,6 +9,7 @@ import { fakeDb } from './helpers/fakeSupabase';
 
 const id = (n: number) => `dddddddd-dddd-4ddd-8ddd-${String(n).padStart(12, '0')}`;
 const M = id(2); const CAP = id(3); const ZED = id(6); const PUB = id(7); const BCAP = id(8); const B1 = id(9); const AX = id(12); const B2 = id(13); const B3 = id(14); const TA = id(10); const TB = id(11); const ADMIN = id(99);
+process.env.ADMIN_USER_IDS = ADMIN; // re-audit round 10 N10-3: only a server-whitelisted super-admin decides a DOB request
 let db = fakeDb({});
 jest.mock('../utils/supabase', () => ({ get supabase() { return db.client; } }));
 jest.mock('../utils/teamAuth', () => ({ ...jest.requireActual('../utils/teamAuth'), isTeamManager: jest.fn(async (t: string, u: string) => (t === TA && u === CAP) || (t === TB && u === BCAP)) }));

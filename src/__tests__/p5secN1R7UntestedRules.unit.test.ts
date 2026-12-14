@@ -10,6 +10,7 @@ import { fakeDb } from './helpers/fakeSupabase';
 
 const id = (n: number) => `dddddddd-dddd-4ddd-8ddd-${String(n).padStart(12, '0')}`;
 const M = id(2); const CAP = id(3); const VICE = id(4); const P = id(6); const PL = id(7); const PL2 = id(8); const TA = id(10); const TB = id(11); const BCAP = id(12); const EV = id(20); const ADMIN = id(99);
+process.env.ADMIN_USER_IDS = ADMIN; // re-audit round 10 N10-3: only a server-whitelisted super-admin decides a DOB request
 let db = fakeDb({});
 const failing = new Set<string>();
 const client = () => ({

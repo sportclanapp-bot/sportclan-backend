@@ -28,6 +28,7 @@ import { notifyUsers } from '../utils/notify';
 import { parsePagination } from '../utils/pagination';
 import { revalidateAfterDobChange } from '../utils/dobRevalidate';
 import { selectAllIn } from '../utils/selectAll';
+import { adminWhitelist } from '../middleware/admin.middleware';
 
 type Me = { dob: string | null; created_at: string | null };
 const ymd = (d: unknown): string | null => (typeof d === 'string' && d ? d.slice(0, 10) : null);
@@ -182,16 +183,26 @@ export async function adminListDobRequests(req: Request, res: Response) {
     // AD-DOB-N2 (round 9): a request inside the person's 30 days is marked "needs an override" on the list
     const requests = rows.map((r) => { const history = historyOf(r); return { ...r, current_dob: ymd(r.current_dob), requested_dob: ymd(r.requested_dob), user: who.get(r.user_id) ?? null, history, flags: flagsOf(r), own: r.user_id === req.userId, needs_override: r.status === 'pending' && !!history.next_change_from }; });
     const total = count ?? rows.length;
-    return res.json({ requests, total, has_more: p.from + rows.length < total });
+    // re-audit round 10 N10-3: only a super-admin decides — the app shows the buttons only to them
+    return res.json({ requests, total, has_more: p.from + rows.length < total, can_decide: isSuperAdmin(req.userId) });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }
 }
 
 // POST /admin/dob-requests/:id/:action  { note? } (admin)
+/**
+ * Re-audit round 10 N10-3 (AD-DOB-ROOT / AD-DOB-CONFIRMED: "a SUPER-admin approves or overrides"): any `is_admin`
+ * account could decide a request, and any admin can make any account an admin (PATCH /admin/users/:id is_admin) — so
+ * round 9's "never your own request" was routed around with a second account. Only the server-whitelisted admins
+ * (ADMIN_USER_IDS — set on the server, never by the app) decide date-of-birth requests now.
+ */
+export const isSuperAdmin = (userId: string | undefined | null): boolean => !!userId && adminWhitelist().includes(userId);
+
 export async function adminDecideDobRequest(req: Request, res: Response) {
   const adminId = req.userId;
   if (!adminId) return res.status(401).json({ error: 'Unauthorized' });
+  if (!isSuperAdmin(adminId)) return res.status(403).json({ error: 'Only a super-admin decides date-of-birth requests.', code: 'SUPER_ADMIN_ONLY' });
   try {
     const id = String(req.params.id);
     const action = String(req.params.action);

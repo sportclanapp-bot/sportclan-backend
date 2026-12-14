@@ -101,8 +101,9 @@ async function load(id: string) {
 
 const hasPositions = (spec: TieSpec) => spec.rubbers.some((r) => r.a && r.b);
 
-async function lineupsOf(matchId: string): Promise<Record<Side, Lineup | null>> {
-  const { data } = await supabase.from('match_participants').select('user_id, team_side, role').eq('match_id', matchId);
+async function lineupsOf(matchId: string, /** round 8 N2: a failed read throws (the approval's re-check) */ strict = false): Promise<Record<Side, Lineup | null>> {
+  const { data, error } = await supabase.from('match_participants').select('user_id, team_side, role').eq('match_id', matchId);
+  if (error && strict) throw new Error('lineupsOf: read failed');
   const out: Record<Side, Lineup | null> = { A: null, B: null };
   for (const p of (data ?? []) as Array<{ user_id: string; team_side: Side | null; role: string | null }>) {
     if (!p.team_side) continue;
@@ -502,7 +503,12 @@ export async function revalidateTieOrders(userId: string, /** round 8 N6: the ap
     if (!aged.length) continue;
     /** the order pairs this person in a "pairs N+" match (who is in it — no date is read) */
     const pairsThem = (lineup: Lineup): boolean => aged.some((r) => (lineup[r.key] ?? []).includes(userId));
-    const ups = await lineupsOf(matchId);
+    const ups = await lineupsOf(matchId, true);
+    // re-audit round 8 N2: once BOTH orders were in, each side has seen the other's — clearing only the side pairing
+    // this person let that side set again knowing the other's order. Then both are cleared (both set again, unseen) and
+    // both sides' captains hear the same line.
+    const savedHit = (['A', 'B'] as Side[]).filter((sd) => !!ups[sd] && pairsThem(ups[sd]!));
+    const clearSides = new Set<Side>(savedHit.length && ups.A && ups.B ? ['A', 'B'] : savedHit);
     for (const side of ['A', 'B'] as Side[]) {
       const teamId = side === 'A' ? m.team_a_id : m.team_b_id;
       if (!teamId) continue;
@@ -510,8 +516,7 @@ export async function revalidateTieOrders(userId: string, /** round 8 N6: the ap
       // the side's saved order — re-audit round 7 N5: it no longer stays saved (and playable) on a check made on the old
       // date: it is cleared (archived, with the reason), and the captains set it again — their set checks the new date.
       // Unconditional like the rest, so clearing it shows nobody anything.
-      const saved = ups[side];
-      if (saved && pairsThem(saved)) {
+      if (clearSides.has(side)) {
         hit = true;
         const gone = await deleteMatching('match_participants', (q) => q.eq('match_id', matchId).eq('team_side', side), null, 'tie order: a date of birth in it changed — set it again');
         if (gone.error) throw new Error('revalidateTieOrders: write failed');

@@ -43,14 +43,15 @@ const approve = async (u: string, dob: string) => {
 };
 const side = (s: 'A' | 'B') => (db.t('match_participants') as any[]).filter((p) => p.team_side === s).length;
 
-test('an approved change clears the side\'s saved order that pairs the person (archived with the reason); the other side\'s stays', async () => {
+test('an approved change clears the side\'s saved order that pairs the person (archived with the reason); with both in, the other side\'s too (round 8 N2)', async () => {
   mk();
   expect((await run(setTieLineup, CAP, { side: 'A', lineup: { R1: [ZED, PUB], R2: [CAP, AX] } })).body).toMatchObject({ ok: true });
   expect((await run(setTieLineup, BCAP, { side: 'B', lineup: { R1: [BCAP, B1], R2: [B2, B3] } })).body).toMatchObject({ ok: true });
   expect([side('A'), side('B')]).toEqual([4, 4]);
   const ok = await approve(ZED, '1961-01-01'); // a one-year correction; the order would still fit — it is cleared all the same
   expect(ok.body).toMatchObject({ ok: true, status: 'approved' });
-  expect([side('A'), side('B')]).toEqual([0, 4]);
+  // re-audit round 8 N2: both orders were in (each side had seen the other's), so the other side's is cleared too
+  expect([side('A'), side('B')]).toEqual([0, 0]);
   expect((db.t('deleted_records') as any[]).map((r) => r.deleted_reason)).toEqual(expect.arrayContaining(['tie order: a date of birth in it changed — set it again']));
   // the captain sets it again: his own set checks the new date
   const again = await run(setTieLineup, CAP, { side: 'A', lineup: { R1: [ZED, PUB], R2: [CAP, AX] } });

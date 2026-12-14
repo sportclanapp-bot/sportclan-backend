@@ -3,7 +3,21 @@
 --
 -- Run AFTER 186_parental_consent.sql. New columns / widened checks only; no existing row changed. Safe to run twice.
 -- The server needs this file before the matching backend deploy (the new columns are written).
+-- Order on the launch checklist: 186, then 188, then the backend deploy.
+--
+-- Audit N1 (13 Dec 2026): one transaction, and a first check that 186 has run — run alone, 188 used to fail at its
+-- first line and, without stop-on-error, half-apply (tournament_invites and proposed_by made, every parental part
+-- refused). Now it refuses up front ("run 186_parental_consent.sql first") and changes nothing.
 -- ===========================================================================
+
+BEGIN;
+
+DO $$
+BEGIN
+  IF to_regclass('public.parental_consents') IS NULL OR to_regclass('public.parental_consent_events') IS NULL THEN
+    RAISE EXCEPTION 'run 186_parental_consent.sql first: 188 needs public.parental_consents and public.parental_consent_events. Nothing was changed.';
+  END IF;
+END $$;
 
 -- SEC-W-5 (S-18): the approving account's age is logged with every approval (the evidence row).
 ALTER TABLE public.parental_consent_events ADD COLUMN IF NOT EXISTS approver_account_created_at timestamptz;
@@ -66,3 +80,5 @@ CREATE INDEX IF NOT EXISTS tournament_invites_user_idx ON public.tournament_invi
 CREATE INDEX IF NOT EXISTS tournament_invites_team_idx ON public.tournament_invites (team_id, status);
 CREATE INDEX IF NOT EXISTS tournament_invites_tournament_idx ON public.tournament_invites (tournament_id, status);
 ALTER TABLE public.tournament_invites ENABLE ROW LEVEL SECURITY;
+
+COMMIT;

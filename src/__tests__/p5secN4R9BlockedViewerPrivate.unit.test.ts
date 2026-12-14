@@ -60,7 +60,7 @@ test('aud9 B (regression): a captain the player blocked — or who blocked her �
   for (const b of ['she-blocked-him', 'he-blocked-her'] as const) {
     const young = await entryVerdict('2000-01-01', b); const old = await entryVerdict('1990-01-01', b);
     expect(young).toBe(old); // the same answer whatever her date
-    expect(old).toBe('200:CONFIRM_FIT:Vani confirms they fit this event when it’s entered (their birth date is private).');
+    expect(old).toBe('200:CONFIRM_FIT:Vani confirms they fit this event when it’s entered.'); // round 10 N10-5: neutral words
   }
   // kept: with no block her shown date is read as before
   expect(await entryVerdict('1990-01-01', 'none')).toMatch(/^200:CATEGORY:/);

@@ -1485,7 +1485,7 @@ async function entryVerdicts(tournament: EntryTournament, ids: string[], asOrgan
     const clash = clashU ? (teamsOfPlayer.get(clashU) ?? []).find((other) => other !== teamId) : undefined;
     if (clash) { clashIdOf.set(teamId, clash); if (clashU) clashUserOf.set(teamId, clashU); return no(teamId, 'ROSTER_OVERLAP', '…'); }
     const waiting = unconfirmedOf.get(teamId) ?? [];
-    if (waiting.length) return { team_id: teamId, ok: true, code: 'CONFIRM_FIT', reason: `${waiting.length === 1 ? `${waiting[0]} confirms` : `${waiting.length} players confirm`} they fit this event when it’s entered (their birth date is private).` };
+    if (waiting.length) return { team_id: teamId, ok: true, code: 'CONFIRM_FIT', reason: `${waiting.length === 1 ? `${waiting[0]} confirms` : `${waiting.length} players confirm`} they fit this event when it’s entered.` }; // re-audit round 10 N10-5: no claim the date is private (a blocked viewer's "private" date is shown to others)
     return { team_id: teamId, ok: true, code: null as string | null, reason: null as string | null };
   });
   const clashIds = [...new Set(clashIdOf.values())];

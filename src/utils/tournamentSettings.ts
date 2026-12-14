@@ -909,7 +909,9 @@ export function ageReferenceYmd(t: { start_date?: string | null; settings?: unkn
  */
 export function confirmFitWords(names: string[]): string {
   const who = names.length <= 1 ? (names[0] ?? 'The player') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
-  return `Sent — ${who} ${names.length > 1 ? 'confirm' : 'confirms'} they fit this event. Their birth date is private, so they check it themselves.`;
+  // re-audit round 10 N10-5: neutral — no claim the birth date is private (toward a blocked viewer, or an unknown account
+  // in a pasted list, a shown date is "private" only to this one asker)
+  return `Sent — ${who} ${names.length > 1 ? 'confirm' : 'confirms'} they fit this event. They check it themselves.`;
 }
 
 /** Full years on `on` (a date), from a 'YYYY-MM-DD' birth date. */

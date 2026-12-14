@@ -20,6 +20,7 @@ import { forgetConsent } from '../utils/parentalConsent';
 import { notifyUsers } from '../utils/notify';
 import { parsePagination } from '../utils/pagination';
 import { revalidateAfterDobChange } from '../utils/dobRevalidate';
+import { selectAllIn } from '../utils/selectAll';
 
 type Me = { dob: string | null; created_at: string | null };
 const ymd = (d: unknown): string | null => (typeof d === 'string' && d ? d.slice(0, 10) : null);
@@ -101,7 +102,16 @@ export async function adminListDobRequests(req: Request, res: Response) {
     const ids = [...new Set(rows.map((r) => r.user_id))];
     const { data: us } = ids.length ? await supabase.from('users').select('id, name, username, created_at').in('id', ids) : { data: [] };
     const who = new Map(((us ?? []) as Array<{ id: string; name: string | null; username: string | null; created_at: string | null }>).map((u) => [u.id, u]));
-    const requests = rows.map((r) => ({ ...r, current_dob: ymd(r.current_dob), requested_dob: ymd(r.requested_dob), user: who.get(r.user_id) ?? null }));
+    // re-audit round 7 N3: each person's past requests on the row — a tenth correction no longer looks like a first
+    const past = await selectAllIn<{ id: string; user_id: string; status: string; created_at: string; decided_at: string | null }>(ids, (part, f, t) => supabase.from('dob_change_requests')
+      .select('id, user_id, status, created_at, decided_at').in('user_id', part).order('id').range(f, t));
+    const historyOf = (r: { id: string; user_id: string }) => {
+      const mine = past.filter((x) => x.user_id === r.user_id && x.id !== r.id);
+      const n = (st: string) => mine.filter((x) => x.status === st).length;
+      const decided = mine.filter((x) => (x.status === 'approved' || x.status === 'declined') && x.decided_at).map((x) => x.decided_at as string).sort();
+      return { approved: n('approved'), declined: n('declined'), withdrawn: n('cancelled'), waiting: n('pending'), last_decided_at: decided[decided.length - 1] ?? null };
+    };
+    const requests = rows.map((r) => ({ ...r, current_dob: ymd(r.current_dob), requested_dob: ymd(r.requested_dob), user: who.get(r.user_id) ?? null, history: historyOf(r) }));
     const total = count ?? rows.length;
     return res.json({ requests, total, has_more: p.from + rows.length < total });
   } catch {

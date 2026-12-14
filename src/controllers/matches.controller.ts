@@ -2636,6 +2636,9 @@ export function lineupSideConflict(participants: Array<{ user_id?: unknown; team
 
 export const PARTICIPANT_ROLE_MAX = 30;
 /** Phase 3 B05-F14 · one line-up row's shape. Exported for tests. */
+/** Re-audit round 8 N1 (SEC-W-3n): the role prefix of a team tie's order rows (tieLineup.controller's `tie:`). */
+const TIE_ROLE = 'tie:';
+const TIE_ORDER_ONLY = { error: 'A team tie’s order is set on its tie screen — it can’t be written here.', code: 'TIE_ORDER_ONLY' };
 export function participantRowRefusal(rows: unknown[]): { error: string; code: string } | null {
   for (const raw of rows) {
     const p = (raw ?? {}) as { user_id?: unknown; jersey_number?: unknown; role?: unknown; batting_order?: unknown };
@@ -2708,6 +2711,17 @@ export async function addParticipants(req: Request, res: Response) {
       const refusal = participantRowRefusal(participants as unknown[]);
       if (refusal) return res.status(400).json(refusal);
       const ids = [...new Set((participants as Array<{ user_id: string }>).map((p) => p.user_id))];
+      // Re-audit round 8 N1 (SEC-W-3n): a team tie's order is set only through its tie screen (setTieLineup) — its
+      // "pairs N+" check and a private player's own confirm. A `tie:` role written here skipped both, and a row of the
+      // saved order rewritten here (the upsert is by player) changed the order the same way. Both refused.
+      if ((participants as Array<{ role?: unknown }>).some((p) => typeof p?.role === 'string' && p.role.trim().toLowerCase().startsWith(TIE_ROLE))) {
+        return res.status(409).json(TIE_ORDER_ONLY);
+      }
+      {
+        const { data: tieRows, error: tieErr } = await supabase.from('match_participants').select('user_id, role').eq('match_id', id).in('user_id', ids);
+        if (tieErr) return res.status(503).json({ error: 'That didn’t go through just now — try again.', code: 'TRY_AGAIN' });
+        if (((tieRows ?? []) as Array<{ user_id?: string; role?: string | null }>).some((r) => ids.includes(String(r.user_id)) && typeof r.role === 'string' && r.role.startsWith(TIE_ROLE))) return res.status(409).json(TIE_ORDER_ONLY);
+      }
       const { data: people } = await supabase.from('users').select('id, deleted_at').in('id', ids);
       const live = new Set(((people ?? []) as Array<{ id: string; deleted_at?: string | null }>).filter((u) => !u.deleted_at).map((u) => u.id));
       if (ids.some((uid) => !live.has(uid))) {

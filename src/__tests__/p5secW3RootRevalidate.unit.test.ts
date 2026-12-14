@@ -1,10 +1,9 @@
 /**
  * Phase 5 security, SEC-W-3 root fix (Dipak's decision, 14 Dec 2026), part 2. Every age check of an order, line-up or
  * entry decides on the dates as they were when it was set (SEC-W-3h; the confirmations' fingerprints). A change an
- * admin APPROVES later re-validates what it touches: a tie order pairing the person in a "pairs N+ combined" match is
- * checked again on the dates as they are now (server side) — one that now fails takes the "needs setting again"
- * branch: its waiting asks are marked (a confirm of it saves nothing) and the side's captains hear one neutral line, no
- * name, rule or age. The person's own confirmations in events (each made on the old date) no longer count: the next
+ * admin APPROVES later re-validates what it touches: a tie order pairing the person in a "pairs N+ combined" match
+ * takes the "needs setting again" branch (SEC-W-3j, round 7: unconditionally — no date is read): its waiting asks are
+ * marked (a confirm of it saves nothing) and the side's captains hear one neutral line, no name, rule or age. The person's own confirmations in events (each made on the old date) no longer count: the next
  * check of an entry they're in asks them again.
  */
 import { fakeDb } from './helpers/fakeSupabase';
@@ -77,14 +76,14 @@ test('a waiting order that an approved change makes fail: its asks are marked, a
   expect(JSON.stringify((notifyUsers as jest.Mock).mock.calls)).not.toMatch(/Zed|Doubles 1|80|16/);
 });
 
-test('an approved change the order still fits changes nothing: the confirm saves it', async () => {
+test('SEC-W-3j (re-audit round 7 B2, AD-DOB-ROOT-b): an approved change the order would still fit takes the same branch — no date is checked', async () => {
   mk();
   await run(setTieLineup, CAP, { side: 'A', lineup: { R1: [CAP, ZED], R2: [KID, PUB] } });
   await approvedChange(ZED, '1945-01-01');
-  expect(pending(KID).detail.stale).toBeUndefined();
-  expect(toCaptain()).toEqual([]);
+  expect(pending(KID).detail.stale).toEqual(expect.any(String));
+  expect(toCaptain()).toEqual([NEEDS]);
   const k = await run(answerTieFit, KID, {}, { id: M, askId: pending(KID).id, action: 'accept' });
-  expect(k.body).toMatchObject({ saved: true });
+  expect(k.body).toMatchObject({ saved: false });
 });
 
 test('a saved order an approved change makes fail: the captains are told to set it again (no name, rule or age)', async () => {

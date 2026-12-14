@@ -465,47 +465,40 @@ export async function setTieLineup(req: Request, res: Response) {
   }
 }
 
-/** SEC-W-3 root fix (Dipak, 14 Dec 2026): an admin approved a change of this person's date of birth. Every tie order not
- *  yet played that pairs them in a "pairs N+ combined" match is checked again on the dates as they are now (server
- *  side, nobody shown a verdict). One that now fails takes the "needs setting again" branch: a waiting order's asks
- *  are marked (a confirm of it saves nothing), and whoever must act — the side's captains — hears the one neutral
- *  line; no name, rule or age. A saved order stays as it is until they set it again. */
+/** SEC-W-3 root fix (Dipak, 14 Dec 2026): an admin approved a change of this person's date of birth.
+ *  SEC-W-3j (re-audit round 7 B2; Dipak's rule AD-DOB-ROOT-b, 14 Dec 2026): every tie order not yet played that pairs
+ *  them in a "pairs N+ combined" match takes the "needs setting again" branch UNCONDITIONALLY — no one's date is read
+ *  and no sum is worked out. The re-check used to read every pair member's date as it was then (a private partner who
+ *  never acted, a private setter) and tell the captains only when the order failed: whether the notice came was one
+ *  bit of a private age per approval. Now the notice carries only "this person's date changed" (the admin approved
+ *  that; it is the person's own fact). A waiting order's asks are marked (a confirm of it saves nothing), and the
+ *  side's captains (captain / vice-captain) hear the one neutral line — no name, rule or age. */
 export async function revalidateTieOrders(userId: string): Promise<void> {
   const tm = await selectAll<{ team_id: string }>((f, t) => supabase.from('team_members').select('team_id').eq('user_id', userId).order('team_id').range(f, t));
   const teams = [...new Set(tm.map((r) => r.team_id))];
-  if (!teams.length) return;
-  const ms = await selectAll<{ id: string; team_a_id: string | null; team_b_id: string | null }>((f, t) => supabase.from('matches').select('id, team_a_id, team_b_id')
-    .eq('status', 'scheduled').or(`team_a_id.in.(${teams.join(',')}),team_b_id.in.(${teams.join(',')})`).order('id').range(f, t));
-  const today = new Date();
-  for (const row of ms) {
-    const got = await load(row.id);
+  const ms = teams.length ? await selectAll<{ id: string }>((f, t) => supabase.from('matches').select('id')
+    .eq('status', 'scheduled').or(`team_a_id.in.(${teams.join(',')}),team_b_id.in.(${teams.join(',')})`).order('id').range(f, t)) : [];
+  // and any order they are saved in (a team they have left since)
+  const mine = await selectAll<{ match_id: string }>((f, t) => supabase.from('match_participants').select('match_id').eq('user_id', userId).like('role', `${TIE}%`).order('match_id').range(f, t));
+  const ids = [...new Set([...ms.map((r) => r.id), ...mine.map((r) => r.match_id)])];
+  for (const matchId of ids) {
+    const got = await load(matchId);
     if (!got?.spec || got.m.status !== 'scheduled') continue;
     const { m, spec, toss } = got;
     const aged = spec.rubbers.filter((r) => r.pairAgeMin != null);
     if (!aged.length) continue;
-    /** does this order (a lineup) now fail a combined-age match pairing this person? (dates as they are now) */
-    const fails = async (lineup: Lineup, day: Date): Promise<boolean> => {
-      const mineR = aged.filter((r) => (lineup[r.key] ?? []).includes(userId));
-      if (!mineR.length) return false;
-      const ids = [...new Set(mineR.flatMap((r) => lineup[r.key] ?? []))];
-      const { data: us, error } = await supabase.from('users').select('id, dob').in('id', ids);
-      if (error) throw new Error('revalidateTieOrders: read failed');
-      const dob = new Map(((us ?? []) as Array<{ id: string; dob: string | null }>).map((u) => [u.id, u.dob ?? null]));
-      return mineR.some((r) => {
-        const ages = (lineup[r.key] ?? []).map((u) => (dob.get(u) ? ageOn(dob.get(u) as string, day) : null));
-        return ages.length !== 2 || ages.some((a) => a == null) || (ages[0] as number) + (ages[1] as number) < (r.pairAgeMin as number);
-      });
-    };
-    const ups = await lineupsOf(row.id);
+    /** the order pairs this person in a "pairs N+" match (who is in it — no date is read) */
+    const pairsThem = (lineup: Lineup): boolean => aged.some((r) => (lineup[r.key] ?? []).includes(userId));
+    const ups = await lineupsOf(matchId);
     for (const side of ['A', 'B'] as Side[]) {
       const teamId = side === 'A' ? m.team_a_id : m.team_b_id;
-      if (!teamId || !teams.includes(teamId)) continue;
-      let failed = false;
+      if (!teamId) continue;
+      let hit = false;
       // the side's saved order
       const saved = ups[side];
-      if (saved && complete(spec, saved) && (await fails(saved, today))) failed = true;
-      // the side's waiting order (its asks): checked on the order's day; marked so a confirm of it saves nothing
-      const { data: wait, error: wErr } = await supabase.from('tie_fit_asks').select('id, request, detail').eq('match_id', row.id).eq('side', side).eq('status', 'pending');
+      if (saved && pairsThem(saved)) hit = true;
+      // the side's waiting orders (their asks): marked, so a confirm of one saves nothing
+      const { data: wait, error: wErr } = await supabase.from('tie_fit_asks').select('id, request, detail').eq('match_id', matchId).eq('side', side).eq('status', 'pending');
       if (wErr) throw new Error('revalidateTieOrders: read failed');
       const byReq = new Map<string, Array<{ id: string; request: Record<string, unknown> | null; detail: Record<string, unknown> | null }>>();
       for (const a of (wait ?? []) as Array<{ id: string; request: Record<string, unknown> | null; detail: Record<string, unknown> | null }>) byReq.set(canon(a.request), [...(byReq.get(canon(a.request)) ?? []), a]);
@@ -515,16 +508,16 @@ export async function revalidateTieOrders(userId: string): Promise<void> {
         const lineup = (b.positions && typeof b.positions === 'object' && !Array.isArray(b.positions)
           ? expandPositions(spec, letters, Object.fromEntries(Object.entries(b.positions as Record<string, unknown>).filter(([, v]) => typeof v === 'string')) as Record<string, string>, (b.lineup ?? {}) as Lineup)
           : (b.lineup ?? {})) as Lineup;
-        if (!(await fails(lineup, ageDayOf(asks[0]!.detail?.age_on) ?? today))) continue;
-        failed = true;
+        if (!pairsThem(lineup)) continue;
+        hit = true;
         const stale = new Date().toISOString();
         for (const a of asks) await supabase.from('tie_fit_asks').update({ detail: { ...(a.detail ?? {}), stale } }).eq('id', a.id).eq('status', 'pending');
       }
-      if (!failed) continue;
+      if (!hit) continue;
       try {
         const caps = await selectAll<{ user_id: string }>((f, t) => supabase.from('team_members').select('user_id').eq('team_id', teamId).in('role', ['captain', 'vice_captain']).order('user_id').range(f, t));
         const nm = await matchSideTexts(m as never);
-        await notifyUsers(caps.map((c) => c.user_id), { type: 'tie_lineup', title: 'Set the order again', body: `The order for ${nm.A} vs ${nm.B} needs setting again before it can be saved.`, data: { matchId: row.id } });
+        await notifyUsers(caps.map((c) => c.user_id), { type: 'tie_lineup', title: 'Set the order again', body: `The order for ${nm.A} vs ${nm.B} needs setting again before it can be saved.`, data: { matchId } });
       } catch { /* best effort */ }
     }
   }

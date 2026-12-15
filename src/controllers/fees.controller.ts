@@ -14,10 +14,12 @@ import { isTournamentOrganiser, tournamentOrganiserIds } from '../utils/tourname
 import { notifyUsers } from '../utils/notify';
 import { settingsOf } from '../utils/tournamentSettings';
 import { isUuid } from '../utils/uuid';
+import { allRows, selectAllIn } from '../utils/selectAll';
 
 async function managerTeams(userId: string): Promise<string[]> {
-  const { data } = await supabase.from('team_members').select('team_id').eq('user_id', userId).in('role', ['captain', 'vice_captain']);
-  return ((data ?? []) as Array<{ team_id: string }>).map((r) => r.team_id);
+  // no quantity caps: every team the user manages, past the 1,000-row page
+  const data = await allRows<{ team_id: string }>(() => supabase.from('team_members').select('team_id').eq('user_id', userId).in('role', ['captain', 'vice_captain']), 'team_id').catch(() => null);
+  return (data ?? []).map((r) => r.team_id);
 }
 async function entryOf(tid: string, entryId: string) {
   const { data } = await supabase.from('tournament_entries').select('id, team_id, status, fee_paid_at, fee_claimed_at, fee_claim_ref, team:teams!team_id(name)').eq('id', entryId).eq('tournament_id', tid).maybeSingle();
@@ -36,9 +38,14 @@ export async function myFee(req: Request, res: Response) {
   const { data: t } = await supabase.from('tournaments').select('id, name, entry_fee, settings').eq('id', tid).maybeSingle();
   if (!t) return res.status(404).json({ error: 'Tournament not found' });
   const teams = await managerTeams(userId);
-  const { data, error } = teams.length
-    ? await supabase.from('tournament_entries').select('id, team_id, status, fee_paid_at, fee_claimed_at, fee_claim_ref, team:teams!team_id(name)').eq('tournament_id', tid).in('team_id', teams).in('status', ['pending', 'approved', 'waitlisted'])
-    : { data: [], error: null };
+  // the teams go in chunks (a manager of hundreds of teams overflows one URL), all pages read
+  let data: Array<{ id: string; team_id: string; status: string; fee_paid_at: string | null; fee_claimed_at: string | null; fee_claim_ref: string | null; team: { name?: string } | null }> = [];
+  let error: unknown = null;
+  if (teams.length) {
+    try {
+      data = await selectAllIn(teams, (c, f, to) => supabase.from('tournament_entries').select('id, team_id, status, fee_paid_at, fee_claimed_at, fee_claim_ref, team:teams!team_id(name)').eq('tournament_id', tid).in('team_id', c).in('status', ['pending', 'approved', 'waitlisted']).order('id').range(f, to)) as typeof data;
+    } catch (e) { error = e; }
+  }
   if (error) return res.json({ entries: [], fee: Number(t.entry_fee ?? 0), upi: null, unavailable: true });
   const upi = settingsOf(t as { settings?: unknown }).upi ?? null;
   return res.json({

@@ -8,7 +8,7 @@ import { matchNamesForNotice } from '../utils/matchNames';
 import { inDisplayOrder, orderedSportIds, profileSportIds } from '../utils/userSports';
 import { deleteMatching } from '../utils/softDelete';
 import { orIlikeContains } from '../utils/likeSearch';
-import { allRows, allRowsParallel, selectAll, selectAllIn } from '../utils/selectAll';
+import { allRows, allRowsParallel, selectAll, selectAllIn, IN_CHUNK } from '../utils/selectAll';
 import { bumpCounter } from '../utils/otpStore';
 import { hideTestFor, excludeTest, excludeTestEmbed } from '../utils/testContent';
 import { Request, Response } from 'express';
@@ -2161,25 +2161,34 @@ async function playedUnderUmpire(reviewerId: string, umpireId: string): Promise<
 
 /** SC-324 ORGANISER proof — the reviewer played in a tournament this user ran
  *  (organiser set = created_by ∪ tournament_organisers, per SC-266). */
-async function playedInTournamentOrganisedBy(reviewerId: string, organiserId: string): Promise<boolean> {
-  const { data: tms } = await supabase
-    .from('team_members').select('team_id').eq('user_id', reviewerId);
-  const teamIds = (tms ?? []).map((t: { team_id: string }) => t.team_id);
+// 17 Dec 2026 (no quantity caps): every team of the reviewer, 1000 at a time (one unranged read stopped at 1000), their
+// approved entries with the team ids in chunks, and the tournaments checked a chunk at a time (thousands of ids in one
+// `.in()` is past what a URL holds).
+export async function playedInTournamentOrganisedBy(reviewerId: string, organiserId: string): Promise<boolean> {
+  const tms = await selectAll<{ team_id: string }>((from, to) => supabase
+    .from('team_members').select('team_id').eq('user_id', reviewerId).order('team_id', { ascending: true }).range(from, to));
+  const teamIds = [...new Set(tms.map((t) => t.team_id).filter(Boolean))];
   if (teamIds.length === 0) return false;
-  const { data: entries } = await supabase
+  const entries = await selectAllIn<{ tournament_id: string }>(teamIds, (ids, from, to) => supabase
     .from('tournament_entries')
-    .select('tournament_id')
-    .in('team_id', teamIds)
-    .eq('status', 'approved');
-  const tourIds = Array.from(new Set((entries ?? []).map((e: { tournament_id: string }) => e.tournament_id)));
-  if (tourIds.length === 0) return false;
-  const { data: owned } = await supabase
-    .from('tournaments').select('id').in('id', tourIds).eq('created_by', organiserId).limit(1);
-  if (owned && owned.length > 0) return true;
-  const { data: coOrg } = await supabase
-    .from('tournament_organisers')
-    .select('tournament_id').in('tournament_id', tourIds).eq('user_id', organiserId).limit(1);
-  return !!(coOrg && coOrg.length > 0);
+    .select('tournament_id, team_id')
+    .in('team_id', ids)
+    .eq('status', 'approved')
+    .order('team_id', { ascending: true })
+    .order('tournament_id', { ascending: true })
+    .range(from, to));
+  const tourIds = Array.from(new Set(entries.map((e) => e.tournament_id)));
+  for (let i = 0; i < tourIds.length; i += IN_CHUNK) {
+    const chunk = tourIds.slice(i, i + IN_CHUNK);
+    const { data: owned } = await supabase
+      .from('tournaments').select('id').in('id', chunk).eq('created_by', organiserId).limit(1);
+    if (owned && owned.length > 0) return true;
+    const { data: coOrg } = await supabase
+      .from('tournament_organisers')
+      .select('tournament_id').in('tournament_id', chunk).eq('user_id', organiserId).limit(1);
+    if (coOrg && coOrg.length > 0) return true;
+  }
+  return false;
 }
 
 export async function submitReview(req: Request, res: Response) {

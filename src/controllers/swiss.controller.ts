@@ -18,6 +18,7 @@ import { deleteMatching } from '../utils/softDelete';
 import { swissProgress } from '../utils/swissFinished'; // follow-up gap 3
 import type { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
+import { selectAllIn } from '../utils/selectAll';
 import { writeSettings } from '../utils/settingsKeys';
 import { isTournamentOrganiser, isPairingsArbiter, swissDeskPeople } from '../utils/tournamentAuth';
 import { byeAskRounds, settingsOf } from '../utils/tournamentSettings';
@@ -160,11 +161,14 @@ async function byeDeciders(ctx: Ctx): Promise<string[]> {
 }
 
 /** The entries in this Swiss the caller may ask for (a singles / doubles entry: its players; a team: its captain or co-captain). */
-async function myEntries(ctx: Ctx, userId: string): Promise<string[]> {
+export async function myEntries(ctx: Ctx, userId: string): Promise<string[]> {
   if (!ctx.ids.length) return [];
-  const { data } = await supabase.from('team_members').select('team_id, role').eq('user_id', userId).in('team_id', ctx.ids);
+  // 17 Dec 2026 (no quantity caps): a big Swiss's every entry id in one `.in()` is past what a URL holds — in chunks.
+  const data = await selectAllIn<{ team_id: string; role: string }>(ctx.ids, (ids, from, to) => supabase.from('team_members')
+    .select('team_id, role').eq('user_id', userId).in('team_id', ids).order('team_id', { ascending: true }).range(from, to))
+    .catch(() => [] as Array<{ team_id: string; role: string }>); // a failed read: none, as the one read answered
   const kind = (ctx.t as { entry_kind?: string | null }).entry_kind ?? 'team';
-  return ((data ?? []) as Array<{ team_id: string; role: string }>)
+  return data
     .filter((m) => kind !== 'team' || m.role === 'captain' || m.role === 'vice_captain').map((m) => m.team_id);
 }
 

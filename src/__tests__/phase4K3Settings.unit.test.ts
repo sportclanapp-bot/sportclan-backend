@@ -94,7 +94,8 @@ describe('SC-383 · Refer a friend', () => {
 describe('SC-383 · Export my data', () => {
   const exportDb = (q: Q) => {
     if (q[0] === 'from:messages') return has(q, 'range:[0,999]') ? { data: Array.from({ length: 1000 }, (_, i) => ({ id: `m${i}` })) } : { data: [{ id: 'm1000' }] };
-    if (q[0] === 'from:team_members' && !has(q, 'range:')) return { data: [{ team_id: 'T1' }] };
+    // 17 Dec 2026: "my teams" (team ids only) is paged now, like every section — it was the one unranged read
+    if (q[0] === 'from:team_members' && q.includes('select:["team_id"]')) return { data: [{ team_id: 'T1' }] };
     if (q[0] === 'from:users') return { data: { id: ME, name: '<script>alert(1)</script> & co' } };
     if (q[0] === 'from:badges' || q[0] === 'from:user_badges') return { error: { message: 'boom' } };
     return { data: [] };

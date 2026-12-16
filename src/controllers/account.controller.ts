@@ -7,6 +7,7 @@ import { findSessionByToken, hashRefreshToken } from '../utils/refreshTokenStore
 import { reauthRefusal } from '../utils/reauth';
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
+import { selectAll, selectAllIn } from '../utils/selectAll';
 import { revokeSessionsNow } from '../utils/sessionRevocation';
 import { generateAccessTokenAt } from '../utils/jwt';
 import { denySessions } from '../utils/sessionDeny';
@@ -48,27 +49,31 @@ import { handTournamentsOnDelete } from '../utils/tournamentHeirsOnDelete';
 // read-filter). If the captain was the SOLE member, remove their membership and
 // leave the team inert (0 members) — the empty team is cascade-purged at 30d.
 // Runs best-effort (non-fatal): account deletion must succeed regardless.
-async function resolveCaptainciesOnDelete(userId: string): Promise<void> {
-  const { data: captainRows } = await supabase
+// 17 Dec 2026 (no quantity caps): every captain row and every other member is read, 1000 at a time — one
+// unranged read stops at 1000, so the teams past it kept a deleted captain.
+export async function resolveCaptainciesOnDelete(userId: string): Promise<void> {
+  const captainRows = await selectAll<{ team_id: string }>((from, to) => supabase
     .from('team_members')
     .select('team_id')
     .eq('user_id', userId)
-    .eq('role', 'captain');
+    .eq('role', 'captain')
+    .order('team_id', { ascending: true })
+    .range(from, to));
 
   // Hard-delete list #6: a disbanded team's members are its former-member
   // list — nothing to hand over, and nothing there to remove.
-  const disbanded = await disbandedTeamIds((captainRows || []).map((r) => r.team_id as string));
-  for (const { team_id } of captainRows || []) {
+  const disbanded = await disbandedTeamIds(captainRows.map((r) => r.team_id as string));
+  for (const { team_id } of captainRows) {
     if (disbanded.has(team_id as string)) continue;
-    const { data: others } = await supabase
+    const list = await selectAll<{ user_id: string; role: string; joined_at: string }>((from, to) => supabase
       .from('team_members')
       .select('user_id, role, joined_at')
       .eq('team_id', team_id)
       .neq('user_id', userId)
       .order('joined_at', { ascending: true })
-      .order('user_id', { ascending: true });
+      .order('user_id', { ascending: true })
+      .range(from, to));
 
-    const list = others || [];
     if (list.length === 0) {
       // Sole member — remove the membership; the team goes inert.
       await deleteMatching('team_members', (q) => q.eq('team_id', team_id).eq('user_id', userId), userId, 'account deleted'); // audit #23
@@ -534,15 +539,21 @@ export async function exportData(req: Request, res: Response) {
   // Tournament entries are keyed by TEAM, so they have to be resolved through
   // the user's teams — filtering them by user id would have quietly produced an
   // empty section for everyone.
-  const { data: myTeams } = await supabase
-    .from('team_members').select('team_id').eq('user_id', userId);
-  const myTeamIds = (myTeams ?? []).map((t: any) => t.team_id).filter(Boolean);
-  if (myTeamIds.length > 0) {
-    slices.push(['tournament_entries', exportAll(
-      'tournament_entries',
-      'tournament_id, team_id, status, seed, group_label, entered_at',
-      (q) => q.in('team_id', myTeamIds),
-    )]);
+  // 17 Dec 2026 (no quantity caps): every team of the user, 1000 at a time (one unranged read stopped at 1000),
+  // then their entries with the team ids in chunks (thousands of ids in one `.in()` is past what a URL holds).
+  const myTeams = await exportAll('team_members', 'team_id', (q) => q.eq('user_id', userId).order('team_id', { ascending: true }));
+  const myTeamIds = [...new Set(myTeams.rows.map((t: any) => t.team_id).filter(Boolean))] as string[];
+  if (myTeams.error) {
+    slices.push(['tournament_entries', Promise.resolve({ rows: [], error: myTeams.error })]);
+  } else if (myTeamIds.length > 0) {
+    slices.push(['tournament_entries', selectAllIn<any>(myTeamIds, (ids, from, to) => supabase
+      .from('tournament_entries')
+      .select('tournament_id, team_id, status, seed, group_label, entered_at')
+      .in('team_id', ids)
+      .order('team_id', { ascending: true })
+      .order('tournament_id', { ascending: true })
+      .range(from, to))
+      .then((rows) => ({ rows, error: null as unknown }), (error: unknown) => ({ rows: [] as any[], error }))]);
   }
 
   const { data: profile, error: profileErr } = await supabase

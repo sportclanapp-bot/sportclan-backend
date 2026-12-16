@@ -13,7 +13,7 @@ jest.mock('../utils/supabase', () => ({
     from: (table: string) => {
       const q: any = {};
       const rec = (op: string) => (...args: unknown[]) => { calls.push({ table, op, args }); return q; };
-      for (const op of ['select', 'eq', 'is', 'in', 'not', 'update', 'delete']) q[op] = rec(op);
+      for (const op of ['select', 'eq', 'is', 'in', 'not', 'update', 'delete', 'order', 'range']) q[op] = rec(op); // order / range: the disbanded check pages (17 Dec 2026)
       q.maybeSingle = () => Promise.resolve({ data: single, error: null });
       q.then = (resolve: (v: unknown) => void) => resolve({ data: rows, error: null });
       return q;

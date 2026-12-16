@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
+import { selectAll, selectAllIn } from '../utils/selectAll';
 import { targetUserHidden } from '../utils/blocks';
 
 // GET /users/:id/badges — list badges for a user
@@ -136,18 +137,29 @@ export async function evaluateBadgesForUser(
   let tournamentCount = 0;
   if (needs('general', 'tournament_veteran')) {
     // A user "participates" via any team they're on that entered a tournament.
-    const { data: tms } = await supabase
-      .from('team_members')
-      .select('team_id')
-      .eq('user_id', userId);
-    const teamIds = (tms || []).map((t) => t.team_id);
-    if (teamIds.length > 0) {
-      const { data: entries } = await supabase
-        .from('tournament_entries')
-        .select('tournament_id')
-        .in('team_id', teamIds)
-        .eq('status', 'approved');
-      tournamentCount = new Set((entries || []).map((e) => e.tournament_id)).size;
+    // 17 Dec 2026 (no quantity caps): every team, 1000 at a time (one unranged read stopped at 1000), and their entries
+    // with the team ids in chunks; a failed read is SC-396's — evaluate nothing.
+    try {
+      const tms = await selectAll<{ team_id: string }>((from, to) => supabase
+        .from('team_members')
+        .select('team_id')
+        .eq('user_id', userId)
+        .order('team_id', { ascending: true })
+        .range(from, to));
+      const teamIds = [...new Set(tms.map((t) => t.team_id).filter(Boolean))];
+      if (teamIds.length > 0) {
+        const entries = await selectAllIn<{ tournament_id: string }>(teamIds, (ids, from, to) => supabase
+          .from('tournament_entries')
+          .select('tournament_id, team_id')
+          .in('team_id', ids)
+          .eq('status', 'approved')
+          .order('team_id', { ascending: true })
+          .order('tournament_id', { ascending: true })
+          .range(from, to));
+        tournamentCount = new Set(entries.map((e) => e.tournament_id)).size;
+      }
+    } catch {
+      statsFailed = true;
     }
   }
 

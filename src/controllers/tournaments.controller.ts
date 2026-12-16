@@ -6437,15 +6437,18 @@ async function ladderReplayFrom(tournamentId: string, matchId: string): Promise<
 }
 
 /** The teams the caller plays for in this tournament (their entries). */
-async function myEntryTeams(userId: string, teamIds: string[], managersOnly = false): Promise<string[]> {
+export async function myEntryTeams(userId: string, teamIds: string[], managersOnly = false): Promise<string[]> {
   if (!teamIds.length) return [];
-  let q = supabase.from('team_members').select('team_id').eq('user_id', userId).in('team_id', teamIds);
-  // E-084 (Round 6): a challenge is the team's call, like entering and withdrawing
-  // (SC-267: captain or co-captain). Any member could make one, and became the
-  // match's maker. A singles / doubles entry's players are its captain and co-captain.
-  if (managersOnly) q = q.in('role', ['captain', 'vice_captain']);
-  const { data } = await q;
-  return Array.from(new Set(((data ?? []) as Array<{ team_id: string }>).map((r) => r.team_id)));
+  // 17 Dec 2026 (no quantity caps): a big ladder's every entry id in one `.in()` is past what a URL holds — in chunks.
+  const data = await selectAllIn<{ team_id: string }>(teamIds, (ids, from, to) => {
+    let q = supabase.from('team_members').select('team_id').eq('user_id', userId).in('team_id', ids);
+    // E-084 (Round 6): a challenge is the team's call, like entering and withdrawing
+    // (SC-267: captain or co-captain). Any member could make one, and became the
+    // match's maker. A singles / doubles entry's players are its captain and co-captain.
+    if (managersOnly) q = q.in('role', ['captain', 'vice_captain']);
+    return q.order('team_id', { ascending: true }).range(from, to);
+  }).catch(() => [] as Array<{ team_id: string }>); // a failed read: none, as the one read answered
+  return Array.from(new Set(data.map((r) => r.team_id)));
 }
 
 /** GET /tournaments/:id/ladder — the order, who has a challenge open, and who the caller can challenge. */

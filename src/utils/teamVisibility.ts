@@ -12,6 +12,7 @@
  */
 import { Request, Response, NextFunction } from 'express';
 import { supabase } from './supabase';
+import { selectAllIn } from './selectAll';
 
 export const TEAM_DISBANDED = { error: 'This team was disbanded', code: 'TEAM_DISBANDED' } as const;
 
@@ -61,8 +62,11 @@ export async function isTeamDisbanded(id: string): Promise<boolean | null> {
 export async function disbandedTeamIds(ids: string[]): Promise<Set<string>> {
   const clean = [...new Set(ids.filter(Boolean))];
   if (clean.length === 0) return new Set();
-  const { data } = await supabase.from('teams').select('id').in('id', clean).not('deleted_at', 'is', null);
-  return new Set((data ?? []).map((r: { id: string }) => r.id));
+  // 17 Dec 2026 (no quantity caps): a user's every captained team can be thousands — the ids in chunks, each read paged.
+  // A failed read answers "none disbanded", as the one read did.
+  const data = await selectAllIn<{ id: string }>(clean, (ids, from, to) => supabase.from('teams').select('id').in('id', ids)
+    .not('deleted_at', 'is', null).order('id', { ascending: true }).range(from, to)).catch(() => [] as Array<{ id: string }>);
+  return new Set(data.map((r) => r.id));
 }
 
 /**

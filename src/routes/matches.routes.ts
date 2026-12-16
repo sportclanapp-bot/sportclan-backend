@@ -19,6 +19,7 @@ import {
   abandonMatch,
   voidMatch,
   getCorrection,
+  getCorrectionImpact,
   startCorrection,
   cancelCorrection,
   unvoidMatch,
@@ -96,6 +97,7 @@ router.get('/:id/roster/:side', authenticateToken, getMatchRoster); // N-GF2-B2
 // SC-424: void keeps the match and its events and stops it counting anywhere.
 router.post('/:id/void', authenticateToken, voidMatch);
 router.get('/:id/correction', authenticateToken, getCorrection); // P2C-6
+router.get('/:id/correction/impact', authenticateToken, getCorrectionImpact); // CH-020 (b)
 router.post('/:id/correction', authenticateToken, startCorrection); // P2C-6
 router.delete('/:id/correction', authenticateToken, cancelCorrection); // P2C-6
 router.get('/:id/question', authenticateToken, getQuestion); // P2C-7

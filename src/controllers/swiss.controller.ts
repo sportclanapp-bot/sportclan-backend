@@ -21,11 +21,11 @@ import { supabase } from '../utils/supabase';
 import { writeSettings } from '../utils/settingsKeys';
 import { isTournamentOrganiser, isPairingsArbiter, swissDeskPeople } from '../utils/tournamentAuth';
 import { byeAskRounds, settingsOf } from '../utils/tournamentSettings';
-import { byeWords, entryPlayers, type ByeKind } from '../utils/swissByeRequests';
+import { byeWords, declineStaleByeRequests, entryPlayers, type ByeKind } from '../utils/swissByeRequests';
 import { notifyUsers } from '../utils/notify';
 import { colourPreference, dutchHistory } from '../utils/swissDutch';
 import { computeStats } from '../utils/standings';
-import { swissContext, swissInsertRound, swissLateRounds, swissPairRound, swissRepairDraft, type SwissByeKind } from './tournaments.controller';
+import { swissContext, swissFirstRoundRows, swissInsertRound, swissLateRounds, swissPairRound, swissRepairDraft, type SwissByeKind } from './tournaments.controller';
 import { fillEntryLineups } from '../utils/entryLineups';
 
 type Ctx = NonNullable<Awaited<ReturnType<typeof swissContext>>>;
@@ -336,6 +336,11 @@ export async function publishSwissRound(req: Request, res: Response) {
   const ctx = await swissRepairDraft(found, id); // N-R7-S106: never seat a player who left
   const draft = ctx.sw.draft;
   if (!draft) return res.status(409).json({ error: 'There’s no round waiting to be published.', code: 'NO_DRAFT' });
+  // CH-020 (a): round 1 is written as the draw would have written it (its schedule from the start date) — built first,
+  // so a schedule that no longer fits refuses here and the round keeps waiting.
+  const extras = swissPairRound(ctx, draft.round);
+  const first = draft.round === 1 ? await swissFirstRoundRows(ctx, { ...extras, round: { pairs: draft.pairs, bye: draft.bye } }) : null;
+  if (first && !first.ok) return res.status(400).json({ error: first.error, code: 'SCHEDULE_CAPACITY' });
   // Claim it: the draft goes, the round is paired.
   const { draft: _gone, ...rest } = ctx.sw;
   void _gone;
@@ -344,8 +349,10 @@ export async function publishSwissRound(req: Request, res: Response) {
     columns: { updated_at: new Date().toISOString() }, narrow: (q) => q.eq('settings->swiss->draft->>round', String(draft.round)),
   });
   if (!claim.ok) return res.status(409).json({ error: 'That round was just published.', code: 'ALREADY_PUBLISHED' });
-  const extras = swissPairRound(ctx, draft.round);
-  await swissInsertRound(ctx, draft.round, { ...extras, round: { pairs: draft.pairs, bye: draft.bye } });
+  if (first?.ok) {
+    await declineStaleByeRequests(id, 1).catch(() => 0); // requests still waiting for round 1 can't be met now
+    if (first.rows.length) await supabase.from('matches').insert(first.rows).select('id');
+  } else await swissInsertRound(ctx, draft.round, { ...extras, round: { pairs: draft.pairs, bye: draft.bye } });
   await fillEntryLineups(id); // as after an automatic round
   return res.json({ ok: true, round: draft.round });
 }

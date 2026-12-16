@@ -56,6 +56,7 @@ import { clientIpKey, rateLimitKey, refreshUserId } from './middleware/rateLimit
 import { rateLimitBypassed } from './middleware/rateLimitBypass';
 
 import { sanitizeErrorResponses, globalErrorHandler } from './middleware/errorSanitizer';
+import { hideSwissDraft } from './middleware/hideSwissDraft.middleware'; // CH-020 (a)
 import { sentryErrorHandler } from './middleware/sentryError';
 import { queryAliases } from './middleware/queryAliases.middleware';
 import { sweepStaleLiveMatches, sweepUnplayedScheduledMatches } from './controllers/matches.controller';
@@ -119,6 +120,8 @@ app.use(queryAliases);
 
 // Backstop: scrub internal/DB detail from any 5xx response (SC-44).
 app.use(sanitizeErrorResponses);
+// CH-020 (a): a Swiss round waiting on the Pairings desk goes out as its round number only, never its pairs.
+app.use(hideSwissDraft);
 
 /**
  * SC-431 · budgets that survive a real venue.

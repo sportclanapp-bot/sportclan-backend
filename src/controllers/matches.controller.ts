@@ -12,6 +12,7 @@ import { requestKeyOf, isUniqueClash } from '../utils/idempotency';
 import { escapeLike, orIlikeContains } from '../utils/likeSearch';
 import { lineupToStartProblem, shortSidesForResult, shortSquadGate, teamSheetProblem } from './squads.controller';
 import { isAdminUser } from '../middleware/admin.middleware';
+import { correctionImpactOf } from '../utils/swissCorrectionImpact'; // CH-020 (b)
 import { consentedParticipants, isOnAnyTeam } from '../utils/matchConsent';
 import { matchEventsAll } from '../utils/matchEventsAll';
 import { sportTerms } from '../utils/sportTerms';
@@ -5257,7 +5258,22 @@ export async function getCorrection(req: Request, res: Response) {
   const c = await openCorrectionOf(String(req.params.id));
   // audit D3: only the organisers (and admins) see it "being corrected"; everyone else sees the match as it stood
   if (c && !(await seesCorrection(String(c.tournament_id), req.userId))) return res.json({ correction: null });
-  return res.json({ correction: c ? { id: c.id, reason: c.reason, by: c.actor_id, at: c.created_at, was: resultWords(c.before.match) } : null });
+  return res.json({ correction: c ? { id: c.id, reason: c.reason, by: c.actor_id, at: c.created_at, was: resultWords(c.before.match), later: (c.before as { later?: string[] }).later ?? null } : null }); // CH-020 (b)
+}
+
+/** CH-020 (b) · GET /matches/:id/correction/impact — for the organisers, before they correct: what a correction of this Swiss game changes. */
+export async function getCorrectionImpact(req: Request, res: Response) {
+  const userId = req.userId;
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+  try {
+    const { data: match } = await supabase.from('matches').select('id, tournament_id, round, match_no, bracket, status, team_a_id, team_b_id, team_a_name, team_b_name, score_summary').eq('id', String(req.params.id)).maybeSingle();
+    if (!match) return res.status(404).json({ error: 'Match not found' });
+    if (!match.tournament_id) return res.json({ impact: null });
+    if (!(await isTournamentOrganiser(match.tournament_id, userId)) && !(await isAdminUser(userId))) return res.status(403).json({ error: 'Only an organiser can correct a result.' });
+    return res.json({ impact: await correctionImpactOf(match as never) });
+  } catch {
+    return res.status(500).json({ error: 'Internal server error' });
+  }
 }
 
 export async function startCorrection(req: Request, res: Response) {
@@ -5281,11 +5297,15 @@ export async function startCorrection(req: Request, res: Response) {
     }
     const bracketSlots = await bracketSlotsFilledBy(id);
     if (bracketSlots.played) return res.status(409).json({ error: 'A later match this result decided has been played, so it can’t be corrected now.', code: 'NEXT_ROUND_PLAYED' });
+    // CH-020 (b) (Dipak, 16 Dec 2026): a Swiss game corrected after a later round is paired — the organiser sees what
+    // changes and which games are affected before it is saved (the app's warning; `later_rounds_ok` = seen).
+    const impact = await correctionImpactOf(match);
+    if (impact && req.body?.later_rounds_ok !== true) return res.status(409).json({ error: impact.lines.join(' '), code: 'LATER_ROUNDS_PAIRED', impact });
     const events = (await allRows(() => supabase.from('match_events').select('*').eq('match_id', id), 'id')) as Array<Record<string, any>>;
     const { data: rh } = await supabase.from('rating_history').select('*').eq('match_id', id);
     const { data: row, error: insErr } = await supabase.from('tournament_changes').insert({
       tournament_id: match.tournament_id, match_id: id, kind: 'result_correction', actor_id: userId, reason, public: true,
-      before: { match, events, rating_history: rh ?? [] },
+      before: { match, events, rating_history: rh ?? [], ...(impact ? { later: impact.lines } : {}) },
     }).select('id').single();
     if (insErr || !row) return res.status(503).json({ error: 'Correcting a result isn’t available yet.', code: 'CORRECTIONS_UNAVAILABLE' });
     // Audit D3 v2 (AD-7 checked by Dipak, 2 Dec 2026): the match stays finished while it is corrected — its result,

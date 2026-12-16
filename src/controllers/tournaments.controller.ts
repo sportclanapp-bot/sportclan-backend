@@ -2297,7 +2297,8 @@ async function changeEntry(id: string, entryId: string, userId: string, body: Re
     try { await walkoverOnWithdraw(id, entry.team_id); } catch { /* best-effort */ }
   }
   // N-R7-S106: a Swiss round waiting for the arbiter drops a player who left (best-effort; Publish checks again).
-  if ((status === 'withdrawn' || status === 'rejected') && entry.status === 'approved') {
+  // CH-020 (a): and an unpublished round 1 takes in a player approved meanwhile.
+  if (((status === 'withdrawn' || status === 'rejected') && entry.status === 'approved') || (status === 'approved' && entry.status !== 'approved')) {
     try { const c = await swissContext(id); if (c) await swissRepairDraft(c, id); } catch { /* best-effort */ }
   }
   // E64-009: the organisers hear a team withdrew (whether it had paid, so they can refund) —
@@ -4723,7 +4724,10 @@ export async function swissRepairDraft(ctx: NonNullable<Awaited<ReturnType<typeo
   const d = ctx.sw.draft;
   if (!d) return ctx;
   const seated = [...d.pairs.flatMap((p) => [p.white, p.black]), ...(d.bye ? [d.bye] : [])];
-  if (seated.every((id) => ctx.ids.includes(id))) return ctx;
+  // CH-020 (a): round 1 waiting unpublished — a player approved meanwhile (not on a requested bye) is paired in it too,
+  // as nobody has seen it yet (a later round's draft keeps the old rule: they come in from the next round).
+  const unseated = d.round === 1 && ctx.ids.some((id) => !seated.includes(id) && !ctx.sw.requests?.[id]?.['1']);
+  if (seated.every((id) => ctx.ids.includes(id)) && !unseated) return ctx;
   const again = swissPairRound(ctx, d.round);
   const sw = { ...ctx.sw, draft: { round: d.round, pairs: again.round.pairs, bye: again.round.bye } };
   // E64 final L3 FC-S2: the settings as stored now, with this draft (a settings write never drops another's key).
@@ -4750,6 +4754,36 @@ export async function swissInsertRound(ctx: NonNullable<Awaited<ReturnType<typeo
   const at = withinPlayingHours(lastAt + gap, buildTournamentScheduleConfig(ctx.t, ymd(new Date(lastAt + gap)), undefined, ctx.slug));
   for (const r of rows) r.scheduled_at = new Date(at).toISOString();
   if (rows.length) await supabase.from('matches').insert(rows).select('id');
+}
+
+/**
+ * CH-020 (a) (Dipak, 16 Dec 2026) · round 1 of a checked Swiss, published from the Pairings desk: its rows exactly as
+ * the draw would have written them — the draw's rules ('group' stage), the tournament's schedule from its start date
+ * (its day hours, courts and the courts / players its sibling events hold), a bye at the first board's time. Built
+ * before the round is claimed, so a schedule that no longer fits refuses the publish and changes nothing.
+ */
+export async function swissFirstRoundRows(ctx: NonNullable<Awaited<ReturnType<typeof swissContext>>>, paired: ReturnType<typeof swissPairRound>): Promise<{ ok: true; rows: any[] } | { ok: false; error: string }> {
+  const id = ctx.t.id as string;
+  const { data: t } = await supabase.from('tournaments')
+    .select('id, sport_id, venue, city_id, start_date, end_date, created_by, daily_start_time, daily_end_time, match_duration_minutes, buffer_minutes, ground_count, ground_names, match_rules, settings, parent_id, entry_kind')
+    .eq('id', id).maybeSingle();
+  if (!t) return { ok: false, error: 'Tournament not found' };
+  const startDateYmd = ((t as { start_date?: string | null }).start_date ?? ymd()) as string;
+  const fallbackStartIso = new Date(`${startDateYmd}T00:00:00.000Z`).toISOString();
+  const schedCfg = buildTournamentScheduleConfig(t as never, startDateYmd, await loadDayWindows(id), await sportSlugOf((t as { sport_id: string }).sport_id));
+  const shared = await sharedScheduleFor(t as { id: string; parent_id?: string | null }, ctx.ids, startDateYmd, schedCfg.durationMin);
+  if (shared) Object.assign(schedCfg, shared);
+  const rules = fixtureRulesFor(ctx.slug, (t as { match_rules?: unknown }).match_rules ?? null, 'group', (t as { entry_kind?: string }).entry_kind);
+  const legacy = legacyFromRules(ctx.slug, rules);
+  const fixtureDefaults = { format: legacy.format, ...(ctx.slug === 'cricket' ? { overs: legacy.overs } : {}), rules };
+  const rows = swissRoundRows(paired.round, 1, ctx.nameOf, {
+    sport_id: (t as { sport_id: unknown }).sport_id, tournament_id: id, venue: (t as { venue?: unknown }).venue ?? null, city_id: (t as { city_id?: unknown }).city_id ?? null,
+    created_by: (t as { created_by: string }).created_by, fixtureDefaults,
+  }, { requested: paired.requested });
+  const sched = applyScheduleToRows(rows.filter((r) => !r.score_summary?.bye), schedCfg, fallbackStartIso);
+  if (!sched.ok) return { ok: false, error: sched.error };
+  for (const r of rows) if (r.score_summary?.bye) r.scheduled_at = rows.find((x) => !x.score_summary?.bye)?.scheduled_at ?? fallbackStartIso;
+  return { ok: true, rows };
 }
 
 /**
@@ -5930,7 +5964,8 @@ export async function generateFixtures(req: Request, res: Response) {
         .from('matches')
         .select('id', { count: 'exact', head: true })
         .eq('tournament_id', id);
-      if ((matchCount && matchCount > 0) || String(tournament.format) === 'ladder') { // T16: a ladder is set with no matches
+      if ((matchCount && matchCount > 0) || String(tournament.format) === 'ladder' // T16: a ladder is set with no matches
+        || (String(tournament.format) === 'swiss' && settingsOf(tournament as { settings?: unknown }).swiss?.draft)) { // CH-020 (a): a checked Swiss's round 1 waits as a draft
         // Real bracket exists — genuinely already generated.
         return res.status(409).json({ error: 'Fixtures already generated for this tournament.' });
       }
@@ -6083,6 +6118,16 @@ export async function generateFixtures(req: Request, res: Response) {
       const sched = applyScheduleToRows(rows.filter((r) => !r.score_summary?.bye), schedCfg, fallbackStartIso);
       if (!sched.ok) { await releaseFixtureClaim(id); return res.status(400).json({ error: sched.error, code: 'SCHEDULE_CAPACITY' }); }
       for (const r of rows) if (r.score_summary?.bye) r.scheduled_at = rows.find((x) => !x.score_summary?.bye)?.scheduled_at ?? fallbackStartIso;
+      // CH-020 (a) (Dipak, 16 Dec 2026): "I check each round first" — round 1 too waits on the Pairings desk as a draft
+      // (no match rows, so no player, follower, public read, notification or export sees it) until the organiser or an
+      // arbiter publishes it (publishSwissRound writes it as the draw would have: swissFirstRoundRows). The schedule was
+      // checked above, so a draw that can't fit is still refused here.
+      if (swSet?.check === true) {
+        await writeSettings(id, (cur) => ({ ...cur, swiss: { ...(swSet ?? {}), rounds, paired: 0, tpn, draft: { round: 1, pairs: r1.pairs, bye: r1.bye } } }), { columns: { status: statusAfterFixtures(tournament.start_date as string | null) } });
+        const desk = (await swissDeskPeople(id).catch(() => [] as string[])).filter((u) => u !== userId);
+        if (desk.length) await notifyUsers(desk, { type: 'tournament_updated', title: 'Round 1 pairings are ready', body: 'Check them, swap if needed, then publish.', data: { tournamentId: id } }, { actorId: userId }).catch(() => undefined);
+        return res.json({ success: true, matchesCreated: 0, format, waiting_round: 1 });
+      }
       const { error } = await supabase.from('matches').insert(rows).select('id');
       if (error) throw new Error('fixture insert failed');
       await writeSettings(id, (cur) => ({ ...cur, swiss: { ...(swSet ?? {}), rounds, paired: 1, tpn } }), { columns: { status: statusAfterFixtures(tournament.start_date as string | null) } });

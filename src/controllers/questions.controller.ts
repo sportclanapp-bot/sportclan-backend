@@ -117,7 +117,7 @@ export async function decideQuestion(req: Request, res: Response) {
     const why = `Questioned: ${q.reason}${note ? ` · ${note}` : ''}`;
     let extra: Record<string, unknown> = {};
     if (decision === 'correct') {
-      const r = await invokeController<Record<string, unknown>>(startCorrection, { userId, params: { id }, body: { reason: why } });
+      const r = await invokeController<Record<string, unknown>>(startCorrection, { userId, params: { id }, body: { reason: why, later_rounds_ok: req.body?.later_rounds_ok === true } }); // CH-020 (b): the warning seen on "Correct it"
       if (r.status !== 200) return res.status(r.status).json(r.body);
     } else if (decision === 'replay') {
       const v = await invokeController<Record<string, unknown>>(voidMatch, { userId, params: { id }, body: { reason: `Replay ordered · ${why}` } });

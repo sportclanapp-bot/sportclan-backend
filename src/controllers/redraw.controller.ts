@@ -62,8 +62,10 @@ export async function redraw(req: Request, res: Response) {
     // E64 final L3 FC-S2: made on the settings as stored when written (another write's keys kept).
     const unpaired = (cur: Record<string, unknown>) => {
       const next = { ...cur };
-      const swiss = next.swiss as { rounds?: number; paired?: number } | undefined;
+      const swiss = next.swiss as { rounds?: number; paired?: number; draft?: unknown } | undefined;
       if (swiss && swiss.paired) next.swiss = { ...swiss, paired: 0 };
+      // CH-020 (a): a checked Swiss's round 1 waiting unpublished goes with the draw (the new draw drafts it again).
+      if (swiss && swiss.draft) { const { draft: _d, ...rest } = next.swiss as Record<string, unknown>; void _d; next.swiss = rest; }
       return next;
     };
     const w = await writeSettings(id, (cur) => unpaired(cur as Record<string, unknown>) as never, { columns: { fixtures_generated: false, status: 'upcoming', updated_at: new Date().toISOString() } });
@@ -72,8 +74,9 @@ export async function redraw(req: Request, res: Response) {
     if (row.parent_id) await refreshParentOf(id);
     // audit A7 (P2C-8 B): every fixture replaced is a fixture change — in the history for everyone
     if (matches.length) await logChange({ tournament_id: id, kind: 'draw_remade', actor_id: userId, before: { count: matches.length } }); // the new draw follows (Generate fixtures)
-    // Everyone entered hears it once.
-    try {
+    // Everyone entered hears it once — when there was a draw to see (CH-020 (a): an unpublished round 1 showed nobody anything).
+    const unpublished = !matches.length && !!(row.settings?.swiss as { draft?: unknown } | undefined)?.draft;
+    if (!unpublished) try {
       const ents = await allRows(() => supabase.from('tournament_entries').select('team_id').eq('tournament_id', id).eq('status', 'approved'));
       const teamIds = [...new Set(((ents ?? []) as Array<{ team_id: string | null }>).map((e) => e.team_id).filter(Boolean))] as string[];
       if (teamIds.length) {

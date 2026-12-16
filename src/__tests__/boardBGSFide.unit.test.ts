@@ -45,6 +45,11 @@ describe('BG-S2 · 16.2.4 / 16.3.1: a forfeit loss counts as the loss it is, in 
   it('SB A = 1 × X 0 + ½ × Z 1 = ½', () => {
     expect(value(ids, ms, 'sonneborn_berger', 'A', swiss(2))).toBe(0.5);
   });
+  it('16.2.3: a requested bye followed by a game counts as awarded (no draw adjustment) — BH A = B 1 + X ½ = 1½', () => {
+    // R1 X asks for a zero bye, A–B 1-0; R2 A–X ½, B the pairing bye. X ½ (adjusted ½, not 1), B 1.
+    const m2 = [bye(1, 'X', 'zero'), g(1, 'A', 'B', 'w'), g(2, 'A', 'X', 'd'), bye(2, 'B')];
+    expect(value(['A', 'B', 'X'], m2, 'buchholz', 'A', swiss(2))).toBe(1.5);
+  });
   it('the same with no FIDE reading handed in (a forfeit loss is never a draw)', () => {
     expect(value(ids, ms, 'buchholz', 'A')).toBe(1);
   });

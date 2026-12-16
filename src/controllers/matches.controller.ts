@@ -3711,7 +3711,7 @@ export async function completeMatch(req: Request, res: Response) {
         return res.status(409).json({ error: 'The match ended level at time — it’s a draw.', code: 'TIMED_LEVEL' });
       }
       // N-R7-S28: a scored basketball game can't end level, and its winner is the side ahead.
-      if (normSportSlug(sportRow?.slug) === 'basketball' && !tieSpecOf('basketball', rulesOf('basketball', match))?.series) {
+      if (normSportSlug(sportRow?.slug) === 'basketball' && !deskSent && !tieSpecOf('basketball', rulesOf('basketball', match))?.series) { // TG-C06D: a venue desk's result against the play goes on to the held clash (AD-22), as F-B-10 for best-of sports
         const bb = basketballEndRefusal(canonical as never, winnerSide, { A: match.team_a_name, B: match.team_b_name });
         // E64 final (L3 FB-S3): the refusal names a registered team (the names are read only when refusing).
         if (bb) return res.status(409).json(basketballEndRefusal(canonical as never, winnerSide, await matchSideTexts(match as never)) ?? bb);

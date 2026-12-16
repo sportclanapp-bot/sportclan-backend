@@ -1,6 +1,8 @@
 /** SC-326: integration tests talk to a backend over HTTP: the LOCAL one by default (Q9: seed it with
  *  scripts/seed-local-integration.mjs); live only with SC_BASE + SC_LIVE=1 (src/__tests__/targetBase.ts). */
 module.exports = {
+  // 15 Dec 2026 (STANDING, after the Mac froze under 18 jest workers): never more than 2 workers; the watchdog also renices test runners.
+  maxWorkers: 2,
   preset: 'ts-jest',
   testEnvironment: 'node',
   testMatch: ['**/__tests__/**/*.test.ts'],

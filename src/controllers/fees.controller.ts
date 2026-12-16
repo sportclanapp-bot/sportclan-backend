@@ -14,11 +14,17 @@ import { isTournamentOrganiser, tournamentOrganiserIds } from '../utils/tourname
 import { notifyUsers } from '../utils/notify';
 import { settingsOf } from '../utils/tournamentSettings';
 import { isUuid } from '../utils/uuid';
+import { allRows, selectAllIn } from '../utils/selectAll';
 
+/** The teams the user captains / co-captains. N-j (Dipak, 16 Dec 2026): a failed read THROWS — it is never an empty list
+ *  (that read as "no team here": the fee card vanished silently and "I've paid" said NOT_CAPTAIN). */
 async function managerTeams(userId: string): Promise<string[]> {
-  const { data } = await supabase.from('team_members').select('team_id').eq('user_id', userId).in('role', ['captain', 'vice_captain']);
-  return ((data ?? []) as Array<{ team_id: string }>).map((r) => r.team_id);
+  // no quantity caps: every team the user manages, past the 1,000-row page
+  const data = await allRows<{ team_id: string }>(() => supabase.from('team_members').select('team_id').eq('user_id', userId).in('role', ['captain', 'vice_captain']), 'team_id');
+  return data.map((r) => r.team_id);
 }
+/** N-j: what a read failure says — the card shows it with a Retry, never nothing. */
+const FEE_READ_FAILED = { error: 'Couldn’t load the entry fee. Try again.', code: 'FEE_READ_FAILED' };
 async function entryOf(tid: string, entryId: string) {
   const { data } = await supabase.from('tournament_entries').select('id, team_id, status, fee_paid_at, fee_claimed_at, fee_claim_ref, team:teams!team_id(name)').eq('id', entryId).eq('tournament_id', tid).maybeSingle();
   return data as { id: string; team_id: string; status: string; fee_paid_at: string | null; fee_claimed_at: string | null; fee_claim_ref: string | null; team: { name?: string } | null } | null;
@@ -33,12 +39,20 @@ export async function myFee(req: Request, res: Response) {
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
   const tid = String(req.params.id);
   if (!isUuid(tid)) return res.status(404).json({ error: 'Tournament not found' });
-  const { data: t } = await supabase.from('tournaments').select('id, name, entry_fee, settings').eq('id', tid).maybeSingle();
+  const { data: t, error: tErr } = await supabase.from('tournaments').select('id, name, entry_fee, settings').eq('id', tid).maybeSingle();
+  if (tErr) return res.status(503).json(FEE_READ_FAILED); // N-j: a failed read is not "not found"
   if (!t) return res.status(404).json({ error: 'Tournament not found' });
-  const teams = await managerTeams(userId);
-  const { data, error } = teams.length
-    ? await supabase.from('tournament_entries').select('id, team_id, status, fee_paid_at, fee_claimed_at, fee_claim_ref, team:teams!team_id(name)').eq('tournament_id', tid).in('team_id', teams).in('status', ['pending', 'approved', 'waitlisted'])
-    : { data: [], error: null };
+  // N-j: the managed-teams read failing says "unavailable" (as the entries read below does), never an empty card
+  let teams: string[];
+  try { teams = await managerTeams(userId); } catch { return res.json({ entries: [], fee: Number(t.entry_fee ?? 0), upi: null, unavailable: true }); }
+  // the teams go in chunks (a manager of hundreds of teams overflows one URL), all pages read
+  let data: Array<{ id: string; team_id: string; status: string; fee_paid_at: string | null; fee_claimed_at: string | null; fee_claim_ref: string | null; team: { name?: string } | null }> = [];
+  let error: unknown = null;
+  if (teams.length) {
+    try {
+      data = await selectAllIn(teams, (c, f, to) => supabase.from('tournament_entries').select('id, team_id, status, fee_paid_at, fee_claimed_at, fee_claim_ref, team:teams!team_id(name)').eq('tournament_id', tid).in('team_id', c).in('status', ['pending', 'approved', 'waitlisted']).order('id').range(f, to)) as typeof data;
+    } catch (e) { error = e; }
+  }
   if (error) return res.json({ entries: [], fee: Number(t.entry_fee ?? 0), upi: null, unavailable: true });
   const upi = settingsOf(t as { settings?: unknown }).upi ?? null;
   return res.json({
@@ -72,7 +86,9 @@ export async function claimPaid(req: Request, res: Response) {
     if (!(Number(t.entry_fee ?? 0) > 0)) return res.status(409).json({ error: 'This tournament has no entry fee.', code: 'NO_FEE' });
     const e = await entryOf(tid, entryId);
     if (!e) return res.status(404).json({ error: 'Entry not found' });
-    if (!(await managerTeams(userId)).includes(e.team_id)) return res.status(403).json({ error: 'Only the team’s captain or co-captain can say it’s paid.', code: 'NOT_CAPTAIN' });
+    let mine: string[];
+    try { mine = await managerTeams(userId); } catch { return res.status(503).json({ error: 'Couldn’t check your teams. Try again.', code: 'FEE_READ_FAILED' }); } // N-j: not NOT_CAPTAIN
+    if (!mine.includes(e.team_id)) return res.status(403).json({ error: 'Only the team’s captain or co-captain can say it’s paid.', code: 'NOT_CAPTAIN' });
     if (e.fee_paid_at) return res.status(409).json({ error: 'The organiser has already marked it paid.', code: 'ALREADY_PAID' });
     const { error } = await supabase.from('tournament_entries').update({ fee_claimed_at: new Date().toISOString(), fee_claim_ref: ref || null }).eq('id', entryId);
     if (error) return res.status(503).json({ error: 'Saying it’s paid isn’t available yet.', code: 'FEE_CLAIMS_UNAVAILABLE' });

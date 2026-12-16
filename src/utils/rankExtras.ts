@@ -10,7 +10,8 @@ import { allRows, selectAllIn } from './selectAll';
 import { fairPlayPoints, type CardEvent } from './fairPlay';
 import { settingsOf, tiebreakToken, pointsAdjustMap, usesFedRatings } from './tournamentSettings';
 import { federationOf } from './boardFederation';
-import type { RankExtra } from './standings';
+import { fideExtraFor, type RankExtra, type FideExtra } from './standings';
+import { getSport, normSportSlug } from './sportCache';
 import { entryRatingsFor, type RatingTournament } from './tournamentRatings'; // BG-F1
 
 export const usesFairPlay = (rules: unknown): boolean =>
@@ -21,7 +22,7 @@ export const usesRatings = (rules: unknown): boolean =>
   Array.isArray(rules) && rules.some((r) => tiebreakToken(r) === 'aro' || tiebreakToken(r) === 'tpr');
 
 export async function rankExtrasFor(
-  t: { settings?: unknown; tiebreaker_rules?: unknown; sport_id?: unknown },
+  t: { settings?: unknown; tiebreaker_rules?: unknown; sport_id?: unknown; format?: unknown },
   matches: Array<{ id: string; team_a_id?: string | null; team_b_id?: string | null }>,
   /** N-R7-338 (SIDE-C1b-1): with the tournament's id, its entries' seeds place teams level on everything. */
   tournamentId?: string | null,
@@ -45,10 +46,12 @@ export async function rankExtrasFor(
   }
   // N-R7-338 (SIDE-C1b-1): the seeds, the last word before the team id (a box nobody has played in yet reads in seed order).
   let seeds: Map<string, number> | undefined;
+  let withdrawn: string[] = []; // BG-S1: FIDE 16.1.1, a Swiss's rounds after a withdrawal
   if (tournamentId) {
     try {
-      const rows = await allRows<{ team_id: string; seed: number | null; entered_at?: string | null }>(() => supabase
-        .from('tournament_entries').select('id, team_id, seed, entered_at').eq('tournament_id', tournamentId));
+      const rows = await allRows<{ team_id: string; seed: number | null; entered_at?: string | null; status?: string | null }>(() => supabase
+        .from('tournament_entries').select('id, team_id, seed, entered_at, status').eq('tournament_id', tournamentId));
+      withdrawn = (rows ?? []).filter((r) => r?.team_id && r.status === 'withdrawn').map((r) => r.team_id);
       const m = new Map<string, number>();
       for (const r of rows ?? []) if (r?.team_id && r.seed != null && Number.isFinite(Number(r.seed))) m.set(r.team_id, Number(r.seed));
       // N-R7-348 (SIDE-C2b-1): unseeded entries follow the seeded ones in entry order
@@ -59,7 +62,18 @@ export async function rankExtrasFor(
       if (m.size) seeds = m;
     } catch { /* no seeds: the team id decides, as before */ }
   }
+  // BG-S1..S4 / S6: how FIDE C.07 reads the chess event's unplayed games (a Swiss, or pre-set pairings).
+  let fide: FideExtra | null = null;
+  if (matches.length) {
+    let format = typeof t.format === 'string' ? t.format : null; let sportId = typeof t.sport_id === 'string' ? t.sport_id : null;
+    if ((!format || !sportId) && tournamentId) {
+      const { data } = await supabase.from('tournaments').select('format, sport_id').eq('id', tournamentId).maybeSingle();
+      format = format ?? ((data as { format?: string } | null)?.format ?? null); sportId = sportId ?? ((data as { sport_id?: string } | null)?.sport_id ?? null);
+    }
+    const slug = sportId ? normSportSlug((await getSport(sportId))?.slug) : null;
+    fide = fideExtraFor({ sportSlug: slug, format, swissRounds: settingsOf(t as { settings?: unknown }).swiss?.rounds ?? null, withdrawn });
+  }
   const lots = settingsOf(t as { settings?: unknown }).lots ?? {};
   const adjust = pointsAdjustMap((t as { settings?: unknown }).settings); // P2C-12
-  return (group) => ({ ...(adjust.size ? { adjust } : {}), ...(fairPlay ? { fairPlay } : {}), ...(ratings ? { ratings } : {}), ...(seeds ? { seeds } : {}), ...(lots[group ?? ''] ? { lots: lots[group ?? ''] } : {}) });
+  return (group) => ({ ...(fide ? { fide } : {}), ...(adjust.size ? { adjust } : {}), ...(fairPlay ? { fairPlay } : {}), ...(ratings ? { ratings } : {}), ...(seeds ? { seeds } : {}), ...(lots[group ?? ''] ? { lots: lots[group ?? ''] } : {}) });
 }

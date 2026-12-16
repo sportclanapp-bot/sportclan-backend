@@ -620,7 +620,26 @@ export type RankExtra = {
    * team id, so a box (or group) nobody has played in yet reads in seed order.
    */
   seeds?: Map<string, number>;
+  /**
+   * BG-S1..S4 / BG-S6 (16 Dec 2026) · how FIDE C.07 (1 March 2026) reads a chess event's unplayed games (`fideExtraFor`):
+   * a Swiss — its number of rounds (16.4.2's cap) and the entrants who withdrew (16.1.1: every round after a withdrawal is
+   * a zero-point bye); direct encounter counts games played over the board only (6.1.1) and ranks a part-met group by 6.3 —
+   * or pre-set pairings (a round robin, a league, groups: 15.2, a forfeit is a game like any other). Absent: as a Swiss
+   * with no withdrawals, its rounds read off the games.
+   */
+  fide?: FideExtra;
 };
+export type FideExtra = { pairing: 'swiss'; rounds: number | null; withdrawn: string[] } | { pairing: 'preset' };
+/** BG-S1..S4 · the FIDE reading for a chess event (null for another sport, or a knockout: no table to rank). */
+export function fideExtraFor(o: { sportSlug?: string | null; format?: string | null; swissRounds?: number | null; withdrawn?: Iterable<string> | null }): FideExtra | null {
+  if (o.sportSlug !== 'chess') return null;
+  if (o.format === 'swiss') {
+    const r = Number(o.swissRounds);
+    return { pairing: 'swiss', rounds: Number.isInteger(r) && r > 0 ? r : null, withdrawn: [...(o.withdrawn ?? [])] };
+  }
+  if (o.format === 'round_robin' || o.format === 'league' || o.format === 'groups_knockout') return { pairing: 'preset' };
+  return null;
+}
 
 type ChessCriterion = 'buchholz' | 'sonneborn_berger' | 'buchholz_cut1' | 'buchholz_median' | 'wins_black' | 'games_black' | 'progressive' | 'aro' | 'koya' | 'tpr';
 const CHESS_CRITERIA = new Set<Criterion>(['buchholz', 'sonneborn_berger', 'buchholz_cut1', 'buchholz_median', 'wins_black', 'games_black', 'progressive', 'aro', 'koya', 'tpr']); // CH-3: tpr
@@ -660,19 +679,28 @@ const GLOBAL_CRITERION: Record<Exclude<Criterion, 'head_to_head' | 'h2h_two' | '
  * Stage 12 · CH1 · each player's rounds the FIDE way (C.07, 2026): every game
  * played (opponent, result, colour) and every unplayed round — the pairing's
  * bye (a win), a bye asked for (half / zero / full), absent (zero), a forfeit
- * won or lost. "Voluntary" unplayed rounds (VUR) are the ones the player chose
- * or caused: a bye asked for, absent, a forfeit lost. Side B played Black.
+ * won or lost. "Voluntary" unplayed rounds (VUR, 16.1.2) are the ones the player
+ * chose or caused: a half- or zero-point bye asked for, absent, a forfeit lost
+ * (BG-S1..S3: a full-point bye is not one — 16.2.1, with the pairing's bye).
+ * Side B played Black. BG-S1 · FIDE 16.1.1: in a Swiss, every round after a
+ * player withdrew is a zero-point bye (the rounds paired so far, up to the
+ * Swiss's own number).
+ * `kind`: 'game' | 'pab' (the pairing's bye, or a full-point bye) | 'req' (a half / zero bye asked for, absent, or
+ * after a withdrawal) | 'fw' / 'fl' (a forfeit won / lost).
  */
-type ChessRound = { round: number; opp: string | null; res: 'w' | 'd' | 'l'; played: boolean; vur: boolean; black: boolean };
-function chessLog(teamIds: string[], matches: GMatch[]): Map<string, ChessRound[]> {
+type ChessRound = { round: number; opp: string | null; res: 'w' | 'd' | 'l'; played: boolean; vur: boolean; black: boolean; kind: 'game' | 'pab' | 'req' | 'fw' | 'fl' };
+function chessLog(teamIds: string[], matches: GMatch[], fide?: FideExtra): Map<string, ChessRound[]> {
   const inSet = new Set(teamIds);
   const log = new Map<string, ChessRound[]>(teamIds.map((id) => [id, []]));
+  let lastRound = 0;
   matches.forEach((m, i) => {
     const a = m.team_a_id; const b = m.team_b_id;
     const round = Number(m.round ?? i + 1) || i + 1;
+    if (a) lastRound = Math.max(lastRound, round);
     if (a && !b && m.score_summary?.bye === true && m.status === 'completed' && inSet.has(a)) {
       const kind = m.score_summary?.bye_kind;
-      log.get(a)!.push({ round, opp: null, res: kind === 'half' ? 'd' : kind === 'zero' ? 'l' : 'w', played: false, vur: kind === 'half' || kind === 'zero' || kind === 'full', black: false });
+      const req = kind === 'half' || kind === 'zero';
+      log.get(a)!.push({ round, opp: null, res: kind === 'half' ? 'd' : kind === 'zero' ? 'l' : 'w', played: false, vur: req, black: false, kind: req ? 'req' : 'pab' });
       return;
     }
     if (!a || !b || !inSet.has(a) || !inSet.has(b)) return;
@@ -682,11 +710,54 @@ function chessLog(teamIds: string[], matches: GMatch[]): Map<string, ChessRound[
     const ra: 'w' | 'd' | 'l' = m.winner_team_id === a ? 'w' : m.winner_team_id === b ? 'l' : 'd';
     const rb: 'w' | 'd' | 'l' = ra === 'w' ? 'l' : ra === 'l' ? 'w' : 'd';
     const forfeit = isWalkover(m);
-    log.get(a)!.push({ round, opp: b, res: ra, played: !forfeit, vur: forfeit && ra === 'l', black: false });
-    log.get(b)!.push({ round, opp: a, res: rb, played: !forfeit, vur: forfeit && rb === 'l', black: true });
+    const kindOf = (r: 'w' | 'd' | 'l'): ChessRound['kind'] => (!forfeit ? 'game' : r === 'l' ? 'fl' : 'fw');
+    log.get(a)!.push({ round, opp: b, res: ra, played: !forfeit, vur: forfeit && ra === 'l', black: false, kind: kindOf(ra) });
+    log.get(b)!.push({ round, opp: a, res: rb, played: !forfeit, vur: forfeit && rb === 'l', black: true, kind: kindOf(rb) });
   });
+  if (fide?.pairing === 'swiss') {
+    const upTo = fide.rounds != null ? Math.min(lastRound, fide.rounds) : lastRound;
+    for (const id of fide.withdrawn) {
+      const l = log.get(id); if (!l) continue;
+      const after = l.reduce((x, r) => Math.max(x, r.round), 0);
+      for (let r = after + 1; r <= upTo; r++) l.push({ round: r, opp: null, res: 'l', played: false, vur: true, black: false, kind: 'req' });
+    }
+  }
   for (const l of log.values()) l.sort((x, y) => x.round - y.round);
   return log;
+}
+
+/**
+ * BG-S4 · FIDE C.07 art. 6 for a Swiss's tied players: ranked subsets, best first (a subset of 2+ is still level).
+ * Games played over the board only (6.1.1); a pair that met more than once adds the average (6.1.2).
+ */
+function swissDirectEncounter(group: string[], matches: GMatch[], pts: PointsModel): string[][] {
+  if (group.length < 2) return [group];
+  const inSet = new Set(group);
+  const met = new Map<string, number[]>(); // "a|b" → a's points in each game
+  for (const m of matches) {
+    const a = m.team_a_id; const b = m.team_b_id;
+    if (!a || !b || !inSet.has(a) || !inSet.has(b) || isWalkover(m)) continue;
+    if (m.status !== 'completed') continue;
+    const ra = m.winner_team_id === a ? pts.win : m.winner_team_id === b ? pts.loss : pts.draw;
+    const rb = m.winner_team_id === b ? pts.win : m.winner_team_id === a ? pts.loss : pts.draw;
+    (met.get(`${a}|${b}`) ?? met.set(`${a}|${b}`, []).get(`${a}|${b}`)!).push(ra);
+    (met.get(`${b}|${a}`) ?? met.set(`${b}|${a}`, []).get(`${b}|${a}`)!).push(rb);
+  }
+  const got = new Map(group.map((x) => [x, 0])); const missing = new Map(group.map((x) => [x, 0]));
+  for (const a of group) for (const b of group) {
+    if (a === b) continue;
+    const g = met.get(`${a}|${b}`);
+    if (g?.length) got.set(a, got.get(a)! + g.reduce((x, y) => x + y, 0) / g.length);
+    else missing.set(a, missing.get(a)! + 1);
+  }
+  if (group.every((x) => missing.get(x) === 0)) {
+    const vals = [...new Set(group.map((x) => got.get(x)!))].sort((x, y) => y - x);
+    if (vals.length === 1) return [group];
+    return vals.flatMap((v) => swissDirectEncounter(group.filter((x) => got.get(x) === v), matches, pts));
+  }
+  const top = group.find((a) => group.every((b) => b === a || got.get(a)! > got.get(b)! + missing.get(b)! * pts.win));
+  if (!top) return [group];
+  return [[top], ...swissDirectEncounter(group.filter((x) => x !== top), matches, pts)];
 }
 
 /** Map a configured tiebreaker_rules token to a known criterion (or null to ignore). */
@@ -834,6 +905,13 @@ export function rankTeamsDetailed(
     // BD-12 (Dipak, 3 Dec 2026: A) · BWF GCR 16.2.2 / 16.2.3.1 / 16.2.4.1: the match between them decides two level;
     // three or more aren't separated here (the steps after it go first; a pair they leave comes back to it).
     if (crit === 'h2h_two' && ids.length !== 2) return new Map(ids.map((id) => [id, 0]));
+    // BG-S4 · FIDE C.07 art. 6 in a chess Swiss: only games played over the board count (6.1.1: a forfeit is out),
+    // two who met twice add their average (6.1.2); all met → the mini-table ranks them, a still-level subset again
+    // (6.2); not all met → only a player sure to top it whatever the missing games bring is placed, then the next (6.3).
+    if (crit === 'head_to_head' && extra.fide?.pairing === 'swiss') {
+      const groups = swissDirectEncounter(ids, matches, pts);
+      return new Map(groups.flatMap((g, i) => g.map((id) => [id, -i] as [string, number])));
+    }
     if (crit === 'head_to_head' || crit === 'h2h_two') {
       const h2h = computeStats(ids, matches, new Set(ids), pts);
       return new Map(ids.map((id) => [id, h2h.get(id)?.points ?? 0]));
@@ -848,21 +926,43 @@ export function rankTeamsDetailed(
     // the points of the opponents beaten, plus half those drawn with.
     // Stage 8 · F8: fair-play points (higher is better: 0 is a clean record).
     if (crit === 'fair_play') return new Map(ids.map((id) => [id, extra.fairPlay?.get(id) ?? 0]));
-    // Stage 12 · CH1 · FIDE C.07 (2026): a player's own unplayed rounds count as
-    // games against a "dummy opponent" with the player's own score; an
-    // opponent's voluntary unplayed rounds at the end of their event (a bye asked
-    // for in the last round, or followed only by others) count as draws in their
-    // score; Cut-1 drops a voluntary unplayed round first, else the lowest;
-    // Median drops the highest and the lowest.
+    // Stage 12 · CH1 · FIDE C.07 (1 March 2026), art. 16 (a Swiss's unplayed rounds), as BG-S1..S3 put it right:
+    //  · an opponent's score (16.3): every unplayed round counts as awarded, except a requested bye followed only by
+    //    voluntary unplayed rounds (or in the last round), which counts as a draw (16.3.2) — a forfeit loss is never
+    //    turned into a draw (16.2.4, whenever it falls), and a round after a withdrawal is such a bye (16.1.1);
+    //  · a player's own unplayed rounds (16.4): a game against a dummy whose score is the player's own, capped at the
+    //    scheduled opponent's adjusted score for a forfeit (16.4.1), at a draw's points × the rounds otherwise (16.4.2);
+    //  · Cut-1 and Median cut a voluntary unplayed round's contribution first (16.5).
+    // BG-S6 · with pre-set pairings (a round robin) a forfeit is a game like any other (15.2), rating tie-breaks and
+    // the own-record ones (wins with Black…) apart.
     if (isChessCriterion(crit)) {
-      chess = chess ?? chessLog(teamIds, matches);
+      chess = chess ?? chessLog(teamIds, matches, extra.fide);
+      const preset = extra.fide?.pairing === 'preset';
+      const rounds = (extra.fide?.pairing === 'swiss' ? extra.fide.rounds : null)
+        ?? Math.max(0, ...[...chess.values()].flatMap((l) => l.map((r) => r.round)));
       const ptsOf = (id: string) => globalStats.get(id)?.points ?? 0;
       const resPts = (r: 'w' | 'd' | 'l') => (r === 'w' ? pts.win : r === 'd' ? pts.draw : pts.loss);
+      const asGame = (r: ChessRound) => r.played || (preset && (r.kind === 'fw' || r.kind === 'fl'));
       const adjusted = (id: string) => {
         const rs = chess!.get(id) ?? [];
         let score = ptsOf(id);
-        for (let k = rs.length - 1; k >= 0 && !rs[k]!.played && rs[k]!.vur; k--) score += pts.draw - resPts(rs[k]!.res);
+        for (let k = 0; k < rs.length; k++) {
+          if (rs[k]!.kind === 'req' && rs.slice(k + 1).every((y) => y.vur)) score += pts.draw - resPts(rs[k]!.res);
+        }
         return score;
+      };
+      /** What one round adds: the opponent's adjusted score, or the dummy's (16.4). */
+      const opponentValue = (r: ChessRound, own: number) => {
+        if (asGame(r)) return adjusted(r.opp!);
+        const cap = (r.kind === 'fw' || r.kind === 'fl') && r.opp ? adjusted(r.opp) : pts.draw * rounds;
+        return Math.min(own, cap);
+      };
+      /** Cut the least significant value — a voluntary unplayed round's first (16.5.1). */
+      const cutLeast = (parts: Array<{ v: number; vur: boolean }>) => {
+        const pool = parts.some((x) => x.vur) ? parts.filter((x) => x.vur) : parts;
+        const drop = Math.min(...pool.map((x) => x.v));
+        const at = parts.findIndex((x) => pool.includes(x) && x.v === drop);
+        return parts.filter((_, i) => i !== at);
       };
       const valueOf = (id: string): number => {
         const rs = chess!.get(id) ?? [];
@@ -879,21 +979,19 @@ export function rankTeamsDetailed(
           // CH-3 B · FIDE C.07: ARO + dp over the games played over the board against rated opponents (1 / ½ / 0).
           case 'tpr': return tournamentPerformance(rs.filter((r) => r.played && r.opp && extra.ratings?.has(r.opp))
             .map((r) => ({ rating: extra.ratings!.get(r.opp!)!, score: r.res === 'w' ? 1 : r.res === 'd' ? 0.5 : 0 })));
-          case 'koya': return rs.filter((r) => r.played && r.opp && ptsOf(r.opp) * 2 >= (globalStats.get(r.opp)?.played ?? 0) * winPts).reduce((sum, r) => sum + resPts(r.res), 0);
-          case 'sonneborn_berger': return rs.reduce((sum, r) => sum + (r.played ? (r.res === 'w' ? adjusted(r.opp!) : r.res === 'd' ? adjusted(r.opp!) / 2 : 0) : (resPts(r.res) / winPts) * own), 0);
+          case 'koya': return rs.filter((r) => asGame(r) && r.opp && ptsOf(r.opp) * 2 >= (globalStats.get(r.opp)?.played ?? 0) * winPts).reduce((sum, r) => sum + resPts(r.res), 0);
+          case 'sonneborn_berger': return rs.reduce((sum, r) => sum + (resPts(r.res) / winPts) * opponentValue(r, own), 0);
           default: {
-            const parts = rs.map((r) => ({ v: r.played ? adjusted(r.opp!) : own, vur: !r.played && r.vur }));
+            const parts = rs.map((r) => ({ v: opponentValue(r, own), vur: !asGame(r) && r.vur }));
             if (crit === 'buchholz') return parts.reduce((x, y) => x + y.v, 0);
             if (crit === 'buchholz_cut1') {
               if (!parts.length) return 0;
-              const pool = parts.some((x) => x.vur) ? parts.filter((x) => x.vur) : parts;
-              const drop = Math.min(...pool.map((x) => x.v));
-              return parts.reduce((x, y) => x + y.v, 0) - drop;
+              return cutLeast(parts).reduce((x, y) => x + y.v, 0);
             }
-            // Median-1: the highest and the lowest out.
+            // Median-1: the least (16.5) and then the most significant value out.
             if (parts.length < 3) return parts.reduce((x, y) => x + y.v, 0);
-            const vs = parts.map((x) => x.v).sort((x, y) => x - y);
-            return vs.slice(1, -1).reduce((x, y) => x + y, 0);
+            const vs = cutLeast(parts).map((x) => x.v).sort((x, y) => x - y);
+            return vs.slice(0, -1).reduce((x, y) => x + y, 0);
           }
         }
       };

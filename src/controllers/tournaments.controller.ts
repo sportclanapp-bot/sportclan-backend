@@ -3322,6 +3322,12 @@ export function decidedBy(m: { result_type?: string | null; score_summary?: any 
   if (m.score_summary?.defaulted) return 'default';
   return null;
 }
+/** BG-P1 (CH-102): how a chess game ended (checkmate, resignation, an agreed draw…), for the results export. */
+export function chessReasonField(slug: string, ss: { chess?: { reason?: unknown } } | null | undefined): { chess_reason?: string } {
+  const r = ss?.chess?.reason;
+  return slug === 'chess' && typeof r === 'string' && r ? { chess_reason: r } : {};
+}
+
 /** N-R7-75: the bracket card's 'how it ended' — decided_by (walkover / default / awarded) or retired. */
 /** N-R7-147 (SP-CHS-F02): a bye row says which bye it is — the pairing's (a win), a half-point,
  *  zero-point or full-point bye asked for, or absent — so the Rounds list can show what it scored. */
@@ -3487,6 +3493,8 @@ export async function getBracket(req: Request, res: Response) {
           // BD-3 (badminton, AD-28): a game sport's games as played, A–B ("21–15, 19–21, 21–18"), for the results export
           ...(slug !== 'cricket' && !noScore && !seriesTie && gamesText(ss) ? { games_text: gamesText(ss) } : {}),
           ...(typeof ss.result === 'string' && ss.result.trim() ? { result_line: ss.result.trim() } : {}),
+          // BG-P1 (CH-102): how a chess game ended (checkmate, resignation, an agreed draw…), for the results export
+          ...chessReasonField(slug, ss),
           winner_team_id: m.winner_team_id,
           status: m.status,
           // V109/SC-428: fetched above but dropped here, so a voided final never

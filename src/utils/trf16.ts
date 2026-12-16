@@ -32,6 +32,18 @@ export function trfName(name: string): string {
   return parts.length < 2 ? n : `${parts[parts.length - 1]}, ${parts.slice(0, -1).join(' ')}`;
 }
 
+/**
+ * BG-S5 · the starting numbers: the pairing numbers fixed at the draw (TRF16 cols 5-8, the number every round block names
+ * an opponent by, mandatory for Pairing), never renumbered when a player withdraws; late entrants after them in the
+ * order the desk numbered them; anyone else after that. `fixed`: the draw's order; `paired`: the desk's current order
+ * (the fixed ones still in, then the late entrants); `all`: every player in the report.
+ */
+export function trfStartNumbers(fixed: readonly string[], paired: readonly string[], all: readonly string[]): Map<string, number> {
+  const inReport = new Set(all);
+  const order = [...new Set([...fixed.filter((x) => inReport.has(x)), ...paired.filter((x) => inReport.has(x)), ...all])];
+  return new Map(order.map((x, i) => [x, i + 1]));
+}
+
 /** One player's 001 line (trailing blanks trimmed). */
 export function trfPlayerLine(p: TrfPlayer): string {
   let l = '001 ' + right(String(p.start), 4) + ' ' + (p.sex ?? ' ') + right(p.title ?? '', 3) + ' ' + left(p.name, 33) + ' '

@@ -16,7 +16,7 @@ import { pointsAdjustMap } from '../utils/tournamentSettings';
 import { stageRules } from '../utils/matchRules';
 import { familyLookupIds } from '../utils/tournamentEvents';
 import { federationOf } from '../utils/boardFederation';
-import { buildTrf16, trfName, trfRoundCodes, type TrfPlayer } from '../utils/trf16';
+import { buildTrf16, trfName, trfRoundCodes, trfStartNumbers, type TrfPlayer } from '../utils/trf16';
 import { swissContext } from './tournaments.controller';
 import { allRows } from '../utils/selectAll';
 import { getSport, normSportSlug } from '../utils/sportCache';
@@ -53,7 +53,7 @@ export async function exportTrf(req: Request, res: Response) {
   const nameOf = new Map(entries.map((e) => [e.team_id, e.name]));
   const withdrawn = new Set(entries.filter((e) => e.withdrawn).map((e) => e.team_id));
   const ids = ctx.scoreIds; // pairing numbers first, then those who withdrew
-  const tpn = new Map(ids.map((x, i) => [x, i + 1]));
+  const tpn = trfStartNumbers(ctx.sw.tpn ?? [], ctx.ids, ids); // BG-S5: a withdrawal does not renumber the field
 
   // The standings' points (their own system, the organiser's adjustments in) and the final order, withdrawn last.
   const stats = withPointsAdjust(computeStats(ids, ctx.ms as never[], undefined, ctx.pts), pointsAdjustMap(t.settings));

@@ -17,11 +17,12 @@ import { writeSettings } from '../utils/settingsKeys';
 import { isTournamentOrganiser, isPairingsArbiter } from '../utils/tournamentAuth';
 import { cleanFedEntry, federationOf, fedEntryRefusal, fedFields, type FederationMap } from '../utils/boardFederation';
 import { categoryProblem, settingsOf, usesFedRatings } from '../utils/tournamentSettings';
+import { entryRatingsFor, tournamentSpeed, type RatingTournament, type TournamentRating } from '../utils/tournamentRatings'; // BG-F1
 
-type TRow = { id: string; sport_id: string | null; settings: unknown; fixtures_generated?: boolean | null; entry_kind?: string | null };
+type TRow = { id: string; sport_id: string | null; settings: unknown; fixtures_generated?: boolean | null; entry_kind?: string | null; match_rules?: unknown; format?: string | null };
 
 async function loadTournament(id: string): Promise<TRow | null> {
-  const { data } = await supabase.from('tournaments').select('id, sport_id, settings, fixtures_generated, entry_kind').eq('id', id).maybeSingle();
+  const { data } = await supabase.from('tournaments').select('id, sport_id, settings, fixtures_generated, entry_kind, match_rules, format').eq('id', id).maybeSingle(); // BG-F1: the clock = the chess speed
   return (data as TRow | null) ?? null;
 }
 
@@ -49,18 +50,15 @@ export async function boardEntries(tournamentId: string, opts: { pending?: boole
 /**
  * CH-5 (A stays): each entry's SportClan rating in the sport — its players' (a pair / team: the average of those who
  * have played; a profile saved for preferences alone holds the 1200 default and isn't a rating, as BD-7's draw).
+ * BG-F1: in chess, the rating at the tournament's speed (else the overall one) — utils/tournamentRatings.
  */
-export async function sportclanRatings(teamIds: string[], sportId: string | null): Promise<Map<string, number>> {
-  const out = new Map<string, number>();
-  if (!teamIds.length || !sportId) return out;
-  const mem = (await selectAllIn(teamIds, (c, f, to) => supabase.from('team_members').select('team_id, user_id').in('team_id', c).order('id').range(f, to))) as Array<{ team_id: string; user_id: string }>;
-  const profs = (await selectAllIn([...new Set(mem.map((m) => m.user_id))], (c, f, to) => supabase.from('user_sport_profiles').select('user_id, rating, matches_played').eq('sport_id', sportId).in('user_id', c).order('user_id').range(f, to))) as Array<{ user_id: string; rating: number | null; matches_played: number | null }>;
-  const rOf = new Map(profs.filter((p) => p.rating != null && Number(p.matches_played ?? 0) > 0).map((p) => [p.user_id, Number(p.rating)]));
-  for (const id of teamIds) {
-    const rs = mem.filter((m) => m.team_id === id).map((m) => rOf.get(m.user_id)).filter((x): x is number => x != null);
-    if (rs.length) out.set(id, Math.round(rs.reduce((a, b) => a + b, 0) / rs.length));
-  }
+export async function sportclanRatingsAt(teamIds: string[], t: RatingTournament): Promise<Map<string, TournamentRating>> {
+  const out = new Map<string, TournamentRating>();
+  for (const [id, r] of await entryRatingsFor(t, teamIds, { playedOnly: true })) out.set(id, { rating: Math.round(r.rating), speed: r.speed });
   return out;
+}
+export async function sportclanRatings(teamIds: string[], t: RatingTournament): Promise<Map<string, number>> {
+  return new Map([...(await sportclanRatingsAt(teamIds, t))].map(([id, r]) => [id, r.rating]));
 }
 
 /** A player's own entry: any member of a singles / pairs entry; a team entry's captain or co-captain. */
@@ -83,16 +81,16 @@ export async function getFederation(req: Request, res: Response) {
   const fed = federationOf(t.settings);
   const list = await boardEntries(id, { pending: true });
   const ids = list.map((e) => e.team_id);
-  const app = await sportclanRatings(ids, t.sport_id);
+  const [app, speed] = await Promise.all([sportclanRatingsAt(ids, t), tournamentSpeed(t)]); // BG-F1: at the speed
   const runner = await canRunBoards(id, req.userId);
   // Follow-up gap 1 (12 Dec 2026): the viewer's own entries, by the same rule the PUT checks.
   const memberRows = ids.length ? ((await selectAllIn(ids, (c, f, to) => supabase.from('team_members').select('id, team_id, role').eq('user_id', req.userId!).in('team_id', c).order('id').range(f, to))) as Array<{ team_id: string; role: string | null }>) : [];
   const mine = new Set(ids.filter((tid) => ownsEntry(memberRows.filter((m) => m.team_id === tid), t.entry_kind)));
   const entries = list.map((e) => ({
-    team_id: e.team_id, name: e.name, withdrawn: e.withdrawn, pending: e.pending, ...fedFields(fed[e.team_id]), sportclan_rating: app.get(e.team_id) ?? null,
+    team_id: e.team_id, name: e.name, withdrawn: e.withdrawn, pending: e.pending, ...fedFields(fed[e.team_id]), sportclan_rating: app.get(e.team_id)?.rating ?? null, sportclan_rating_speed: app.get(e.team_id)?.speed ?? null,
     mine: mine.has(e.team_id), can_edit: fedRowEditable(runner, mine.has(e.team_id), !!t.fixtures_generated),
   }));
-  return res.json({ entries, rating_source: usesFedRatings(t) ? 'federation' : 'sportclan', can_edit: runner });
+  return res.json({ entries, rating_source: usesFedRatings(t) ? 'federation' : 'sportclan', rating_speed: speed, can_edit: runner });
 }
 
 /** PUT /tournaments/:id/federation/:teamId */

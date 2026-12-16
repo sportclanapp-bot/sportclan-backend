@@ -20,10 +20,10 @@ import { boardEntries, sportclanRatings } from './boardFederation.controller';
 import { confirmedPrizeAwards, type PrizeAward } from '../utils/prizeAwards';
 
 const BOARD = new Set(['chess', 'carrom']);
-type TRow = { id: string; sport_id: string | null; format: string | null; status?: string | null; start_date?: string | null; settings: unknown; tiebreaker_rules?: unknown };
+type TRow = { id: string; sport_id: string | null; format: string | null; status?: string | null; start_date?: string | null; settings: unknown; tiebreaker_rules?: unknown; match_rules?: unknown };
 
 async function load(id: string): Promise<{ t: TRow; slug: string } | null> {
-  const { data } = await supabase.from('tournaments').select('id, sport_id, format, status, start_date, settings, tiebreaker_rules').eq('id', id).maybeSingle();
+  const { data } = await supabase.from('tournaments').select('id, sport_id, format, status, start_date, settings, tiebreaker_rules, match_rules').eq('id', id).maybeSingle();
   if (!data) return null;
   return { t: data as TRow, slug: normSportSlug((await getSport(String((data as TRow).sport_id)))?.slug) };
 }
@@ -76,7 +76,7 @@ export async function getPrizes(req: Request, res: Response) {
   const users = (await selectAllIn([...new Set(mem.map((m) => m.user_id))], (c, f, to) => supabase.from('users').select('id, name, gender, dob').in('id', c).order('id').range(f, to))) as Array<{ id: string; name: string | null; gender: string | null; dob: string | null }>;
   const userOf = new Map(users.map((u) => [u.id, u]));
   const fed = federationOf(x.t.settings);
-  const app = usesFedRatings(x.t) ? null : await sportclanRatings(order, x.t.sport_id);
+  const app = usesFedRatings(x.t) ? null : await sportclanRatings(order, x.t); // BG-F1: chess at the tournament's speed
   const withdrawn = new Set(entries.filter((e) => e.withdrawn).map((e) => e.team_id));
   const candidates: PrizeCandidate[] = order.map((tid, i) => ({
     team_id: tid, name: names.get(tid) ?? 'Player', rank: i + 1, withdrawn: withdrawn.has(tid),

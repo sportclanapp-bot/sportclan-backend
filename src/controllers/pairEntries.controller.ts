@@ -36,13 +36,16 @@ import { ENTER_AN_EVENT } from '../utils/tournamentEvents';
 import { LIMITS } from '../utils/validation';
 import { eventLimitRefusal } from '../utils/eventLimits';
 import { isEntryCapError } from '../utils/entryCap';
+import { playerRatingsFor, ratingAtWords, tournamentSpeed, type TournamentRating } from '../utils/tournamentRatings'; // BG-F1
 
 export type T = {
   id: string; name: string | null; status: string; sport_id: string | null; max_teams: number | null;
   registration_deadline: string | null; fixtures_generated: boolean | null; created_by: string | null;
   settings: unknown; start_date: string | null; is_parent: boolean | null; parent_id: string | null; entry_kind: string | null;
+  /** BG-F1: a chess event's clock — the speed its rating band reads. */
+  match_rules?: unknown;
 };
-const T_COLS = 'id, name, status, sport_id, max_teams, registration_deadline, fixtures_generated, created_by, settings, start_date, is_parent, parent_id, entry_kind, format';
+const T_COLS = 'id, name, status, sport_id, max_teams, registration_deadline, fixtures_generated, created_by, settings, start_date, is_parent, parent_id, entry_kind, format, match_rules';
 type Person = { id: string; name: string | null; username: string | null; gender: string | null; dob: string | null; deleted_at?: string | null };
 type Refusal = { status: number; body: { error: string; code: string; user_id?: string } };
 
@@ -124,12 +127,10 @@ export async function playersRefusal(
   }
   const category = entryCategory(settingsOf(t).category, settingsOf(t)); // CH-5 B: a typed-rating band waits for the typed rating
   if (category) {
-    const ratings = new Map<string, number>();
-    if (t.sport_id && (category.maxRating != null || category.minRating != null)) {
-      const { data: profs } = await supabase.from('user_sport_profiles').select('user_id, rating').eq('sport_id', t.sport_id).in('user_id', userIds);
-      for (const r of (profs ?? []) as Array<{ user_id: string; rating: number | null }>) if (r.rating != null) ratings.set(r.user_id, Number(r.rating));
-    }
-    const players = userIds.map((id) => { const p = ppl.get(id)!; return { name: nameOf(p), gender: p.gender, dob: p.dob, rating: ratings.get(id) ?? null }; });
+    // BG-F1: the rating at the event's speed (chess), else the overall one — any overall rating, as bands always read
+    const banded = !!t.sport_id && (category.maxRating != null || category.minRating != null);
+    const [ratings, speed] = banded ? await Promise.all([playerRatingsFor(t, userIds, { playedOnly: false }), tournamentSpeed(t)]) : [new Map<string, TournamentRating>(), null];
+    const players = userIds.map((id) => { const p = ppl.get(id)!; return { name: nameOf(p), gender: p.gender, dob: p.dob, rating: ratings.get(id)?.rating ?? null, ratingAt: ratingAtWords(speed, ratings.get(id)) }; });
     const on = t.start_date && Number.isFinite(Date.parse(t.start_date)) ? new Date(t.start_date) : new Date();
     const why = categoryProblem(category, players, on);
     if (why) return no(400, 'CATEGORY', why.replace('on the team', 'in the pair'));

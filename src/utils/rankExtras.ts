@@ -11,6 +11,7 @@ import { fairPlayPoints, type CardEvent } from './fairPlay';
 import { settingsOf, tiebreakToken, pointsAdjustMap, usesFedRatings } from './tournamentSettings';
 import { federationOf } from './boardFederation';
 import type { RankExtra } from './standings';
+import { entryRatingsFor, type RatingTournament } from './tournamentRatings'; // BG-F1
 
 export const usesFairPlay = (rules: unknown): boolean =>
   Array.isArray(rules) && rules.some((r) => tiebreakToken(r) === 'fair_play');
@@ -38,16 +39,9 @@ export async function rankExtrasFor(
     ratings = new Map();
     for (const [id, e] of Object.entries(federationOf((t as { settings?: unknown }).settings))) if (e.rating != null) ratings.set(id, e.rating);
   } else if (usesRatings(t.tiebreaker_rules) && typeof t.sport_id === 'string' && matches.length) {
+    // BG-F1: chess reads the rating at the tournament's speed (else the overall one), as its bands and seeding do
     const teamIds = [...new Set(matches.flatMap((m) => [m.team_a_id, m.team_b_id]).filter((x): x is string => !!x))];
-    const members = (await selectAllIn(teamIds, (c, f, to) => supabase.from('team_members').select('team_id, user_id').in('team_id', c).order('id').range(f, to))) as Array<{ team_id: string; user_id: string }>;
-    const users = [...new Set(members.map((m) => m.user_id))];
-    const profs = users.length ? ((await selectAllIn(users, (c, f, to) => supabase.from('user_sport_profiles').select('user_id, rating').eq('sport_id', t.sport_id as string).in('user_id', c).order('user_id').range(f, to))) as Array<{ user_id: string; rating: number | null }>) : [];
-    const rOf = new Map(profs.filter((p) => p.rating != null).map((p) => [p.user_id, Number(p.rating)]));
-    ratings = new Map();
-    for (const id of teamIds) {
-      const rs = members.filter((m) => m.team_id === id).map((m) => rOf.get(m.user_id)).filter((x): x is number => x != null);
-      if (rs.length) ratings.set(id, rs.reduce((a, b) => a + b, 0) / rs.length);
-    }
+    ratings = new Map([...(await entryRatingsFor({ ...(t as RatingTournament), id: (t as RatingTournament).id ?? tournamentId ?? null }, teamIds, { playedOnly: false }))].map(([id, r]) => [id, r.rating]));
   }
   // N-R7-338 (SIDE-C1b-1): the seeds, the last word before the team id (a box nobody has played in yet reads in seed order).
   let seeds: Map<string, number> | undefined;

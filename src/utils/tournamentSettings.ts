@@ -851,7 +851,9 @@ export function categoryLabel(c: Category | null | undefined, sport?: string | n
   return parts.length ? parts.join(' · ') : null;
 }
 
-export type CategoryPlayer = { name: string; gender?: string | null; dob?: string | null; rating?: number | null };
+export type CategoryPlayer = { name: string; gender?: string | null; dob?: string | null; rating?: number | null;
+  /** BG-F1: which rating `rating` is, named beside it in a band's refusal ("rapid"); left out, the words are as before. */
+  ratingAt?: string | null };
 
 /** Full years on `on` (a date), from a 'YYYY-MM-DD' birth date. */
 export function ageOn(dob: string, on: Date): number | null {
@@ -938,9 +940,10 @@ export function categoryProblem(c: Category | null | undefined, players: Categor
           : `This event is for ${c.minAge} and over (age on the start date, ${onWords}), and ${p.name} is under the age limit.`;
       }
     }
-    if (c.maxRating != null && p.rating != null && p.rating > c.maxRating) return `This event is for players rated up to ${c.maxRating}, and ${p.name} is rated ${Math.round(p.rating)}.`;
+    const at = p.ratingAt ? ` (${p.ratingAt})` : ''; // BG-F1: a chess band names the speed it judged
+    if (c.maxRating != null && p.rating != null && p.rating > c.maxRating) return `This event is for players rated up to ${c.maxRating}, and ${p.name} is rated ${Math.round(p.rating)}${at}.`;
     if (c.minRating != null && (p.rating == null || p.rating < c.minRating)) {
-      return p.rating == null ? `${p.name} has no rating in this sport yet (this event is for ${c.minRating} and up).` : `This event is for players rated ${c.minRating} and up, and ${p.name} is rated ${Math.round(p.rating)}.`;
+      return p.rating == null ? `${p.name} has no rating in this sport yet (this event is for ${c.minRating} and up).` : `This event is for players rated ${c.minRating} and up, and ${p.name} is rated ${Math.round(p.rating)}${at}.`;
     }
   }
   if (c.gender === 'mixed' && players.length > 1) {

@@ -20,13 +20,26 @@ import { invokeController } from '../utils/invokeController';
 import { directAddTeam } from './tournaments.controller';
 import { cleanTeamName, generateJoinCode } from './teams.controller';
 import { normalizeShortName } from '../utils/validation';
-import { selectAllIn } from '../utils/selectAll';
+import { selectAll, selectAllIn } from '../utils/selectAll';
 import { isUuid } from '../utils/uuid';
 import { isBlockedBetween } from '../utils/blocks';
 import { addPlayersEntry, loadTournament, playersRefusal, entryTeamName, enteredPlayers } from './pairEntries.controller';
 import { ENTER_AN_EVENT } from '../utils/tournamentEvents';
 
 /** "98765 43210", "+91 98765-43210", "919876543210" → "+919876543210"; anything else null. */
+type OwnTeamRow = { team_id: string; team: { name?: string; sport_id?: string; deleted_at?: string | null; short_name?: string | null } | null };
+/**
+ * The captain's (or vice-captain's) own team of this name in this sport, or null. Every captain row is read, 1000 at a
+ * time (17 Dec 2026, the CH-020 cross-sport check: a captain of 2,387 teams — one unranged read stops at 1000 — got
+ * a NEW team of the same name from a paste instead of their own).
+ */
+export async function captainsTeamNamed(userId: string, sportId: string | null | undefined, nameLower: string): Promise<OwnTeamRow | null> {
+  const own = await selectAll<OwnTeamRow>((from, to) => supabase.from('team_members')
+    .select('team_id, role, team:teams!team_id(id, name, sport_id, deleted_at, short_name)')
+    .eq('user_id', userId).in('role', ['captain', 'vice_captain']).order('id').range(from, to) as unknown as PromiseLike<{ data: OwnTeamRow[] | null; error: unknown }>);
+  return own.find((r) => r.team && !r.team.deleted_at && r.team.sport_id === sportId && String(r.team.name ?? '').toLowerCase() === nameLower) ?? null;
+}
+
 export function normalizePhone(s: string): string | null {
   const t = String(s ?? '').trim();
   const d = t.replace(/\D/g, '');
@@ -90,9 +103,7 @@ export async function bulkTeams(req: Request, res: Response) {
       if (!cap) { const st = shortTaken(); if (st) { out.push(st); continue; } if (sk) shortsTaken.set(sk, name.value!); out.push({ n: l.n, raw: l.raw, status: 'not_on_sportclan', team_name: name.value, phone }); continue; }
       if (playsFor.has(cap.id)) { out.push({ n: l.n, raw: l.raw, status: 'error', error: `The captain already plays for ${playsFor.get(cap.id)} in this tournament.`, team_name: name.value }); continue; }
       // the captain's own team of that name in this sport, else a new one
-      const { data: own } = await supabase.from('team_members').select('team_id, role, team:teams!team_id(id, name, sport_id, deleted_at, short_name)').eq('user_id', cap.id).in('role', ['captain', 'vice_captain']);
-      const mine = ((own ?? []) as Array<{ team_id: string; team: { name?: string; sport_id?: string; deleted_at?: string | null; short_name?: string | null } | null }>)
-        .find((r) => r.team && !r.team.deleted_at && r.team.sport_id === t.sport_id && String(r.team.name ?? '').toLowerCase() === key);
+      const mine = await captainsTeamNamed(cap.id, t.sport_id, key);
       if (mine) {
         // R1 phone run F-R1-15: an existing team keeps its own short name (the line's isn't applied), so a short name it
         // shares with another team is no error — as when adding one at a time (E64-017 shows full names then)

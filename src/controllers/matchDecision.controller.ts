@@ -37,6 +37,7 @@ import { sportTerms } from '../utils/sportTerms';
 import { writeAbandonNotes } from '../utils/abandonNote';
 import { isSportInactive } from '../utils/sports';
 import { formatSlotIst } from '../utils/scheduleFixtures';
+import { correctionImpactRead, gateMatchRead, laterRoundsGate } from '../utils/swissCorrectionImpact'; // Dipak, 17 Dec 2026 (decision 1)
 
 export const REASON_MAX = 200;
 const COLS = 'id, sport_id, tournament_id, created_by, umpire_id, scorer_id, status, is_ranked, round, group_label, next_match_id, next_slot, loser_next_match_id, loser_next_slot, winner_team_id, bracket, team_a_id, team_b_id, team_a_name, team_b_name, format, overs, rules, score_summary, voided_at, scheduled_at';
@@ -89,6 +90,12 @@ export async function decideMatch(req: Request, res: Response) {
     const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
     if (!reason) return res.status(400).json({ error: 'Say why, in a few words.', code: 'REASON_REQUIRED' });
     if (reason.length > REASON_MAX) return res.status(400).json({ error: `A reason is up to ${REASON_MAX} characters.`, code: 'REASON_TOO_LONG' });
+    // Dipak, 17 Dec 2026 (decision 1): Replay (and the other decisions — each changes what the table holds) of a Swiss
+    // round's game with later rounds paired is asked first, before any write, as a correction is (a failed read: 503)
+    if (m.tournament_id && ['replay', 'stands', 'awarded'].includes(String(body.decision))) {
+      const later = await laterRoundsGate(async () => correctionImpactRead(await gateMatchRead(id)), req.body, `decide_${String(body.decision)}`);
+      if (later) return res.status(later.status).json(later.body);
+    }
     const now = new Date().toISOString();
     // N-R7-S151 (SIDE-X1b-1): an abandoned knockout match given as a walkover (football 3–0) is
     // decided from the score it stopped at: a replay carries on from it, a result stands on it.

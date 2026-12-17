@@ -122,9 +122,11 @@ export async function decideQuestion(req: Request, res: Response) {
       const r = await invokeController<Record<string, unknown>>(startCorrection, { userId, params: { id }, body: { reason: why, later_rounds_ok: req.body?.later_rounds_ok === true } }); // CH-020 (b): the warning seen on "Correct it"
       if (r.status !== 200) return res.status(r.status).json(r.body);
     } else if (decision === 'replay') {
-      const v = await invokeController<Record<string, unknown>>(voidMatch, { userId, params: { id }, body: { reason: `Replay ordered · ${why}` } });
+      // Dipak, 17 Dec 2026 (decision 1): the replay (a void, then the fresh copy) asks about later Swiss rounds as a correction does
+      const ok = req.body?.later_rounds_ok === true; const key = typeof req.body?.later_rounds_key === 'string' ? { later_rounds_key: req.body.later_rounds_key } : {};
+      const v = await invokeController<Record<string, unknown>>(voidMatch, { userId, params: { id }, body: { reason: `Replay ordered · ${why}`, later_rounds_ok: ok, ...key } });
       if (v.status !== 200) return res.status(v.status).json(v.body);
-      const r = await invokeController<Record<string, any>>(replaceVoidedMatch, { userId, params: { id }, body: {} });
+      const r = await invokeController<Record<string, any>>(replaceVoidedMatch, { userId, params: { id }, body: { later_rounds_ok: ok } });
       if (r.status !== 200) return res.status(r.status).json({ ...(r.body as object), voided: true });
       extra = { replay_id: r.body?.match?.id ?? null };
     }

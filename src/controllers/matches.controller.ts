@@ -12,7 +12,7 @@ import { requestKeyOf, isUniqueClash } from '../utils/idempotency';
 import { escapeLike, orIlikeContains } from '../utils/likeSearch';
 import { lineupToStartProblem, shortSidesForResult, shortSquadGate, teamSheetProblem } from './squads.controller';
 import { isAdminUser } from '../middleware/admin.middleware';
-import { correctionImpactOf, correctionImpactRead, fenceSwissPairings, impactKey, impactSeen, IMPACT_READ_FAILED } from '../utils/swissCorrectionImpact'; // CH-020 (b)
+import { correctionImpactOf, correctionImpactRead, fenceSwissPairings, gateMatchRead, impactKey, impactSeen, IMPACT_READ_FAILED, laterRoundsGate } from '../utils/swissCorrectionImpact'; // CH-020 (b)
 import { mustRead, ReadFailed, READ_FAILED_BODY, mustCount } from '../utils/mustRead'; // board audit round 2
 import { consentedParticipants, isOnAnyTeam } from '../utils/matchConsent';
 import { matchEventsAll } from '../utils/matchEventsAll';
@@ -5163,6 +5163,10 @@ export async function voidMatch(req: Request, res: Response) {
       return res.status(409).json({ error: 'A later match this result decided has been played. Void that one first.', code: 'NEXT_ROUND_PLAYED' });
     }
 
+    if (match.tournament_id) {
+      // Dipak, 17 Dec 2026 (decision 1): with later Swiss rounds paired, asked first — as a correction is (a failed read: 503)
+      { const later = await laterRoundsGate(async () => correctionImpactRead(await gateMatchRead(String(id))), req.body, 'void'); if (later) return res.status(later.status).json(later.body); }
+    }
     // Work out what completion materialised BEFORE setting the flag, so the
     // numbers are computed against the match as it still stands.
     const deltas = await recordDeltas(id);
@@ -5479,6 +5483,10 @@ export async function unvoidMatch(req: Request, res: Response) {
     }
     if (!match.voided_at) {
       return res.json({ success: true, already_active: true, match });
+    }
+    if (match.tournament_id) {
+      // Dipak, 17 Dec 2026 (decision 1): with later Swiss rounds paired, asked first — as a correction is (a failed read: 503)
+      { const later = await laterRoundsGate(async () => correctionImpactRead(await gateMatchRead(String(id))), req.body, 'unvoid'); if (later) return res.status(later.status).json(later.body); }
     }
     // N-R7-S124: a voided fixture with a corrected copy — restoring it cancels the
     // copy while that is unplayed (the bracket goes back to the original), else 409.

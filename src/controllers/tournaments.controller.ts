@@ -140,7 +140,7 @@ import { rankTeams, rankTeamsDetailed, computeStats, pointsFor, bestPlacedAcross
 import { placeGroupTiersApart, crossGroupFirstRound, type ByeMove } from '../utils/koFirstRound';
 import { writeSettings } from '../utils/settingsKeys';
 import { mustCount, mustRead, ReadFailed, READ_FAILED_BODY } from '../utils/mustRead'; // board audit round 2 (class sweep)
-import { sameSwissFence } from '../utils/swissCorrectionImpact'; // board audit round 2 (the A2 race)
+import { adjustmentImpactRead, laterRoundsGate, sameSwissFence } from '../utils/swissCorrectionImpact'; // board audit round 2 (the A2 race)
 import { awardsProfanity } from '../utils/awardWords';
 import { getSport, normSportSlug } from '../utils/sportCache';
 import { entryRatingsFor, playerRatingsFor, ratingAtWords, tournamentSpeed, type RatingTournament } from '../utils/tournamentRatings'; // BG-F1
@@ -2024,7 +2024,8 @@ export async function replaceWithdrawnTeam(req: Request, res: Response) {
  * POST /tournaments/:id/points-adjustments { team_id, points, reason } · DELETE /tournaments/:id/points-adjustments/:adjId
  */
 async function pointsAdjustGuard(id: string, userId: string): Promise<{ status: number; body: Record<string, unknown> } | { t: { id: string; name?: string | null; format?: string | null; status?: string | null } }> {
-  const { data: t } = await supabase.from('tournaments').select('id, name, format, status').eq('id', id).maybeSingle();
+  // round 2 (class b): a failed read is a 503, never "not found"
+  const t = await mustRead(supabase.from('tournaments').select('id, name, format, status').eq('id', id).maybeSingle(), 'the tournament') as { id: string; name?: string | null; format?: string | null; status?: string | null } | null;
   if (!t) return { status: 404, body: { error: 'Tournament not found' } };
   if (!(await isTournamentOrganiser(id, userId))) return { status: 403, body: { error: 'Only an organiser can change table points.' } };
   if (!['league', 'round_robin', 'groups_knockout', 'swiss', 'box'].includes(String(t.format))) return { status: 409, body: { error: 'Points are adjusted on a table — this tournament has none.', code: 'NO_TABLE' } };
@@ -2049,6 +2050,9 @@ export async function addPointsAdjustment(req: Request, res: Response) {
     if (why) return res.status(400).json({ error: why, code: 'INVALID_ADJUSTMENT' });
     const { data: entry } = await supabase.from('tournament_entries').select('status, team:teams!team_id(name)').eq('tournament_id', id).eq('team_id', team_id).maybeSingle();
     if (!entry || (entry.status !== 'approved' && entry.status !== 'withdrawn')) return res.status(404).json({ error: 'That team isn’t on this tournament’s table.', code: 'NOT_ENTERED' });
+    // Dipak, 17 Dec 2026 (decision 1): a mid-event adjustment in a Swiss with rounds paired on the table is asked first,
+    // as a correction is (a failed read: 503, nothing saved)
+    if (g.t.format === 'swiss') { const later = await laterRoundsGate(() => adjustmentImpactRead(id, team_id), req.body, 'points_adjust'); if (later) return res.status(later.status).json(later.body); }
     const adj: PointAdjustment = { id: randomUUID(), team_id, points: Number(points), reason: String(reason).trim(), at: new Date().toISOString(), by: userId };
     const w = await writeSettings(id, (cur) => ({ ...cur, pointAdjustments: [...((cur as { pointAdjustments?: PointAdjustment[] }).pointAdjustments ?? []), adj] } as TournamentSettings), { columns: { updated_at: adj.at } });
     if (!w.ok) return res.status(409).json({ error: 'The tournament changed meanwhile — try again.', code: 'CONFLICT' });
@@ -2066,7 +2070,8 @@ export async function addPointsAdjustment(req: Request, res: Response) {
     } catch { /* best effort */ }
     await refreshAfterTableChange(id); // before the answer: the table and any champion are current
     return res.json({ adjustment: adj });
-  } catch {
+  } catch (e) {
+    if (e instanceof ReadFailed) return res.status(503).json({ ...READ_FAILED_BODY, code: e.code }); // never saved on a failed read
     return res.status(500).json({ error: 'Internal server error' });
   }
 }
@@ -2078,6 +2083,14 @@ export async function removePointsAdjustment(req: Request, res: Response) {
     const id = String(req.params.id); const adjId = String(req.params.adjId);
     const g = await pointsAdjustGuard(id, userId);
     if (!('t' in g)) return res.status(g.status).json(g.body);
+    if (g.t.format === 'swiss') {
+      // Dipak, 17 Dec 2026 (decision 1): taking an adjustment off is asked about the same way (its team's games)
+      const cur = await mustRead(supabase.from('tournaments').select('settings').eq('id', id).maybeSingle(), 'the adjustments');
+      const was = (((cur as { settings?: { pointAdjustments?: PointAdjustment[] } } | null)?.settings?.pointAdjustments) ?? []).find((a) => a.id === adjId);
+      const qk = req.query?.later_rounds_key ?? req.body?.later_rounds_key;
+      const seen = { later_rounds_ok: req.body?.later_rounds_ok === true || req.query?.later_rounds_ok === '1', ...(typeof qk === 'string' ? { later_rounds_key: qk } : {}) }; // a DELETE: the query
+      if (was) { const later = await laterRoundsGate(() => adjustmentImpactRead(id, was.team_id), seen, 'points_unadjust'); if (later) return res.status(later.status).json(later.body); }
+    }
     let found = false; let gone: PointAdjustment | undefined;
     const w = await writeSettings(id, (cur) => {
       const list = (cur as { pointAdjustments?: PointAdjustment[] }).pointAdjustments ?? [];
@@ -2094,7 +2107,8 @@ export async function removePointsAdjustment(req: Request, res: Response) {
     if (gone) await logChange({ tournament_id: id, kind: 'points_adjust_removed', actor_id: userId, before: { team_id: gone.team_id, points: gone.points, reason: gone.reason } }); // P2C-8
     await refreshAfterTableChange(id); // before the answer: the table and any champion are current
     return res.json({ ok: true });
-  } catch {
+  } catch (e) {
+    if (e instanceof ReadFailed) return res.status(503).json({ ...READ_FAILED_BODY, code: e.code }); // never saved on a failed read
     return res.status(500).json({ error: 'Internal server error' });
   }
 }

@@ -20,6 +20,7 @@ import { supabase } from '../utils/supabase';
 import { deleteMatching, deleteWithReason } from '../utils/softDelete';
 import { mustRead, ReadFailed, READ_FAILED_BODY } from '../utils/mustRead'; // board audit round 2 (class sweep)
 import { isUuid } from '../utils/uuid';
+import { correctionImpactRead, gateMatchRead, laterRoundsGate } from '../utils/swissCorrectionImpact'; // Dipak, 17 Dec 2026 (decision 1)
 import { isTournamentOrganiser } from '../utils/tournamentAuth';
 
 const COPY = ['sport_id', 'tournament_id', 'team_a_id', 'team_b_id', 'team_a_name', 'team_b_name', 'venue', 'city_id', 'format', 'overs',
@@ -78,6 +79,8 @@ export async function replaceVoidedMatch(req: Request, res: Response) {
     if (later.some(played)) {
       return res.status(409).json({ error: 'A later match this fixture decided has been played. Void that one first.', code: 'NEXT_ROUND_PLAYED' });
     }
+    // Dipak, 17 Dec 2026 (decision 1): with later Swiss rounds paired, asked first — as a correction is (a failed read: 503)
+    { const later = await laterRoundsGate(async () => correctionImpactRead(await gateMatchRead(id)), req.body, 'replace'); if (later) return res.status(later.status).json(later.body); }
     const newId = crypto.randomUUID();
     // Claimed first (N-R7-S57 style): of two taps only one makes a copy.
     const { data: claimed, error: cErr } = await supabase.from('matches').update({ replaced_by: newId }).eq('id', id).is('replaced_by', null).not('voided_at', 'is', null).select('id');

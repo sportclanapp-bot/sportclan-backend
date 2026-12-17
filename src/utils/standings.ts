@@ -755,9 +755,19 @@ function swissDirectEncounter(group: string[], matches: GMatch[], pts: PointsMod
     if (vals.length === 1) return [group];
     return vals.flatMap((v) => swissDirectEncounter(group.filter((x) => got.get(x) === v), matches, pts));
   }
-  const top = group.find((a) => group.every((b) => b === a || got.get(a)! > got.get(b)! + missing.get(b)! * pts.win));
-  if (!top) return [group];
-  return [[top], ...swissDirectEncounter(group.filter((x) => x !== top), matches, pts)];
+  // Board audit D lead (17 Dec 2026, confirmed against C.07 6.3's text): the first is placed when sure to top the separate
+  // standings whatever the missing games; "the same applies to the second rank … and so on" — on the SAME standings (the games
+  // against the ones already placed count); only then is art. 6 reapplied to the participants still unranked.
+  const placed: string[][] = [];
+  let rest = group;
+  for (;;) {
+    const top = rest.find((a) => rest.every((b) => b === a || got.get(a)! > got.get(b)! + missing.get(b)! * pts.win));
+    if (!top) break;
+    placed.push([top]);
+    rest = rest.filter((x) => x !== top);
+  }
+  if (!placed.length) return [group];
+  return [...placed, ...(rest.length ? swissDirectEncounter(rest, matches, pts) : [])];
 }
 
 /** Map a configured tiebreaker_rules token to a known criterion (or null to ignore). */

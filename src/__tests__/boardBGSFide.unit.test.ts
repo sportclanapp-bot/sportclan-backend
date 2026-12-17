@@ -101,6 +101,19 @@ describe('BG-S4 · art. 6 in a Swiss: games played over the board only, and the 
     const ms = [g(1, 'A', 'B', 'w'), g(1, 'X', 'C', 'b'), g(1, 'Y', 'Z', 'b'), g(2, 'A', 'Z', 'b'), g(2, 'Y', 'B', 'b'), bye(2, 'C', 'zero')];
     expect(rankTeams(['A', 'B', 'C', 'X', 'Y', 'Z'], ms, ['head_to_head', 'wins_black'], pts, swiss(2)).slice(1, 4)).toEqual(['B', 'C', 'A']);
   });
+  it('6.3 (board audit D lead): the second rank is placed on the same separate standings (the draw with the first counts), then art. 6 again', () => {
+    // A–B ½, A beat C, A beat D, B beat C, B–D ½, C and D never met. Separate standings: A 2½ (all met), B 2, C 0 (+1 missing),
+    // D ½ (+1 missing). A is sure first; B (2) is sure second over C (at most 1) and D (at most 1½); C and D then stay level.
+    // (Reapplied to B, C, D without A's games, B's 1½ would not be sure over D's 1½: B would wrongly stay level with them.)
+    // Everyone ends on 2½: C beats X1, X2 and draws X3; D beats X4, X5; B draws X6.
+    const ms = [g(1, 'A', 'B', 'd'), g(2, 'C', 'A', 'b'), g(3, 'A', 'D', 'w'), g(4, 'B', 'C', 'w'), g(5, 'D', 'B', 'd'),
+      g(1, 'C', 'X1', 'w'), g(2, 'X2', 'C', 'b'), g(3, 'C', 'X3', 'd'), g(1, 'D', 'X4', 'w'), g(2, 'X5', 'D', 'b'), g(3, 'B', 'X6', 'd')];
+    const ids = ['C', 'D', 'B', 'A', 'X1', 'X2', 'X3', 'X4', 'X5', 'X6'];
+    const r = rankTeamsDetailed(ids, ms, ['head_to_head'], pts, swiss(5));
+    expect(r.order.filter((x) => ['A', 'B', 'C', 'D'].includes(x)).slice(0, 2)).toEqual(['A', 'B']);
+    expect(r.level.some((l) => l.includes('B') && l.length > 1)).toBe(false); // B alone in second
+    expect(r.level.some((l) => l.includes('C') && l.includes('D'))).toBe(true); // C and D still level
+  });
   it('6.3: a player sure to top it (beat both others) is placed first even when the two others have not met', () => {
     // A beat B (R1) and C (R2), lost to Z (R3); B beat X, Y; C beat X, W. A, B, C on 2; B and C never met.
     const ms = [g(1, 'A', 'B', 'w'), g(1, 'C', 'X', 'w'), g(2, 'A', 'C', 'w'), g(2, 'B', 'X', 'w'), g(3, 'A', 'Z', 'b'), g(3, 'B', 'Y', 'w'), g(3, 'C', 'W', 'w')];

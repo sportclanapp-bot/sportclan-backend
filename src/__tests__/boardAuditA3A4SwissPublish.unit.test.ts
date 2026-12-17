@@ -92,7 +92,7 @@ describe('A3 · Publish never publishes a round nobody checked', () => {
     expect(s.statusCode).toBe(200);
     const r = await publish({ seen });
     expect([r.statusCode, r.body.code]).toEqual([409, 'DRAFT_CHANGED']);
-    expect(r.body.error).toMatch(/changed while you were checking them \(a swap or a bye on another phone\)/);
+    expect(r.body.error).toMatch(/changed while you were checking them \(a player entered or withdrew, or a swap or a bye was made on another phone\)/);
     expect(db.t('matches')).toHaveLength(0);
     const ok = await publish({ seen: (await desk()).draft.key });
     expect(ok.statusCode).toBe(200);

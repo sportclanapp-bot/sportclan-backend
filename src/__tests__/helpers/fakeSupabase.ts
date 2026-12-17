@@ -49,7 +49,9 @@ export const fakeId = () => `00000000-0000-4000-8000-${String(++seq).padStart(12
 export function fakeDb(seed: Record<string, Row[]> = {}, opts: {
   maxRows?: number;
   /** Board audit (17 Dec 2026): a request that fails — return its error (e.g. `{ message: 'boom' }`), or null to run it. */
-  fail?: (table: string, op: 'select' | 'insert' | 'update' | 'delete') => { message: string; code?: string } | null;
+  fail?: (table: string, op: 'select' | 'insert' | 'update' | 'delete', q: { cols: string | null; ins: string[] }) => { message: string; code?: string } | null;
+  /** Board audit (17 Dec 2026): a plain column list in `.select('a, b')` answers those columns only (as PostgREST does). */
+  selectCols?: boolean;
   /** Board audit OWN-4: rows with NO `.order()` come back in a different order each request (as Postgres may), so a
    *  paged read without a stable order shows its missed / doubled rows. */
   unordered?: boolean;
@@ -70,8 +72,11 @@ export function fakeDb(seed: Record<string, Row[]> = {}, opts: {
     let order: Array<[string, boolean]> = [];
     let lim: number | null = null;
     let range: [number, number] | null = null;
+    let cols: string | null = null;
+    const ins: string[] = [];
     const b: any = {
       select(_cols?: string, opts?: { count?: string; head?: boolean }) {
+        if (_cols != null) cols = _cols;
         if (opts?.count) wantCount = true;
         if (opts?.head) head = true;
         return b;
@@ -82,7 +87,7 @@ export function fakeDb(seed: Record<string, Row[]> = {}, opts: {
       delete() { op = 'delete'; log.push({ table: name, op: 'delete' }); return b; },
       eq(c: string, v: unknown) { filters.push((r) => same(at(r, c), v)); return b; },
       neq(c: string, v: unknown) { filters.push((r) => at(r, c) !== v); return b; },
-      in(c: string, vs: unknown[]) { filters.push((r) => vs.includes(at(r, c))); return b; },
+      in(c: string, vs: unknown[]) { ins.push(c); filters.push((r) => vs.includes(at(r, c))); return b; },
       // E64 final L3 FC-N5: on a json key (`->`), only a missing key is SQL NULL (a key holding JSON null isn't).
       is(c: string, v: null) { filters.push((r) => (jsonKey(c) ? (at(r, c) === undefined ? null : at(r, c) === null ? 'json-null' : at(r, c)) : (at(r, c) ?? null)) === v); return b; },
       not(c: string, o: string, v: unknown) { filters.push((r) => (o === 'is' ? (at(r, c) ?? null) !== v : at(r, c) !== v)); return b; },
@@ -143,13 +148,14 @@ export function fakeDb(seed: Record<string, Row[]> = {}, opts: {
       return out;
     }
     function finish(rows: Row[], total = rows.length) {
-      const copy = rows.map((r) => ({ ...r }));
+      const plain = opts.selectCols && op === 'select' && cols != null && !/[*():!]/.test(cols) ? cols.split(',').map((c) => c.trim()).filter(Boolean) : null;
+      const copy = rows.map((r) => (plain ? Object.fromEntries(plain.filter((c) => c in r).map((c) => [c, r[c]])) : { ...r }));
       if (single === 'one') return copy.length === 1 ? { data: copy[0], error: null } : { data: null, error: { message: 'not one row' } };
       if (single === 'maybe') return { data: copy[0] ?? null, error: null };
       return { data: head ? null : copy, error: null, ...(wantCount ? { count: total } : {}) };
     }
     function run() {
-      const failed = opts.fail?.(name, op) ?? null;
+      const failed = opts.fail?.(name, op, { cols, ins }) ?? null;
       if (failed) return { data: null, error: failed };
       const rows = t(name);
       if (op === 'insert') {

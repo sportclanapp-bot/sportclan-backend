@@ -147,6 +147,17 @@ describe('the organiser review gate: the reviewer played in a tournament this us
     expect(await gate()!('reviewer', CO)).toBe(true);
   });
 
+  test('OWN-4 (board audit): one team in 2,500 tournaments — its entries come back in pages, in a stable order', async () => {
+    const entries = Array.from({ length: 2500 }, (_, i) => ({ id: `f${i}`, tournament_id: `W${String(i).padStart(5, '0')}`, team_id: team(0), status: 'approved' }));
+    entries[800] = { ...entries[800]!, tournament_id: 'X-org' }; // a row the three unordered pages of this fake never return (0–418 and 1257–2499 come back)
+    mockDb = fakeDb({
+      team_members: memberRows('reviewer', 3), tournament_entries: entries,
+      tournaments: [...entries.map((e) => ({ id: e.tournament_id, created_by: 'someone-else' })).filter((x) => x.id !== 'X-org'), { id: 'X-org', created_by: ORG }],
+      tournament_organisers: [],
+    }, { maxRows: 1000, unordered: true });
+    expect(await gate()!('reviewer', ORG)).toBe(true);
+  });
+
   test('control: a pending entry or an organiser of none of them is not proof', async () => {
     seed();
     expect(await gate()!('reviewer', NOBODY)).toBe(false);

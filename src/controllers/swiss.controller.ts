@@ -363,7 +363,7 @@ export async function publishSwissRound(req: Request, res: Response) {
       return res.status(409).json({
         error: repaired
           ? `Round ${draft.round} was paired again: a player entered or withdrew while you were checking it. Check the new pairings, then publish.`
-          : `Round ${draft.round}’s pairings changed while you were checking them (a swap or a bye on another phone). Check them again, then publish.`,
+          : `Round ${draft.round}’s pairings changed while you were checking them (a player entered or withdrew, or a swap or a bye was made on another phone). Check them again, then publish.`,
         code: 'DRAFT_CHANGED', round: draft.round, key: draftKey(draft),
       });
     }

@@ -74,7 +74,7 @@ describe('B1 · the server refuses a racket team-Swiss correction until the warn
     db = fakeDb({
       tournaments: [{ id: T, name: 'Club Cup', sport_id: 's', created_by: ORG, ...swissT('team') }],
       matches: [r1, ...later].map((m) => ({ ...m })), tournament_changes: [], match_events: [], rating_history: [], users: [{ id: ORG, name: 'Org' }],
-    });
+    }, { selectCols: true }); // the columns each read names (the entry kind must be read for "Tie")
     const no = res();
     await startCorrection({ userId: ORG, params: { id: 'm1' }, body: { reason: 'Rubber 2 was 21–19' } } as any, no);
     expect([no.statusCode, no.body.code]).toEqual([409, 'LATER_ROUNDS_PAIRED']);

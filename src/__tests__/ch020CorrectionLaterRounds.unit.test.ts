@@ -67,9 +67,10 @@ describe('the impact (pure)', () => {
   });
   test('the knockout drawn from the table counts as later', () => {
     const ko = { ...g('k1', 1, 0, 'anand', 'ding'), bracket: 'ko' };
-    const x = correctionImpact(later[1]!, swissT(), 'chess', [r1, ...later, ko], (id) => id)!;
-    expect(x.knockout).toBe(true);
-    expect(x.games).toEqual([{ round: null, board: null, a: 'ANAND', b: 'DING', status: 'knockout', stage: 'knockout' }]);
+    const x = correctionImpact(later[1]!, swissT(), 'chess', [r1, ...later, ko], (id) => id);
+    expect(x).not.toBeNull(); // (board audit §5: an assertion first, not a TypeError on a missing impact)
+    expect(x!.knockout).toBe(true);
+    expect(x!.games).toEqual([{ round: null, board: null, a: 'ANAND', b: 'DING', status: 'knockout', stage: 'knockout' }]);
   });
 });
 

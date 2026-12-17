@@ -38,5 +38,5 @@ it('abandonMatch asks before it writes, for a live match', () => {
   const ask = fn.indexOf('decidedAbandonRefusal(await staleOutcomeOf(id)');
   expect(ask).toBeGreaterThan(-1);
   expect(ask).toBeLessThan(fn.indexOf("status: 'abandoned'"));
-  expect(fn.slice(0, ask)).toMatch(/if \(match\.status === 'live'\) \{\s*const refusal = $/);
+  expect(fn.slice(0, ask)).toMatch(/if \(match\.status === 'live'\) \{\s*(\/\/[^\n]*\n\s*)?const refusal = $/); // round 2: a comment may sit between
 });

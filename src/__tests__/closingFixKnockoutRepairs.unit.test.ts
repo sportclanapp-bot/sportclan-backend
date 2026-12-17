@@ -134,6 +134,25 @@ describe('P2C-24 · a group result changed the knockout’s places', () => {
   });
 });
 
+describe('P2C-24 · a read in the new bye\u2019s move on fails', () => {
+  const T = '22222222-2222-4222-8222-222222222222';
+  test('the read of the next match (a withdrawn side?) fails → thrown, every row back as it was (never a bye moved on unchecked)', async () => {
+    db = mkDb({
+      tournaments: [{ id: T, name: 'G', format: 'groups_knockout', status: 'live', created_by: 'org', settings: { v: 1 } }],
+      matches: [
+        { id: 'k0', tournament_id: T, round: 1, match_no: 0, group_label: null, team_a_id: 'A', team_b_id: 'B', team_a_name: 'A', team_b_name: 'B', status: 'scheduled', winner_team_id: null, next_match_id: 'f', next_slot: 'A', score_summary: {}, voided_at: null },
+        { id: 'f', tournament_id: T, round: 2, match_no: 0, group_label: null, team_a_id: null, team_b_id: null, team_a_name: 'TBD', team_b_name: 'TBD', status: 'scheduled', winner_team_id: null, next_match_id: null, next_slot: null, score_summary: {}, voided_at: null },
+      ],
+      tournament_changes: [], tournament_entries: [], team_members: [],
+    });
+    const before = db.t('matches').map((m) => ({ ...m }));
+    hook = (t, op, q) => (t === 'matches' && op === 'select' && q.cols === 'team_a_id, team_b_id, status' ? { message: 'read failed' } : null);
+    await expect(applyKnockoutChange(T, { plan: [{ id: 'k0', a: { id: 'A', name: 'A' }, b: null }], changed: ['k0'] } as never)).rejects.toThrow();
+    hook = null;
+    expect(db.t('matches').map((m) => [m.id, m.status, m.team_a_id, m.team_b_id, m.winner_team_id])).toEqual(before.map((m) => [m.id, m.status, m.team_a_id, m.team_b_id, m.winner_team_id]));
+  });
+});
+
 describe('a late team takes a bye whose team had gone through', () => {
   const id = (n: number) => `f1f1f1f1-f1f1-4f1f-8f1f-${String(n).padStart(12, '0')}`;
   const T = id(1); const ORG = id(2); const LATE = id(50);
@@ -175,6 +194,12 @@ describe('a late team takes a bye whose team had gone through', () => {
     hook = null;
     expect([r.status, r.body.code]).toEqual([503, 'LATE_NOT_SAVED']);
     expect(snap()).toEqual(before);
+  });
+  test('the line-up take-out fails and the team can’t be put back into round 2 → partial (never "nothing changed")', async () => {
+    db = seed();
+    hook = (t, op, q) => ((t === 'match_participants' && op === 'select') || (t === 'matches' && op === 'update' && q.set?.team_a_id === id(10) && q.set?.team_a_name === 'T10') ? { message: 'write failed' } : null);
+    const r = await fitLateTeam(T, LATE, ORG);
+    expect([r.status, r.body.code, r.body.partial]).toEqual([503, 'LATE_NOT_SAVED', true]);
   });
   test('…and the bye’s put-back fails too → partial', async () => {
     db = seed();

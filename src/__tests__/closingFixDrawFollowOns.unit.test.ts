@@ -176,3 +176,18 @@ describe('a box league’s next round', () => {
     expect(r.body.error).toContain('within the hour');
   });
 });
+
+// writeSettings answers ok:false (not a throw) when the tournament is gone: a box / Swiss draw whose settings write finds
+// no tournament is never "drawn" (mutants F-C-box / -drafted / -paired)
+describe.each([
+  ['box', () => seed('box', 8, { v: 1, box: { size: 4 } })],
+  ['Swiss', () => seed('swiss', 6, { v: 1, swiss: { rounds: 3 } })],
+  ['Swiss checked first', () => seed('swiss', 6, { v: 1, swiss: { rounds: 3, check: true } })],
+])('%s · the tournament deleted while it was being drawn', (_n, mk) => {
+  test('the settings write finds no tournament → not 200 "drawn"', async () => {
+    db = mk();
+    hook = (t, op, q) => { if (t === 'tournaments' && op === 'select' && q.cols === 'settings, updated_at') db.t('tournaments').splice(0, 1); return null; };
+    const r = await generate();
+    expect([r.statusCode, r.body.code]).toEqual([503, 'DRAW_NOT_SAVED']);
+  });
+});

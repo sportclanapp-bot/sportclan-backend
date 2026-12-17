@@ -88,6 +88,22 @@ test('control: the whole 5-in-8 draw → 200, every bye completed and in round 2
   }
 });
 
+test('a concurrent write empties a bye\u2019s place right after the move (no error anywhere) → the read back catches it: 503, nothing kept', async () => {
+  db = knockout(5);
+  let n = 0;
+  // the read after the move (the withdrawn-side check) is where another write lands: the place is emptied again
+  hook = (t, op, q) => {
+    if (t === 'matches' && op === 'select' && q.cols === 'team_a_id, team_b_id, status' && ++n === 1) {
+      for (const m of db.t('matches')) if (m.round === 2) Object.assign(m, { team_a_id: null, team_a_name: 'TBD', team_b_id: null, team_b_name: 'TBD' });
+    }
+    return null;
+  };
+  const r = await draw();
+  hook = null;
+  expect(n).toBeGreaterThan(0);
+  expect([r.statusCode, r.body.code, db.t('matches').length]).toEqual([503, 'DRAW_NOT_SAVED', 0]);
+});
+
 describe('a double elimination of 5 (3 byes: each bye’s BYE goes to the back draw)', () => {
   test('control → 200, settled', async () => {
     db = knockout(5, { doubleElim: true });
@@ -190,7 +206,7 @@ describe('a Swiss’s knockout (top 3: a semi-final, a bye, the final)', () => {
     expect([sw().koDrawn, ko().length]).toEqual([true, 3]);
     expect(drawByeProblems(ko())).toEqual([]);
   });
-  test.each(POINTS.filter(([w]) => !w.includes('withdrawn')))('%s fails → the whole knockout taken back, "drawn" cleared, the organisers told; the next try draws it whole', async (_w, pick) => {
+  test.each(POINTS)('%s fails → the whole knockout taken back, "drawn" cleared, the organisers told; the next try draws it whole', async (_w, pick) => {
     sport = 'chess'; swiss();
     const reached = nth(1, pick);
     await swissAfterResult(T).catch(() => undefined);
@@ -226,7 +242,7 @@ describe('the knockout seeded after the groups (one first-round bye)', () => {
     expect(drawByeProblems(db.t('matches') as DrawByeRow[])).toEqual([]);
     expect(db.t('matches').find((m) => m.id === 'f')!.team_a_id).toEqual(expect.any(String));
   });
-  test.each(POINTS.filter(([w]) => !w.includes('withdrawn') && !w.includes('format')))('%s fails → the whole knockout put back as it was (no slot, no bye decided), the organisers told; the next result seeds it whole', async (_w, pick) => {
+  test.each(POINTS.filter(([w]) => !w.includes('format')))('%s fails → the whole knockout put back as it was (no slot, no bye decided), the organisers told; the next result seeds it whole', async (_w, pick) => {
     groups3();
     const before = koRows();
     const first = _w.includes('bye itself') ? 2 : 1; // the 1st such read is of the group game that was just decided

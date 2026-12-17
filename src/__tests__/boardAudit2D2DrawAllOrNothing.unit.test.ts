@@ -17,7 +17,7 @@ let dead = false;
 let db = fakeDb();
 const mkDb = (seed: Parameters<typeof fakeDb>[0]) => {
   hook = null; dead = false;
-  const d = fakeDb(seed, { jsonPaths: true, fail: (t, op, q) => (dead ? { message: 'server stopped' } : hook?.(t, op, q) ?? null) });
+  const d = fakeDb(seed, { jsonPaths: true, postgrestArrays: true, fail: (t, op, q) => (dead ? { message: 'server stopped' } : hook?.(t, op, q) ?? null) });
   const rpc = d.client.rpc;
   (d.client as { rpc: typeof rpc }).rpc = async (fn: string, args?: Record<string, any>) => (dead ? { data: null, error: { message: 'server stopped' } } : rpc(fn, args)) as never;
   return d;

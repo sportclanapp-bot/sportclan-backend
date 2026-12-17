@@ -4284,7 +4284,9 @@ export function byeSlot(
  */
 async function insertDrawRows(rows: Array<Record<string, unknown>>): Promise<void> {
   if (!rows.length) return;
-  const { error } = await supabase.from('matches').insert(rows).select('id');
+  // The rows differ in their keys (group games have no pre-assigned id, knockout games their links): PostgREST sends the union of
+  // the keys and a key a row lacks as null (ids, is_ranked: NOT NULL) — so a missing key takes the column's default instead.
+  const { error } = await supabase.from('matches').insert(rows, { defaultToNull: false }).select('id');
   if (error) throw new Error(error.message);
 }
 
@@ -6649,6 +6651,7 @@ export async function generateFixtures(req: Request, res: Response) {
     if (e instanceof ReadFailed) return res.status(503).json({ ...READ_FAILED_BODY, code: e.code });
     // Decision 2 (Dipak, 17 Dec 2026): a draw that failed is said plainly — nothing of it is kept — with a retry.
     if (drawnHere) {
+      console.error('[draw] not saved', req.params.id, e instanceof Error ? e.message : e); // eslint-disable-line no-console -- why, for the logs
       return res.status(503).json(undone
         ? { error: 'The draw wasn’t saved, so nothing changed. Try again.', code: 'DRAW_NOT_SAVED' }
         : { error: 'The draw failed part-way and couldn’t all be taken back just now. Use “Make the draw again” to start it afresh.', code: 'DRAW_NOT_SAVED', partial: true });

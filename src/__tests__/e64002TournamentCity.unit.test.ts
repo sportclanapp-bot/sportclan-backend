@@ -120,7 +120,7 @@ describe('the fixtures carry the tournament\'s city', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'controllers', 'tournaments.controller.ts'), 'utf8');
     // Each insert into matches builds its rows with the tournament's city (base.city_id / tournament.city_id / t.city_id).
     // (decision 2, 17 Dec 2026: insertDrawRows is the draws' one-statement write — it takes rows its callers built, checked below)
-    const inserts = [...src.matchAll(/from\('matches'\)\.insert\(/g)].map((m) => m.index!).filter((at) => !src.slice(Math.max(0, at - 300), at).includes('async function insertDrawRows('));
+    const inserts = [...src.matchAll(/from\('matches'\)\.insert\(/g)].map((m) => m.index!).filter((at) => !src.slice(Math.max(0, at - 700), at).includes('async function insertDrawRows('));
     for (const at of [...src.matchAll(/await insertDrawRows\(/g)].map((m) => m.index!)) expect(src.slice(Math.max(0, at - 9000), at)).toMatch(/city_id: (base|tournament|t|ctx\.t)(\s+as any\))?\.city_id/);
     expect(inserts.length).toBeGreaterThan(5);
     for (const at of inserts) expect(src.slice(Math.max(0, at - 2600), at + 900)).toMatch(/city_id: (base|tournament|t|ctx\.t)(\s+as any\))?\.city_id/);

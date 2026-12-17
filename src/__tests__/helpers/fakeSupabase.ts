@@ -74,6 +74,9 @@ export function fakeDb(seed: Record<string, Row[]> = {}, opts: {
   /** Board audit round 2: resolve json paths of any length (`settings->swiss->>paired`, `settings->swiss->koDrawn`), so a
    *  compare-and-set narrowed on one is tested as written (without it such a path reads null / is never matched). */
   jsonPaths?: boolean;
+  /** Decision 2 (17 Dec 2026): an ARRAY insert as PostgREST does it — the columns are the union of the rows' keys and a key one row
+   *  lacks is sent as null (unless `.insert(rows, { defaultToNull: false })`); a null in a NOT NULL column is refused (23502). */
+  postgrestArrays?: boolean;
 } = {}) {
   let calls = 0;
   const at = (r: Row, c: string): any => (opts.jsonPaths ? deepAt(r, c) : atTop(r, c));
@@ -86,6 +89,7 @@ export function fakeDb(seed: Record<string, Row[]> = {}, opts: {
   function from(name: string) {
     const filters: Filter[] = [];
     let op: 'select' | 'insert' | 'update' | 'delete' = 'select';
+    let insOpts: { defaultToNull?: boolean } | null = null;
     let payload: any = null;
     let head = false;
     let wantCount = false;
@@ -102,7 +106,7 @@ export function fakeDb(seed: Record<string, Row[]> = {}, opts: {
         if (opts?.head) head = true;
         return b;
       },
-      insert(rows: Row | Row[]) { op = 'insert'; payload = rows; log.push({ table: name, op: 'insert', arg: rows }); return b; },
+      insert(rows: Row | Row[], o?: { defaultToNull?: boolean }) { op = 'insert'; payload = rows; insOpts = o ?? null; log.push({ table: name, op: 'insert', arg: rows }); return b; },
       update(set: Row) { op = 'update'; payload = set; log.push({ table: name, op: 'update', arg: set }); return b; },
       upsert(rows: Row | Row[]) { op = 'insert'; payload = rows; return b; },
       delete() { op = 'delete'; log.push({ table: name, op: 'delete' }); return b; },
@@ -184,7 +188,14 @@ export function fakeDb(seed: Record<string, Row[]> = {}, opts: {
       if (failed) return { data: null, error: failed };
       const rows = t(name);
       if (op === 'insert') {
-        const list: Row[] = (Array.isArray(payload) ? payload : [payload]).map((r: Row) => ({ id: fakeId(), created_at: new Date().toISOString(), ...defaults(name), ...r }));
+        let given: Row[] = Array.isArray(payload) ? payload : [payload];
+        if (opts.postgrestArrays && Array.isArray(payload) && insOpts?.defaultToNull !== false) {
+          const keys = [...new Set(given.flatMap((r) => Object.keys(r)))];
+          given = given.map((r) => Object.fromEntries(keys.map((k) => [k, k in r ? r[k] : null])));
+          const notNull = ['id', 'created_at', ...(name === 'matches' ? ['created_by', 'is_open', 'is_ranked', 'is_test_seed', 'join_policy', 'players_needed', 'score_summary', 'sport_id', 'status', 'updated_at'] : [])]; // matches: its NOT NULL columns (schema)
+          for (const r of given) for (const k of notNull) if (k in r && r[k] === null) return { data: null, error: { code: '23502', message: `null value in column "${k}" of relation "${name}" violates not-null constraint` } };
+        }
+        const list: Row[] = given.map((r: Row) => ({ id: fakeId(), created_at: new Date().toISOString(), ...defaults(name), ...r }));
         if (name === 'tournament_entries') {
           for (const r of list) if (rows.some((x) => x.tournament_id === r.tournament_id && x.team_id === r.team_id)) return { data: null, error: { code: '23505', message: 'duplicate' } };
         }

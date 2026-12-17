@@ -71,6 +71,17 @@ describe('abandonMatch: a decided match is not wiped', () => {
     expect((await run(abandonMatch)).statusCode).toBeGreaterThanOrEqual(500);
     expect(row().status).toBe('live');
   });
+  // round 2 (the site sweep): the decided check's own reads — the match (staleOutcomeOf) and its line-up
+  test('a failed read of the match for the decided check is never "not decided"', async () => {
+    db = seed({}, { match_events: whiteWins }, failWhen('matches', (q) => q.cols === 'id, sport_id, rules, format, overs, toss_choice, score_summary'));
+    expect((await run(abandonMatch)).statusCode).toBeGreaterThanOrEqual(500);
+    expect(row().status).toBe('live');
+  });
+  test('a failed line-up read for the decided check is a 5xx, nothing abandoned', async () => {
+    db = seed({}, { match_events: whiteWins }, failWhen('match_participants', (q) => q.cols === 'team_side'));
+    expect((await run(abandonMatch)).statusCode).toBeGreaterThanOrEqual(500);
+    expect(row().status).toBe('live');
+  });
   const held = [{ match_id: M, user_id: P, device_id: 'other', heartbeat_at: new Date().toISOString() }];
   test('control: another phone holds the pad → 409', async () => {
     db = seed({}, { match_scoring_leases: held, scoring_leases: held });

@@ -76,3 +76,16 @@ test('paste the 110 captains of the entered teams: every line says where they al
   const missed = (out.body.lines as Array<{ status: string; error?: string }>).map((l, t) => (l.error === `The captain already plays for Team ${t} in this tournament.` ? null : t)).filter((x) => x != null);
   expect(missed).toEqual([]);
 });
+
+// Round 2 (the round-1 mutant A6S-03 survived once the fake answers unordered): paste players — every entered team's
+// captain is refused by name, so a read that stops at 1000 rows (whichever 1000 they are) is caught.
+test('paste players: the 110 captains of the other entered teams are each refused by name', async () => {
+  seed();
+  db.t('tournament_entries').push({ id: 'e-mine', tournament_id: T, team_id: TEAM_NEW, status: 'approved', team: { name: 'Pasted XI' } });
+  for (let t = 0; t < 110; t++) db.t('users').push({ id: `u${t}-0`, name: `Captain ${t}`, phone: `+9198770${String(t).padStart(5, '0')}`, deleted_at: null });
+  const text = Array.from({ length: 110 }, (_, t) => `Captain ${t}, 98770${String(t).padStart(5, '0')}`).join('\n');
+  const out = await call(bulkPlayers, { id: TEAM_NEW }, { text });
+  expect(out.status).toBe(200);
+  const missed = (out.body.lines as Array<{ error?: string }>).map((l, t) => (l.error === `Plays for Team ${t} in the same tournament.` ? null : t)).filter((x) => x != null);
+  expect(missed).toEqual([]);
+});

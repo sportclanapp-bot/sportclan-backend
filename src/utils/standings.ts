@@ -941,6 +941,7 @@ export function rankTeamsDetailed(
       const rounds = (extra.fide?.pairing === 'swiss' ? extra.fide.rounds : null)
         ?? Math.max(0, ...[...chess.values()].flatMap((l) => l.map((r) => r.round)));
       const ptsOf = (id: string) => globalStats.get(id)?.points ?? 0;
+      const lastRound = Math.max(0, ...[...chess.values()].flatMap((l) => l.map((r) => r.round)));
       const resPts = (r: 'w' | 'd' | 'l') => (r === 'w' ? pts.win : r === 'd' ? pts.draw : pts.loss);
       const asGame = (r: ChessRound) => r.played || (preset && (r.kind === 'fw' || r.kind === 'fl'));
       const adjusted = (id: string) => {
@@ -971,7 +972,9 @@ export function rankTeamsDetailed(
         switch (crit) {
           case 'wins_black': return rs.filter((r) => r.played && r.black && r.res === 'w').length;
           case 'games_black': return rs.filter((r) => r.played && r.black).length;
-          case 'progressive': { let run = 0; return rs.reduce((sum, r) => { run += resPts(r.res); return sum + run; }, 0); }
+          // Board audit D lead (17 Dec 2026, confirmed): the score after EVERY round, a round with no row of the player's too
+          // (a round robin's odd-field rest round) — FIDE C.07's progressive score is the sum of the cumulative scores after each round.
+          case 'progressive': { let sum = 0; for (let k = 1; k <= lastRound; k++) sum += rs.filter((r) => r.round <= k).reduce((x, r) => x + resPts(r.res), 0); return sum; }
           case 'aro': {
             const rated = rs.filter((r) => r.played && r.opp && extra.ratings?.has(r.opp)).map((r) => extra.ratings!.get(r.opp!)!);
             return rated.length ? Math.round(rated.reduce((x, y) => x + y, 0) / rated.length) : 0;

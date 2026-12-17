@@ -36,7 +36,16 @@ describe('CH1 · each tie-break separates the right way', () => {
   it('progressive score: winning early ranks higher', () => {
     // A wins R1, R2, loses R3 → 1, 2, 2 = 5; B loses R1, wins R2, R3 → 0, 1, 2 = 3.
     const ms = [L(1, 'A', 'X', 'w'), L(2, 'A', 'Y', 'w'), L(3, 'A', 'Z', 'b'), L(1, 'B', 'Z', 'b'), L(2, 'B', 'X', 'w'), L(3, 'B', 'Y', 'w')];
-    expect(rankTeams(['A', 'B', 'X', 'Y', 'Z'], ms, ['progressive'], pts).slice(0, 2)).toEqual(['A', 'B']);
+    // (Z: wins R1, rests R2, wins R3 → 1, 1, 2 = 4: the rest round counts since the board audit's D lead — A and B compared here)
+    expect(rankTeams(['A', 'B', 'X', 'Y', 'Z'], ms, ['progressive'], pts).filter((x) => x === 'A' || x === 'B')).toEqual(['A', 'B']);
+    expect(rankTeams(['A', 'B', 'X', 'Y', 'Z'], ms, ['progressive'], pts)[0]).toBe('A');
+  });
+  it('progressive score (board audit D lead): a round robin’s rest round (no row) still adds the score after it', () => {
+    // A rests in R1, wins R2, loses R3 → after each round 0, 1, 1 = 2; B wins R1, loses R2, rests in R3 → 1, 1, 1 = 3 → B first.
+    const ms = [L(2, 'A', 'X', 'w'), L(3, 'A', 'Y', 'b'), L(1, 'B', 'Z', 'w'), L(2, 'B', 'W', 'b'), L(1, 'X', 'Y', 'd'), L(3, 'Z', 'W', 'd')];
+    const AB = (ids: string[]) => rankTeams(ids, ms, ['progressive'], pts).filter((x) => x === 'A' || x === 'B');
+    expect(AB(['A', 'B', 'W', 'X', 'Y', 'Z'])).toEqual(['B', 'A']);
+    expect(AB(['B', 'A', 'Z', 'Y', 'X', 'W'])).toEqual(['B', 'A']);
   });
 });
 

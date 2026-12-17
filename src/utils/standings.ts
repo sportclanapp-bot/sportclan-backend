@@ -953,12 +953,14 @@ export function rankTeamsDetailed(
       const ptsOf = (id: string) => globalStats.get(id)?.points ?? 0;
       const lastRound = Math.max(0, ...[...chess.values()].flatMap((l) => l.map((r) => r.round)));
       // games left with no result, where the points template doesn't already count them as played (Koya's maximum)
+      // Board audit round 2 (closing note on BA8): and a game called off (cancelled — a player withdrew mid-round-robin):
+      // FIDE's maximum counts every round the player had to play, so a cancelled game is never left out of it.
       const noResultUncounted = new Map<string, number>();
-      if (pts.noResult == null) {
-        for (const m of matches) {
-          if (m.status !== 'abandoned' || m.winner_team_id || !m.team_a_id || !m.team_b_id) continue;
-          for (const x of [m.team_a_id, m.team_b_id]) noResultUncounted.set(x, (noResultUncounted.get(x) ?? 0) + 1);
-        }
+      for (const m of matches) {
+        if (!m.team_a_id || !m.team_b_id || m.winner_team_id) continue;
+        const uncounted = m.status === 'cancelled' || (m.status === 'abandoned' && pts.noResult == null);
+        if (!uncounted) continue;
+        for (const x of [m.team_a_id, m.team_b_id]) noResultUncounted.set(x, (noResultUncounted.get(x) ?? 0) + 1);
       }
       const resPts = (r: 'w' | 'd' | 'l') => (r === 'w' ? pts.win : r === 'd' ? pts.draw : pts.loss);
       const asGame = (r: ChessRound) => r.played || (preset && (r.kind === 'fw' || r.kind === 'fl'));

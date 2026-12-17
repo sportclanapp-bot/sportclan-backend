@@ -9,6 +9,7 @@ import { deviceIdOf } from '../utils/deviceHeader';
 import { isRangeError } from '../utils/pagination';
 import { matchSideLabelsCached, matchSideTexts, matchSideTextsCached, sideTexts, UNNAMED_SIDE } from '../utils/matchNames';
 import { supabase } from '../utils/supabase';
+import { ReadFailed, mustCount, mustRead } from '../utils/mustRead';
 import { DB_UNAVAILABLE, DB_UNAVAILABLE_STATUS } from '../utils/dbUnavailable';
 import { pendingRankedOpponent } from '../utils/singles';
 import { tennisReplayEvents, type TennisScore } from '../utils/tennisCore';
@@ -712,13 +713,13 @@ export async function validateScoringEvent(
   if ((event_type === 'score' || event_type === 'assist' || event_type === 'sub') && payload && typeof payload.player_id === 'string' && payload.player_id) {
     const slugR = match.sport_id ? normSportSlug((await getSport(match.sport_id))?.slug) : '';
     if (slugR === 'football' || slugR === 'hockey') {
-      const { data: reds } = await supabase.from('match_events').select('id').eq('match_id', match.id).eq('event_type', 'card').eq('payload->>kind', 'red').eq('payload->>player_id', payload.player_id).limit(1);
+      const reds = await mustRead(supabase.from('match_events').select('id').eq('match_id', match.id).eq('event_type', 'card').eq('payload->>kind', 'red').eq('payload->>player_id', payload.player_id).limit(1), 'the cards shown');
       if ((reds ?? []).length) return refuse(400, { error: event_type === 'sub' ? 'A player sent off can’t come back on.' : 'A player sent off can’t be credited — they’re off the field.', code: 'PLAYER_SENT_OFF' });
     }
   }
   // Stage 16 · HK7: a sent-off player can't take a shoot-out kick.
   if (event_type === 'note' && payload && payload.kind === 'shootout_kick' && typeof payload.player_id === 'string') {
-    const { data: reds } = await supabase.from('match_events').select('id').eq('match_id', match.id).eq('event_type', 'card').eq('payload->>kind', 'red').eq('payload->>player_id', payload.player_id).limit(1);
+    const reds = await mustRead(supabase.from('match_events').select('id').eq('match_id', match.id).eq('event_type', 'card').eq('payload->>kind', 'red').eq('payload->>player_id', payload.player_id).limit(1), 'the cards shown');
     if ((reds ?? []).length) return refuse(400, { error: 'A player sent off can’t take a shoot-out kick.', code: 'SHOOTOUT_SENT_OFF' });
   }
   // FOUND-1 (football audit round 1 · R1-2, 9 Dec 2026): without rolling subs a football player who has been
@@ -890,9 +891,9 @@ export async function validateScoringEvent(
     && typeof payload.player_id === 'string' && !isGuestId(payload.player_id)) {
     // Stage 12 · CH5: on a team chess board the winning team is named (its colour depends on the board).
     const wantSide = payload.team_side === 'A' || payload.team_side === 'B' ? payload.team_side : payload.winner === 'white' ? 'A' : 'B';
-    const { data: part } = await supabase
+    const part = await mustRead(supabase
       .from('match_participants').select('team_side')
-      .eq('match_id', matchId).eq('user_id', payload.player_id).maybeSingle();
+      .eq('match_id', matchId).eq('user_id', payload.player_id).maybeSingle(), 'the line-up');
     if (part && (part as { team_side?: string }).team_side !== wantSide) {
       return refuse(400, {
         error: `That player is on the other side — ${payload.winner === 'white' ? 'White' : 'Black'}'s player won.`,
@@ -2013,18 +2014,21 @@ export function aggregatePlayers(slug: string, events: { event_type: string; pay
  */
 export async function recomputeSummary(
   matchId: string,
-  opts: { persist?: boolean; emptyMeansZero?: boolean | (() => Promise<boolean>); force?: boolean } = {}, // PB-135: or asked only when the log is empty
+  opts: { persist?: boolean; emptyMeansZero?: boolean | (() => Promise<boolean>); force?: boolean; strict?: boolean } = {}, // PB-135: or asked only when the log is empty
 ): Promise<Record<string, any> | null> {
   // The match and its events are independent reads — fetched together, and the
   // sport comes from the process cache: this runs on EVERY scoring event and at
   // completion, and each sequential round-trip costs ~300 ms from Render.
   // Audit #38: every event, read 1000 at a time — a plain read stopped at 1000
   // and the score froze there.
-  const [{ data: match }, eventRows] = await Promise.all([
+  const [{ data: match, error: matchErr }, eventRows] = await Promise.all([
     supabase.from('matches').select('sport_id, score_summary, format, overs, rules, status, tournament_id').eq('id', matchId).maybeSingle(), // + status, tournament_id: audit D3 v2
     matchEventsAll<{ event_type: string; payload: any; clock_seconds: number | null; period: number | null }>(matchId, 'event_type, payload, clock_seconds, period')
       .catch(() => null), // a failed read must not rebuild the score from nothing
   ]);
+  // Board audit round 2 (class sweep): a gate that reads the score (completion: best-of decided, level, super over;
+  // abandon: decided) asks strict — a failed read is said, never a null score its checks read as "nothing to check".
+  if (opts.strict && (matchErr || (match && !eventRows))) throw new ReadFailed('the score', matchErr ?? undefined);
   if (!match || !eventRows) return null;
   // Audit D3 v2: a finished match being corrected keeps its stored score for everyone until the corrected result is in
   // (the finish rebuilds it once the row is live again); worked out, not written
@@ -2672,7 +2676,7 @@ export async function typedScore(req: Request, res: Response) {
     // Stage 12 · CH5: a team chess match typed from its match sheet — each board's result.
     const chessSpec = slug === 'chess' ? tieSpecOf(slug, rulesOf(slug, m as never) as MatchRules) : null;
     if (chessSpec) {
-      const { count: done } = await supabase.from('match_events').select('id', { count: 'exact', head: true }).eq('match_id', id).eq('event_type', 'result');
+      const done = await mustCount(supabase.from('match_events').select('id', { count: 'exact', head: true }).eq('match_id', id).eq('event_type', 'result'), 'the board results');
       if (done) return res.status(409).json({ error: 'This match has board results on the pad — finish it there, or undo them first.', code: 'SCORED_ON_PAD' });
       const got = typedChessBoards(chessSpec, (req.body ?? {}).boards);
       if (got.problem) return res.status(400).json({ error: got.problem, code: 'BAD_TYPED_SCORE' });
@@ -2691,7 +2695,7 @@ export async function typedScore(req: Request, res: Response) {
     }
     // Stage 15 · BB4 / BB6: basketball, football, hockey — period by period, or a series game by game.
     if (typedPeriodSport(slug)) {
-      const { count: scored } = await supabase.from('match_events').select('id', { count: 'exact', head: true }).eq('match_id', id).in('event_type', ['score', 'period_change']);
+      const scored = await mustCount(supabase.from('match_events').select('id', { count: 'exact', head: true }).eq('match_id', id).in('event_type', ['score', 'period_change']), 'the play on the pad');
       if (scored) return res.status(409).json({ error: 'This match has play on the pad — finish it there, or undo it first.', code: 'SCORED_ON_PAD' });
       const prules = rulesOf(slug, m as never) as MatchRules;
       const pspec = tieSpecOf(slug, prules);
@@ -2713,7 +2717,7 @@ export async function typedScore(req: Request, res: Response) {
       return res.json({ ok: true, winner_side: winner, winner_team_id: winner ? (winner === 'A' ? m.team_a_id : m.team_b_id) : null, draw: 'draw' in got ? got.draw : false, text: got.text, summary });
     }
     if (!typedScoreSport(slug)) return res.status(400).json({ error: 'Typed scores are for the sports scored in games or sets.', code: 'NOT_TYPED_SPORT' });
-    const { count } = await supabase.from('match_events').select('id', { count: 'exact', head: true }).eq('match_id', id).eq('event_type', 'score');
+    const count = await mustCount(supabase.from('match_events').select('id', { count: 'exact', head: true }).eq('match_id', id).eq('event_type', 'score'), 'the scored points');
     if (count) return res.status(409).json({ error: 'This match has points on the pad — finish it there, or undo them first.', code: 'SCORED_ON_PAD' });
     const rules = rulesOf(slug, m as never) as MatchRules;
     const spec0 = tieSpecOf(slug, rules);

@@ -21,6 +21,8 @@ import { createHash } from 'crypto';
 import { supabase } from '../utils/supabase';
 import { selectAllIn } from '../utils/selectAll';
 import { writeSettings } from '../utils/settingsKeys';
+import { sameSwissFence } from '../utils/swissCorrectionImpact'; // board audit round 2 (the A2 race)
+import { ReadFailed, mustRead } from '../utils/mustRead';
 import { isTournamentOrganiser, isPairingsArbiter, swissDeskPeople } from '../utils/tournamentAuth';
 import { byeAskRounds, settingsOf } from '../utils/tournamentSettings';
 import { byeWords, declineStaleByeRequests, entryPlayers, type ByeKind } from '../utils/swissByeRequests';
@@ -102,7 +104,7 @@ export async function getSwiss(req: Request, res: Response) {
   const curBye = ctx.ms.find((m) => Number(m.round ?? 0) === paired && m.team_a_id && !m.team_b_id && m.score_summary?.bye === true && !m.score_summary?.bye_kind);
   const swappable = paired >= 1 && cur.length > 0 && cur.every((m) => m.status === 'scheduled');
   // Stage 12 follow-up: the byes players asked for, waiting for a decision.
-  const { data: waiting } = await supabase.from('swiss_bye_requests').select('id, team_id, round, kind, note, created_at').eq('tournament_id', id).eq('status', 'pending').order('round').order('created_at');
+  const waiting = await mustRead(supabase.from('swiss_bye_requests').select('id, team_id, round, kind, note, created_at').eq('tournament_id', id).eq('status', 'pending').order('round').order('created_at'), 'the bye requests');
   const asked = ((waiting ?? []) as Array<{ id: string; team_id: string; round: number; kind: ByeKind; note: string | null; created_at: string }>)
     .map((w) => ({ ...w, name: ctx.nameOf.get(w.team_id) ?? 'Player', too_late: w.round <= (sw.paired ?? 0) }));
   return res.json({
@@ -150,8 +152,12 @@ async function writeBye(ctx: Ctx, id: string, team: string, r: number, kind: Swi
     const again = swissPairRound({ ...ctx, sw }, r);
     sw = { ...sw, draft: { round: r, pairs: again.round.pairs, bye: again.round.bye } };
   }
-  // E64 final L3 FC-S2: beside the settings as stored when written (another write's keys kept).
-  await writeSettings(id, (cur) => ({ ...cur, swiss: sw }), { columns: { updated_at: new Date().toISOString() } });
+  // E64 final L3 FC-S2: beside the settings as stored when written (another write's keys kept). Board audit round 2: a
+  // re-paired draft lands only on the fence it was paired with (not over a correction's save) — else it is not written.
+  const w = await writeSettings(id, (cur) => ({ ...cur, swiss: { ...sw, ...(cur.swiss?.fence ? { fence: cur.swiss.fence } : {}) } }), {
+    columns: { updated_at: new Date().toISOString() }, ...(sw.draft !== ctx.sw.draft ? { narrow: (q: any) => sameSwissFence(q, ctx.sw) } : {}), // eslint-disable-line @typescript-eslint/no-explicit-any
+  });
+  if (!w.ok) throw new ReadFailed('the round being re-paired (a result was being corrected)');
   return reqs;
 }
 
@@ -304,7 +310,7 @@ export async function swapSwissPairing(req: Request, res: Response) {
     const next = swapIn(ctx.sw.draft.pairs, ctx.sw.draft.bye);
     const inRound = [...next.pairs.flatMap((p) => [p.white, p.black]), ...(next.bye ? [next.bye] : [])];
     if (!inRound.includes(a) || !inRound.includes(b)) return res.status(400).json({ error: 'Both players must be in this round’s pairings.', code: 'NOT_IN_ROUND' });
-    await writeSettings(id, (cur) => ({ ...cur, swiss: { ...ctx.sw, draft: { round: r, ...next } } }), { columns: { updated_at: new Date().toISOString() } }); // E64 final L3 FC-S2
+    await writeSettings(id, (cur) => ({ ...cur, swiss: { ...ctx.sw, ...(cur.swiss?.fence ? { fence: cur.swiss.fence } : {}), draft: { round: r, ...next } } }), { columns: { updated_at: new Date().toISOString() } }); // E64 final L3 FC-S2; round 2: the fence kept
     return res.json({ ok: true, warnings: warningsFor(ctx, r, next.pairs) });
   }
   // A published round: only the latest, and only before any of its games has started.
@@ -377,9 +383,14 @@ export async function publishSwissRound(req: Request, res: Response) {
     void _gone;
     // E64 final L3 FC-S2: beside the settings as stored when written (another write's keys kept); still one claim.
     const claim = await writeSettings(id, (cur) => ({ ...cur, swiss: { ...rest, paired: draft.round } }), {
-      columns: { updated_at: new Date().toISOString() }, narrow: (q) => q.eq('settings->swiss->draft->>round', String(draft.round)),
+      // board audit round 2 (the A2 race): not over a correction's save that began after this read
+      columns: { updated_at: new Date().toISOString() }, narrow: (q) => sameSwissFence(q.eq('settings->swiss->draft->>round', String(draft.round)), ctx.sw),
     });
-    if (!claim.ok) return res.status(409).json({ error: 'That round was just published.', code: 'ALREADY_PUBLISHED' });
+    if (!claim.ok) {
+      const again = await swissContext(id);
+      if (again?.sw.draft?.round === draft.round) return res.status(409).json({ error: `A result was being corrected as you published. Round ${draft.round} is still waiting: check it, then publish again.`, code: 'DRAFT_CHANGED', round: draft.round, key: draftKey(again.sw.draft) });
+      return res.status(409).json({ error: 'That round was just published.', code: 'ALREADY_PUBLISHED' });
+    }
     // A4 (board audit): a round whose games could not be written is put back on the desk (its draft and "paired" as
     // they were) and the publish says so — never "published" with no games.
     const written = first?.ok

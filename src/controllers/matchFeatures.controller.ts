@@ -9,6 +9,7 @@ import { AuditRow, LogContext, cricketBallLabels, editLine } from '../utils/edit
 import { logEventEdit, logThenDeleteEvent, recordScoreAfter } from '../utils/scoringAudit';
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
+import { mustRead } from '../utils/mustRead'; // board audit round 2 (class sweep): a gate's read fails closed
 import { sanitizeError } from '../utils/response';
 import { calculateDLSTarget, dlsInputProblem } from '../utils/dls';
 import { aggregatePlayers, isGuestId, recomputeSummary, unstartChessIfNoPlay, type CricketPlayerLine } from './scoring.controller';
@@ -441,14 +442,14 @@ export async function applyDLS(req: Request, res: Response) {
     // F138: the overs Team 2 has already batted. Sent by the app since the fix;
     // an older app doesn't, so it comes from the match itself (the chasing
     // side's legal balls) — the chase is never charged as if it had not started.
-    const { data: match } = await supabase
+    const match = await mustRead(supabase
       .from('matches')
       .select('score_summary, toss_choice, rules, format, overs')
       .eq('id', id)
-      .maybeSingle();
+      .maybeSingle(), 'the match');
     const ss = (match?.score_summary ?? {}) as Record<string, any>;
     // F143: Team 2's own all-out (players − 1, + 1 with last man stands), not 10 for every side.
-    const { data: lineup } = await supabase.from('match_participants').select('team_side').eq('match_id', id);
+    const lineup = await mustRead(supabase.from('match_participants').select('team_side').eq('match_id', id), 'the line-up');
     const cr = rulesOf('cricket', (match ?? {}) as never);
     const chaser = chasingSide(ss.toss_winner_side ?? null, (match as { toss_choice?: string | null } | null)?.toss_choice ?? null, ss.first_batting_side ?? null);
     const facedFromMatch = chaser ? Number(ss[chaser]?.balls ?? 0) / 6 : 0;
@@ -533,7 +534,7 @@ export async function reduceOvers(req: Request, res: Response) {
     const firstSide: 'A' | 'B' = chaser === 'A' ? 'B' : 'A';
     const first = facts(cs[firstSide]);
     const chase = facts(cs[firstSide === 'A' ? 'B' : 'A']);
-    const { data: parts } = await supabase.from('match_participants').select('team_side').eq('match_id', id);
+    const parts = await mustRead(supabase.from('match_participants').select('team_side').eq('match_id', id), 'the line-up');
     const allOut = allOutBySide(parts ?? [], rules.players, rules.lastManStands);
     const to = Number.isFinite(Number(req.body?.overs)) ? Number(req.body.overs) : req.body?.overs;
     const refusal = reduceOversRefusal({

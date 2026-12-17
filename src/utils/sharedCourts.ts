@@ -9,6 +9,7 @@
  */
 import { selectAllIn } from './selectAll';
 import { supabase } from './supabase';
+import { mustRead } from './mustRead'; // board audit round 2 (class sweep): a gate's read fails closed
 import { absMinutesOf } from './scheduleFixtures';
 
 export async function sharedScheduleFor(
@@ -18,7 +19,7 @@ export async function sharedScheduleFor(
   durationMin: number,
 ): Promise<{ busyGrounds: Array<{ ground: string; start: number; end: number }>; playersOf: Map<string, string[]>; playerBusy: Map<string, Array<[number, number]>> } | null> {
   if (!t.parent_id) return null;
-  const { data: sibs } = await supabase.from('tournaments').select('id, match_duration_minutes').eq('parent_id', t.parent_id).neq('id', t.id);
+  const sibs = await mustRead(supabase.from('tournaments').select('id, match_duration_minutes').eq('parent_id', t.parent_id).neq('id', t.id), 'the other events');
   const siblings = (sibs ?? []) as Array<{ id: string; match_duration_minutes: number | null }>;
   const durOf = new Map(siblings.map((x) => [x.id, Math.max(1, Number(x.match_duration_minutes ?? durationMin) || durationMin)]));
   const matches = siblings.length

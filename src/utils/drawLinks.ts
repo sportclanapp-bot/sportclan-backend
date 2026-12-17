@@ -16,6 +16,8 @@ import { supabase } from './supabase';
 import { notifyUsers } from './notify';
 import { settingsOf } from './tournamentSettings';
 import { allRows } from './selectAll';
+import { mustRead } from './mustRead'; // board audit round 2 (class sweep)
+import { isEntryCapError } from './entryCap';
 
 type T = { id: string; name: string | null; event_label?: string | null; parent_id: string | null; status: string | null; settings: unknown; fixtures_generated?: boolean };
 type M = { id: string; tournament_id: string; round: number | null; next_match_id: string | null; winner_team_id: string | null; team_a_id: string | null; team_b_id: string | null; third_place?: boolean | null };
@@ -29,19 +31,24 @@ const nameOf = (t: T) => t.event_label || t.name || 'the draw';
 /** The other events of the same tournament (the family, but not `t`). */
 export async function siblingsOf(t: { id: string; parent_id: string | null }): Promise<T[]> {
   if (!t.parent_id) return [];
-  const { data } = await supabase.from('tournaments').select(COLS).eq('parent_id', t.parent_id).neq('id', t.id);
+  // round 2: a failed read is never "no linked draw" (QUALIFYING_PENDING / CONSOLATION_WAITING fail closed)
+  const data = await mustRead(supabase.from('tournaments').select(COLS).eq('parent_id', t.parent_id).neq('id', t.id), 'the tournament\u2019s other events');
   return (data ?? []) as T[];
 }
 
 /** Put a team into a draw (approved; `tag` Q / LL), unless it's already there. Returns whether it was added. */
 export async function enterInto(tournamentId: string, teamId: string, tag: 'Q' | 'LL' | null): Promise<boolean> {
-  const { data: had } = await supabase.from('tournament_entries').select('id, status').eq('tournament_id', tournamentId).eq('team_id', teamId).maybeSingle();
+  // Board audit round 2 (the S1 class): an entry that isn't saved (other than a full draw's refusal) throws, so a
+  // qualifying draw is never marked complete with its qualifier left out (the hourly sweep goes through it again).
+  const had = await mustRead(supabase.from('tournament_entries').select('id, status').eq('tournament_id', tournamentId).eq('team_id', teamId).maybeSingle(), 'the entry');
   if (had) {
     if ((had as { status: string }).status === 'approved') return false;
     const { error } = await supabase.from('tournament_entries').update({ status: 'approved', ...(tag ? { entry_tag: tag } : {}) }).eq('id', (had as { id: string }).id);
+    if (error && !isEntryCapError(error)) throw new Error(error.message);
     return !error; // F120: a full draw (migration 157) refuses it
   }
   const { error } = await supabase.from('tournament_entries').insert({ tournament_id: tournamentId, team_id: teamId, status: 'approved', ...(tag ? { entry_tag: tag } : {}) });
+  if (error && !isEntryCapError(error)) throw new Error(error.message);
   return !error;
 }
 
@@ -66,7 +73,7 @@ async function tell(teamId: string, title: string, body: string, tournamentId: s
  */
 export async function onKnockoutDecided(m: M): Promise<{ final: boolean }> {
   if (!m.winner_team_id || m.round == null) return { final: false };
-  const { data: tRow } = await supabase.from('tournaments').select(COLS).eq('id', m.tournament_id).maybeSingle();
+  const tRow = await mustRead(supabase.from('tournaments').select(COLS).eq('id', m.tournament_id).maybeSingle(), 'the draw'); // round 2: never "not a qualifying draw"
   const t = tRow as T | null;
   if (!t) return { final: false };
   const loser = m.winner_team_id === m.team_a_id ? m.team_b_id : m.winner_team_id === m.team_b_id ? m.team_a_id : null;
@@ -79,7 +86,7 @@ export async function onKnockoutDecided(m: M): Promise<{ final: boolean }> {
     let first = m.round === 1;
     if (!first && link.kind === 'first_match' && m.round === 2) {
       // A round-1 bye: the loser's round-1 match had no opponent.
-      const { data: r1 } = await supabase.from('matches').select('team_a_id, team_b_id').eq('tournament_id', t.id).eq('round', 1).or(`team_a_id.eq.${loser},team_b_id.eq.${loser}`).maybeSingle();
+      const r1 = await mustRead(supabase.from('matches').select('team_a_id, team_b_id').eq('tournament_id', t.id).eq('round', 1).or(`team_a_id.eq.${loser},team_b_id.eq.${loser}`).maybeSingle(), 'the round-1 match');
       const row = r1 as { team_a_id: string | null; team_b_id: string | null } | null;
       first = !!row && (!row.team_a_id || !row.team_b_id);
     }
@@ -91,7 +98,7 @@ export async function onKnockoutDecided(m: M): Promise<{ final: boolean }> {
   // T7: this is a qualifying draw — its last round puts the winner through.
   const q = settingsOf(t).qualifying;
   if (!q || m.next_match_id || m.third_place) return { final: false };
-  const { data: mainRow } = await supabase.from('tournaments').select(COLS).eq('id', q.into).maybeSingle();
+  const mainRow = await mustRead(supabase.from('tournaments').select(COLS).eq('id', q.into).maybeSingle(), 'the main draw');
   const main = mainRow as T | null;
   if (main && loser) await takeOut(main, loser, 'Q'); // re-decided
   if (main && (await enterInto(main.id, m.winner_team_id, 'Q'))) {
@@ -135,7 +142,7 @@ export async function luckyLosers(t: { id: string; parent_id: string | null }): 
 export async function consolationWaiting(t: { id: string; parent_id: string | null; settings: unknown }): Promise<string | null> {
   const link = settingsOf(t).consolation;
   if (!link) return null;
-  const { data: mainRow } = await supabase.from('tournaments').select(COLS).eq('id', link.from).maybeSingle();
+  const mainRow = await mustRead(supabase.from('tournaments').select(COLS).eq('id', link.from).maybeSingle(), 'the main draw'); // round 2: CONSOLATION_WAITING fails closed
   const main = mainRow as T | null;
   if (!main) return null;
   if (!main.fixtures_generated) return `Make the draw of ${nameOf(main)} first: its losers fill this one.`;

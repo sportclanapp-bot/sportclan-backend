@@ -6,6 +6,7 @@
  * important should have exactly one implementation.
  */
 import { supabase } from './supabase';
+import { mustCount, mustRead } from './mustRead'; // board audit round 2 (class sweep): a gate's read fails closed
 import { isTerminalMatchStatus } from './validation';
 import { checkResultAgainstPlay, resultWouldContradictPlay, sideFromSummary, sideOfTeam, type Side } from './resultCheck';
 import { notifyUsers } from './notify';
@@ -49,11 +50,11 @@ export async function checkAndRecordDiscrepancy(
   matchId: string,
   detectedBy: DetectedBy,
 ): Promise<{ disagrees: boolean; recordedSide: Side | null; derivedSide: Side | null }> {
-  const { data: match } = await supabase
+  const match = await mustRead(supabase
     .from('matches')
     .select('id, tournament_id, team_a_id, team_b_id, status, winner_team_id, score_summary')
     .eq('id', matchId)
-    .maybeSingle();
+    .maybeSingle(), 'the match');
   if (!match) return { disagrees: false, recordedSide: null, derivedSide: null };
 
   const m = match as {
@@ -61,10 +62,10 @@ export async function checkAndRecordDiscrepancy(
     status: string | null; winner_team_id: string | null; score_summary: unknown;
   };
 
-  const { count } = await supabase
+  const count = await mustCount(supabase
     .from('match_events')
     .select('id', { count: 'exact', head: true })
-    .eq('match_id', matchId);
+    .eq('match_id', matchId), 'the scored events');
 
   const verdict = checkResultAgainstPlay({
     matchStatus: m.status,
@@ -97,12 +98,12 @@ export async function checkAndRecordDiscrepancy(
 
   // Upsert-by-hand against the partial unique index: one OPEN row per match, so a
   // second detection of the same unresolved argument updates rather than piles up.
-  const { data: open } = await supabase
+  const open = await mustRead(supabase
     .from('result_discrepancies')
     .select('id')
     .eq('match_id', matchId)
     .is('resolved_at', null)
-    .maybeSingle();
+    .maybeSingle(), 'the open disagreement');
 
   const row = {
     match_id: matchId,
@@ -162,9 +163,9 @@ export async function recordUnsentPlayForFinalMatch(
     team_a_name: string | null; team_b_name: string | null; winner_team_id: string | null; score_summary: unknown;
   };
 
-  const { data: open } = await supabase
+  const open = await mustRead(supabase
     .from('result_discrepancies')
-    .select('id').eq('match_id', matchId).is('resolved_at', null).maybeSingle();
+    .select('id').eq('match_id', matchId).is('resolved_at', null).maybeSingle(), 'the open disagreement');
   if (open) return; // one open argument per match is enough
 
   await supabase.from('result_discrepancies').insert({
@@ -207,18 +208,18 @@ export async function checkResultBeforeRecording(
   /** N-R7-S141: the shoot-out the result itself carries (a typed tally, no kicks sent). completeMatch still checks it. */
   claimedShootout?: { A: number; B: number } | null,
 ): Promise<{ disagrees: boolean; recordedSide: Side | null; derivedSide: Side | null }> {
-  const { data: match } = await supabase
+  const match = await mustRead(supabase
     .from('matches')
     .select('id, tournament_id, team_a_id, team_b_id, winner_team_id, score_summary')
-    .eq('id', matchId).maybeSingle();
+    .eq('id', matchId).maybeSingle(), 'the match');
   if (!match) return { disagrees: false, recordedSide: null, derivedSide: null };
   const m = match as {
     tournament_id: string | null; team_a_id: string | null; team_b_id: string | null;
     score_summary: unknown;
   };
 
-  const { count } = await supabase
-    .from('match_events').select('id', { count: 'exact', head: true }).eq('match_id', matchId);
+  const count = await mustCount(supabase
+    .from('match_events').select('id', { count: 'exact', head: true }).eq('match_id', matchId), 'the scored events');
 
   const verdict = resultWouldContradictPlay({
     teamAId: m.team_a_id,
@@ -232,9 +233,9 @@ export async function checkResultBeforeRecording(
     return { disagrees: false, recordedSide: verdict.recordedSide, derivedSide: verdict.derivedSide };
   }
 
-  const { data: open } = await supabase
+  const open = await mustRead(supabase
     .from('result_discrepancies').select('id')
-    .eq('match_id', matchId).is('resolved_at', null).maybeSingle();
+    .eq('match_id', matchId).is('resolved_at', null).maybeSingle(), 'the open disagreement');
   const row = {
     match_id: matchId,
     tournament_id: m.tournament_id,

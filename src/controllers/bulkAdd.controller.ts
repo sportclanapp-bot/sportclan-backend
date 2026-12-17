@@ -13,6 +13,7 @@
 import { possessive } from '../utils/possessive';
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
+import { mustCount } from '../utils/mustRead'; // board audit round 2 (class sweep): a gate's read fails closed
 import { isTournamentOrganiser } from '../utils/tournamentAuth';
 import { isTeamManager } from '../utils/teamAuth';
 import { notifyUsers } from '../utils/notify';
@@ -224,7 +225,7 @@ export async function bulkEntries(req: Request, res: Response) {
     const code = (codeRow as { entry_code?: string | null } | null)?.entry_code ?? null;
     const phones = lines.flatMap((l) => [l.fields[1], pair ? l.fields[3] : undefined]).map((f) => normalizePhone(f ?? '')).filter((p): p is string => !!p);
     const found = await usersByPhone([...new Set(phones)]);
-    const { count: approvedNow } = await supabase.from('tournament_entries').select('id', { count: 'exact', head: true }).eq('tournament_id', id).eq('status', 'approved');
+    const approvedNow = await mustCount(supabase.from('tournament_entries').select('id', { count: 'exact', head: true }).eq('tournament_id', id).eq('status', 'approved'), 'the approved entries');
     let room = t.max_teams ? t.max_teams - (approvedNow ?? 0) : Number.POSITIVE_INFINITY;
     const inEvent = await enteredPlayers(id);
     const out: Line[] = []; const seen = new Set<string>();

@@ -62,3 +62,20 @@ test('the round sheets use the same numbers (round 3: Farid is 6, not 5)', async
   const nos = (r.body.points_after as Array<{ name: string; start_no: number | null }>).map((x) => [x.name, x.start_no]);
   expect(nos).toEqual(expect.arrayContaining([['Esha Late', 5], ['Farid Later', 6], ['Asha Rao', 1]]));
 });
+
+// Board audit round 2 (T4, the closing audit's OC-6): only a late entrant who was PAIRED keeps a number after withdrawing —
+// one who withdrew before ever being paired (no game, no number on any sheet) takes none, and the later ones don't move down.
+test('a late entrant who withdrew before ever being paired takes no number (Farid stays 6)', async () => {
+  db = seed();
+  db.t('tournament_entries').push({ id: 'e-gone', tournament_id: T, team_id: 'P7', status: 'withdrawn', seed: 5, entered_at: '2026-12-05T12:00:00Z', team: { id: 'P7', name: 'Gita Gone' } });
+  db.t('teams').push({ id: 'P7', name: 'Gita Gone' });
+  const r = res();
+  await exportTrf({ userId: 'ORG', params: { id: T }, query: { format: 'json' } } as never, r);
+  expect(r.statusCode).toBe(200);
+  const pl = (r.body.file as string).split('\r\n').filter((l) => l.startsWith('001 '));
+  const name = (l: string) => l.slice(14, 47).trim();
+  const no = (who: string) => Number(pl.find((l) => name(l) === who)?.slice(4, 8));
+  expect(no('Later, Farid')).toBe(6);
+  // listed (a TRF lists every player), after everyone who was paired — never between them
+  expect(no('Gone, Gita')).toBeGreaterThan(6);
+});

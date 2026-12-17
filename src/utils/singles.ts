@@ -18,6 +18,7 @@
  *     match with no teams can only have been created as singles.
  */
 import { supabase } from './supabase';
+import { mustRead } from './mustRead'; // board audit round 2 (class sweep): a gate's read fails closed
 
 /** Sports that are played one-a-side, as normalised slugs. */
 export const SINGLES_SPORTS = new Set(['badminton', 'tennis', 'tabletennis', 'pickleball', 'chess', 'carrom']);
@@ -101,20 +102,20 @@ export async function pendingRankedOpponent(match: {
   created_by?: string | null;
 }): Promise<{ pending: boolean; opponentName: string | null }> {
   if (!match.is_ranked || match.team_a_id || match.team_b_id) return { pending: false, opponentName: null };
-  const { data: parts } = await supabase
+  const parts = await mustRead(supabase
     .from('match_participants')
     .select('user_id, team_side')
-    .eq('match_id', match.id);
+    .eq('match_id', match.id), 'the line-up');
   if (!isSinglesShape(match, parts ?? [])) return { pending: false, opponentName: null };
   // BUILD 3.68: the opponent is whoever isn't the creator — a chess creator can
   // take Black (side B). Without the creator, side B as before.
   const opp = (parts ?? []).find((p) => (match.created_by ? p.user_id !== match.created_by : p.team_side === 'B'));
   const opponentId = opp?.user_id as string;
-  const { data: av } = await supabase
+  const av = await mustRead(supabase
     .from('match_availability')
     .select('status')
     .eq('match_id', match.id)
     .eq('user_id', opponentId)
-    .maybeSingle();
+    .maybeSingle(), 'the opponent\u2019s answer');
   return { pending: (av as { status?: string } | null)?.status !== 'available', opponentName: (opp?.team_side === 'A' ? match.team_a_name : match.team_b_name) ?? null };
 }

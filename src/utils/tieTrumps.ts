@@ -6,12 +6,13 @@
  * orders are in, like the orders.
  */
 import { supabase } from './supabase';
+import { mustRead } from './mustRead'; // board audit round 2 (class sweep): a gate's read fails closed
 
 export type TrumpPicks = Partial<Record<'A' | 'B', string>>;
 
 /** The picks for a match, or null when none. */
 export async function trumpsFor(matchId: string): Promise<TrumpPicks | null> {
-  const { data } = await supabase.from('match_tie_trumps').select('team_side, rubber_key').eq('match_id', matchId);
+  const data = await mustRead(supabase.from('match_tie_trumps').select('team_side, rubber_key').eq('match_id', matchId), 'the trumps');
   const out: TrumpPicks = {};
   for (const r of (data ?? []) as Array<{ team_side: 'A' | 'B'; rubber_key: string }>) out[r.team_side] = r.rubber_key;
   return Object.keys(out).length ? out : null;

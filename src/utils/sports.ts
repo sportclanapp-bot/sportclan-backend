@@ -1,5 +1,6 @@
 import { supabase } from './supabase';
 import { allSports, getSport } from './sportCache';
+import { mustRead } from './mustRead';
 
 /**
  * Whether a sport is soft-deactivated (out of scope, e.g. kabaddi/athletics).
@@ -16,7 +17,10 @@ export async function isSportInactive(sportId?: string | null): Promise<boolean>
   // From the cached sports table: this ran a query on every sport profile,
   // leaderboard and match create.
   const data = await getSport(sportId);
-  return data?.is_active === false;
+  if (data) return data.is_active === false;
+  // Board audit round 2 (class sweep): no row from the cache — read it, so a failed read is never "active" (a result let in)
+  const row = await mustRead(supabase.from('sports').select('is_active').eq('id', sportId).maybeSingle(), 'the sport');
+  return (row as { is_active?: boolean } | null)?.is_active === false;
 }
 
 /**

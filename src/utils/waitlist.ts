@@ -7,6 +7,7 @@
  * told. Never after the draw (the fixtures are made).
  */
 import { supabase } from './supabase';
+import { mustCount } from './mustRead'; // board audit round 2 (class sweep): a gate's read fails closed
 import { notifyUsers } from './notify';
 import { settingsOf } from './tournamentSettings';
 import { isEntryCapError } from './entryCap';
@@ -29,8 +30,8 @@ export async function promoteWaitlist(tournamentId: string, actorId: string | nu
   const max = (t as { max_teams?: number | null }).max_teams ?? null;
   let free = Infinity;
   if (max != null) {
-    const { count } = await supabase.from('tournament_entries').select('id', { count: 'exact', head: true })
-      .eq('tournament_id', tournamentId).in('status', ['pending', 'approved']);
+    const count = await mustCount(supabase.from('tournament_entries').select('id', { count: 'exact', head: true })
+      .eq('tournament_id', tournamentId).in('status', ['pending', 'approved']), 'the entries');
     free = max - (count ?? 0);
   }
   if (free <= 0) return [];

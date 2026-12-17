@@ -10,6 +10,7 @@
  */
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
+import { ReadFailed } from '../utils/mustRead';
 import { isTournamentOrganiser, tournamentOrganiserIds } from '../utils/tournamentAuth';
 import { notifyUsers } from '../utils/notify';
 import { invokeController } from '../utils/invokeController';
@@ -47,7 +48,8 @@ async function membersOf(teamIds: Array<string | null>): Promise<string[]> {
 async function openQuestion(matchId: string) {
   const { data, error } = await supabase.from('tournament_changes').select('id, tournament_id, actor_id, reason, before, created_at')
     .eq('match_id', matchId).eq('kind', 'result_question').is('closed_at', null).maybeSingle();
-  return error ? null : data as { id: string; tournament_id: string; actor_id: string; reason: string; before: { team_id?: string } | null; created_at: string } | null;
+  if (error) throw new ReadFailed('the open question', error); // board audit round 2: a failed read is never "none open" (a second one asked)
+  return data as { id: string; tournament_id: string; actor_id: string; reason: string; before: { team_id?: string } | null; created_at: string } | null;
 }
 
 export async function askQuestion(req: Request, res: Response) {

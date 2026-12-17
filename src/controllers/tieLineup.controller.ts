@@ -31,6 +31,7 @@
 import { deleteMatching } from '../utils/softDelete';
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
+import { mustRead } from '../utils/mustRead'; // board audit round 2 (class sweep): a gate's read fails closed
 import { isUuid } from '../utils/uuid';
 import { isTournamentOrganiser } from '../utils/tournamentAuth';
 import { isTeamManager } from '../utils/teamAuth';
@@ -98,7 +99,7 @@ async function load(id: string) {
 const hasPositions = (spec: TieSpec) => spec.rubbers.some((r) => r.a && r.b);
 
 async function lineupsOf(matchId: string): Promise<Record<Side, Lineup | null>> {
-  const { data } = await supabase.from('match_participants').select('user_id, team_side, role').eq('match_id', matchId);
+  const data = await mustRead(supabase.from('match_participants').select('user_id, team_side, role').eq('match_id', matchId), 'the line-ups');
   const out: Record<Side, Lineup | null> = { A: null, B: null };
   for (const p of (data ?? []) as Array<{ user_id: string; team_side: Side | null; role: string | null }>) {
     if (!p.team_side) continue;
@@ -219,7 +220,7 @@ export async function setTieLineup(req: Request, res: Response) {
     if (bad) return res.status(400).json({ error: bad, code: 'BAD_LINEUP' });
     // Stage 12 · CH5: a fixed board order — the squad's numbers (1 = top board) go down the boards.
     if (spec.boardOrder && m.tournament_id) {
-      const { data: sq } = await supabase.from('tournament_squads').select('user_id, jersey_number').eq('tournament_id', m.tournament_id).eq('team_id', teamId).is('removed_at', null);
+      const sq = await mustRead(supabase.from('tournament_squads').select('user_id, jersey_number').eq('tournament_id', m.tournament_id).eq('team_id', teamId).is('removed_at', null), 'the squad\u2019s board order');
       const rank = new Map(((sq ?? []) as Array<{ user_id: string | null; jersey_number: number | null }>).filter((r) => r.user_id && r.jersey_number != null).map((r) => [r.user_id!, r.jersey_number!]));
       if (rank.size) {
         const seq = spec.rubbers.map((r) => (lineup as Record<string, string[]>)[r.key]?.[0]).filter((u): u is string => !!u);
@@ -242,7 +243,7 @@ export async function setTieLineup(req: Request, res: Response) {
     const aged = spec.rubbers.filter((r) => r.pairAgeMin != null);
     if (aged.length) {
       const ids = [...new Set(aged.flatMap((r) => lineup[r.key] ?? []))];
-      const { data: us } = await supabase.from('users').select('id, name, username, dob').in('id', ids);
+      const us = await mustRead(supabase.from('users').select('id, name, username, dob').in('id', ids), 'the players\u2019 ages');
       const user = new Map(((us ?? []) as Array<{ id: string; name: string | null; username: string | null; dob: string | null }>).map((u) => [u.id, u]));
       for (const r of aged) {
         const pair = (lineup[r.key] ?? []).map((u) => user.get(u));

@@ -12,6 +12,7 @@
  */
 import { Request, Response, NextFunction } from 'express';
 import { supabase } from './supabase';
+import { mustRead } from './mustRead'; // board audit round 2 (class sweep): a gate's read fails closed
 import { selectAllIn } from './selectAll';
 
 export const TEAM_DISBANDED = { error: 'This team was disbanded', code: 'TEAM_DISBANDED' } as const;
@@ -45,7 +46,7 @@ export const ENTRY_TEAM = { error: 'This is a tournament entry, not a team. Chan
 export async function refuseEntryTeam(req: Request, res: Response, next: NextFunction) {
   const id = req.params.id;
   if (id) {
-    const { data } = await supabase.from('teams').select('kind').eq('id', id).maybeSingle();
+    const data = await mustRead(supabase.from('teams').select('kind').eq('id', id).maybeSingle(), 'the team');
     if ((data as { kind?: string } | null)?.kind === 'entry') return res.status(409).json(ENTRY_TEAM);
   }
   return next();
@@ -53,7 +54,7 @@ export async function refuseEntryTeam(req: Request, res: Response, next: NextFun
 
 /** Is this team disbanded? null when it doesn't exist. */
 export async function isTeamDisbanded(id: string): Promise<boolean | null> {
-  const { data } = await supabase.from('teams').select('deleted_at').eq('id', id).maybeSingle();
+  const data = await mustRead(supabase.from('teams').select('deleted_at').eq('id', id).maybeSingle(), 'the team');
   if (!data) return null;
   return !!(data as { deleted_at?: string | null }).deleted_at;
 }

@@ -43,7 +43,11 @@ jest.mock('../controllers/tournaments.controller', () => ({
 }));
 // The impact itself is CH-020's (its own tests): here, what holds now.
 let mockImpact: unknown = null;
-jest.mock('../utils/swissCorrectionImpact', () => ({ ...jest.requireActual('../utils/swissCorrectionImpact'), correctionImpactOf: jest.fn(async () => mockImpact) }));
+jest.mock('../utils/swissCorrectionImpact', () => ({
+  ...jest.requireActual('../utils/swissCorrectionImpact'), correctionImpactOf: jest.fn(async () => mockImpact),
+  // round 2: the save reads the impact with the pairing state it holds (the fence); here, through the mocked impact above
+  correctionImpactRead: jest.fn(async (m: unknown) => ({ impact: await (require('../utils/swissCorrectionImpact') as { correctionImpactOf: (x: unknown) => Promise<unknown> }).correctionImpactOf(m), tournamentId: null, state: null })),
+}));
 // eslint-disable-next-line import/first
 import { completeMatch, getCorrection, startCorrection } from '../controllers/matches.controller';
 // (required when used, so the code before the fix fails each test alone, not the file)

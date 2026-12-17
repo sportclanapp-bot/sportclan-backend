@@ -10,6 +10,8 @@
  */
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
+import { mustRead } from '../utils/mustRead';
+import { deleteWithReason } from '../utils/softDelete';
 import { writeSettings } from '../utils/settingsKeys';
 import { isUuid } from '../utils/uuid';
 import { isTournamentOrganiser } from '../utils/tournamentAuth';
@@ -52,7 +54,8 @@ export async function createDecider(req: Request, res: Response) {
     const cur = settingsOf(t);
     const open = (cur.deciders ?? []).filter((d) => d.group === group && !d.closed);
     if (open.length) {
-      const { data: ms } = await supabase.from('matches').select('id, status, voided_at').in('id', open.map((d) => d.match_id));
+      // board audit round 2 (class sweep): a failed read is never "none still to play" (a second decider set)
+      const ms = await mustRead(supabase.from('matches').select('id, status, voided_at').in('id', open.map((d) => d.match_id)), 'the decider match');
       const live = ((ms ?? []) as Array<{ id: string; status: string; voided_at: string | null }>).find((m) => (m.status === 'scheduled' || m.status === 'live') && !m.voided_at);
       if (live) return res.status(409).json({ error: 'This decider match is already set. Play it, or draw lots instead.', code: 'DECIDER_OPEN', match_id: live.id });
     }
@@ -84,7 +87,11 @@ export async function createDecider(req: Request, res: Response) {
       const w = await writeSettings(id, (c) => storedSettings({ deciders: [...(c.deciders ?? []), { group, match_id: matchId, team_ids: teamIds } as Decider] }, c));
       next = w.ok ? w.settings : null;
     } catch { next = null; }
-    if (!next) return res.status(500).json({ error: 'Couldn’t set the decider match. Try again.' });
+    if (!next) {
+      // Board audit round 2 (the S1 class): the match made above is not left behind unlisted (a retry made a second one)
+      await deleteWithReason('matches', [matchId], userId, 'decider match not saved to the tournament').catch(() => undefined);
+      return res.status(500).json({ error: 'Couldn’t set the decider match. Try again.' });
+    }
     return res.status(201).json({ match_id: matchId, deciders: next.deciders ?? [] });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });

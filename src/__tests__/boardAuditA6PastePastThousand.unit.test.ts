@@ -31,7 +31,7 @@ const seed = () => {
     team_members: members,
     teams: [{ id: TEAM_NEW, name: 'Pasted XI', join_code: 'J1', deleted_at: null }],
     users: [{ id: 'u109-5', name: 'Late Member', phone: '+919876500109', deleted_at: null }, { id: 'free', name: 'Free Agent', phone: '+919876500200', deleted_at: null }],
-  }, { maxRows: 1000, fail: (t, op, q) => (failMembers && t === 'team_members' && op === 'select' && q.ins.includes('team_id') ? { message: 'boom' } : null) });
+  }, { maxRows: 1000, unordered: true /* round 2 (T3): pages read with no order skip or repeat rows */, fail: (t, op, q) => (failMembers && t === 'team_members' && op === 'select' && q.ins.includes('team_id') ? { message: 'boom' } : null) });
 };
 const call = async (fn: (req: any, res: any) => Promise<unknown>, params: Record<string, string>, body: Record<string, unknown>) => {
   const out: { status: number; body: any } = { status: 200, body: null };

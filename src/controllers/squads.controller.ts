@@ -23,6 +23,7 @@ import { getSport } from '../utils/sportCache';
 import { letterSideOf, positionsOf, tieTossOf, type TieSpec } from '../utils/tieCore';
 import { matchSideNames, matchSideTexts, UNNAMED_SIDE } from '../utils/matchNames';
 import { supabase } from '../utils/supabase';
+import { mustRead } from '../utils/mustRead'; // board audit round 2 (class sweep): a gate's read fails closed
 import { writeSettings } from '../utils/settingsKeys';
 import { isUuid } from '../utils/uuid';
 import { allRows, selectAllIn } from '../utils/selectAll';
@@ -56,22 +57,22 @@ export function squadLocked(t: Pick<T, 'settings' | 'fixtures_generated' | 'regi
 
 async function loadT(id: string): Promise<T | null> {
   if (!isUuid(id)) return null;
-  const { data } = await supabase.from('tournaments').select('id, settings, fixtures_generated, registration_deadline, entry_kind, format, sport_id').eq('id', id).maybeSingle();
+  const data = await mustRead(supabase.from('tournaments').select('id, settings, fixtures_generated, registration_deadline, entry_kind, format, sport_id').eq('id', id).maybeSingle(), 'the tournament');
   return (data as T | null) ?? null;
 }
 /** The team's entry status here ('approved' | 'pending' | 'withdrawn'), or null when it isn't entered. */
 async function entryStatus(tid: string, teamId: string): Promise<string | null> {
-  const { data } = await supabase.from('tournament_entries').select('team_id, status').eq('tournament_id', tid).eq('team_id', teamId).in('status', ['approved', 'pending', 'withdrawn']).limit(1);
+  const data = await mustRead(supabase.from('tournament_entries').select('team_id, status').eq('tournament_id', tid).eq('team_id', teamId).in('status', ['approved', 'pending', 'withdrawn']).limit(1), 'the entry');
   return ((data ?? [])[0] as { status?: string } | undefined)?.status ?? null;
 }
 // Round 6: the team's captain or co-captain now. It also accepted the team's creator, who kept
 // the squad (and gender marks) after handing over the captaincy and leaving the team.
 async function isCaptain(teamId: string, userId: string): Promise<boolean> {
-  const { data } = await supabase.from('team_members').select('role').eq('team_id', teamId).eq('user_id', userId).in('role', ['captain', 'vice_captain']).limit(1);
+  const data = await mustRead(supabase.from('team_members').select('role').eq('team_id', teamId).eq('user_id', userId).in('role', ['captain', 'vice_captain']).limit(1), 'the captains');
   return (data ?? []).length > 0;
 }
 async function savedRows(tid: string, teamId: string): Promise<Row[]> {
-  const { data } = await supabase.from('tournament_squads').select('id, team_id, user_id, guest_name, jersey_number, id_checked_at, id_checked_by, id_note, position').eq('tournament_id', tid).eq('team_id', teamId).is('removed_at', null).order('created_at');
+  const data = await mustRead(supabase.from('tournament_squads').select('id, team_id, user_id, guest_name, jersey_number, id_checked_at, id_checked_by, id_note, position').eq('tournament_id', tid).eq('team_id', teamId).is('removed_at', null).order('created_at'), 'the squad\u2019s tournament');
   return (data ?? []) as Row[];
 }
 async function memberRows(teamId: string): Promise<Array<{ user_id: string; jersey_number: number | null }>> {
@@ -433,7 +434,7 @@ export async function getBannedForMatch(req: Request, res: Response) {
   try {
     const mid = String(req.params.id);
     if (!isUuid(mid)) return res.status(404).json({ error: 'Match not found' });
-    const { data: m } = await supabase.from('matches').select('id, tournament_id, team_a_id, team_b_id').eq('id', mid).maybeSingle();
+    const m = await mustRead(supabase.from('matches').select('id, tournament_id, team_a_id, team_b_id').eq('id', mid).maybeSingle(), 'the match');
     if (!m || !(m as { tournament_id?: string }).tournament_id) return res.json({ A: [], B: [] });
     const t = await loadT((m as { tournament_id: string }).tournament_id);
     if (!t) return res.json({ A: [], B: [] });
@@ -517,10 +518,10 @@ async function fixtureSideCounts(match: RuleFixture): Promise<{ min: number; tie
   // tournament_play row 7); only a tie of rubbers counts the players its order names (F-44)
   const tieSpec = tieSpecOf(slug, (match.rules ?? null) as never);
   const spec = tieSpec && !tieSpec.series ? tieSpec : null;
-  const { data: rows } = await supabase.from('match_participants').select('user_id, team_side, role').eq('match_id', match.id);
+  const rows = await mustRead(supabase.from('match_participants').select('user_id, team_side, role').eq('match_id', match.id), 'the line-up');
   let toss: ReturnType<typeof tieTossOf> = null;
   if (spec && spec.rubbers.some((r) => r.a && r.b)) {
-    const { data: tt } = await supabase.from('matches').select('tie_toss').eq('id', match.id).maybeSingle();
+    const tt = await mustRead(supabase.from('matches').select('tie_toss').eq('id', match.id).maybeSingle(), 'the tie\u2019s toss');
     toss = tieTossOf((tt as { tie_toss?: unknown } | null)?.tie_toss ?? null);
   }
   const parts = (rows ?? []) as PartRow[];
@@ -698,7 +699,7 @@ export async function teamSheetProblem(
  */
 async function coedEvent(matchId: string): Promise<{ m: { id: string; tournament_id: string; team_a_id: string | null; team_b_id: string | null }; t: T; minWomen: number | null } | null> {
   if (!isUuid(matchId)) return null;
-  const { data: m } = await supabase.from('matches').select('id, tournament_id, team_a_id, team_b_id').eq('id', matchId).maybeSingle();
+  const m = await mustRead(supabase.from('matches').select('id, tournament_id, team_a_id, team_b_id').eq('id', matchId).maybeSingle(), 'the match');
   const mm = m as { id: string; tournament_id: string | null; team_a_id: string | null; team_b_id: string | null } | null;
   if (!mm?.tournament_id) return null;
   const t = await loadT(mm.tournament_id);

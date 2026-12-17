@@ -24,6 +24,7 @@
  */
 
 import { supabase } from './supabase';
+import { mustRead } from './mustRead'; // board audit round 2 (class sweep): a gate's read fails closed
 import { countsTowardRecord } from './matchCounts';
 
 /** Columns any caller needs to decide and display void state. */
@@ -127,17 +128,17 @@ interface ProfileDelta {
  * void and unvoid share one calculation with opposite signs.
  */
 export async function recordDeltas(matchId: string): Promise<ProfileDelta[]> {
-  const { data: match } = await supabase
+  const match = await mustRead(supabase
     .from('matches')
     .select('id, sport_id, status, is_ranked, winner_team_id, team_a_id, team_b_id, score_summary')
     .eq('id', matchId)
-    .maybeSingle();
+    .maybeSingle(), 'the match');
   if (!match) return [];
 
-  const { data: parts } = await supabase
+  const parts = await mustRead(supabase
     .from('match_participants')
     .select('user_id, team_side')
-    .eq('match_id', matchId);
+    .eq('match_id', matchId), 'the line-up');
   const participants = parts ?? [];
 
   // A walkover records a winner without a played game and applies no attribution.
@@ -155,10 +156,10 @@ export async function recordDeltas(matchId: string): Promise<ProfileDelta[]> {
     if (participants.length === 0) return [];
   }
 
-  const { data: history } = await supabase
+  const history = await mustRead(supabase
     .from('rating_history')
     .select('user_id, delta')
-    .eq('match_id', matchId);
+    .eq('match_id', matchId), 'the rating rows');
   const deltaByUser = new Map<string, number>();
   for (const h of history ?? []) deltaByUser.set(h.user_id, Number(h.delta ?? 0));
 
@@ -201,12 +202,12 @@ export async function applyRecordDeltas(
     // the Profile for good. The write now only lands on the row it read (every counter
     // and the rating still equal); if another write got there first, read again and redo.
     for (let attempt = 0; attempt < 8; attempt += 1) {
-      const { data: prof } = await supabase
+      const prof = await mustRead(supabase
         .from('user_sport_profiles')
         .select('user_id, rating, matches_played, wins, losses, draws')
         .eq('user_id', d.user_id)
         .eq('sport_id', sportId)
-        .maybeSingle();
+        .maybeSingle(), 'the player\u2019s record');
       if (!prof) break; // nothing was ever materialised for this player
 
       const clamp0 = (n: number) => (n < 0 ? 0 : n);

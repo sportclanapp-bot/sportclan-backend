@@ -12,7 +12,8 @@ import { requestKeyOf, isUniqueClash } from '../utils/idempotency';
 import { escapeLike, orIlikeContains } from '../utils/likeSearch';
 import { lineupToStartProblem, shortSidesForResult, shortSquadGate, teamSheetProblem } from './squads.controller';
 import { isAdminUser } from '../middleware/admin.middleware';
-import { correctionImpactOf, impactKey, impactSeen } from '../utils/swissCorrectionImpact'; // CH-020 (b)
+import { correctionImpactOf, correctionImpactRead, fenceSwissPairings, impactKey, impactSeen, IMPACT_READ_FAILED } from '../utils/swissCorrectionImpact'; // CH-020 (b)
+import { mustRead, ReadFailed, READ_FAILED_BODY, mustCount } from '../utils/mustRead'; // board audit round 2
 import { consentedParticipants, isOnAnyTeam } from '../utils/matchConsent';
 import { matchEventsAll } from '../utils/matchEventsAll';
 import { sportTerms } from '../utils/sportTerms';
@@ -1770,11 +1771,11 @@ export function staleMatchOutcome(
 
 /** F191: a stale match's outcome, read fresh (its summary rebuilt from its events). */
 async function staleOutcomeOf(id: string): Promise<{ side: 'A' | 'B' | null } | null> {
-  const { data: m } = await supabase.from('matches').select('id, sport_id, rules, format, overs, toss_choice, score_summary').eq('id', id).maybeSingle();
+  const m = await mustRead(supabase.from('matches').select('id, sport_id, rules, format, overs, toss_choice, score_summary').eq('id', id).maybeSingle(), 'the match');
   if (!m) return null;
   const slug = normSportSlug((await getSport((m as { sport_id: string }).sport_id))?.slug);
-  const cs = { ...(((m as { score_summary?: object }).score_summary ?? {}) as object), ...((await recomputeSummary(id, { persist: false }).catch(() => null)) ?? {}) } as Record<string, any>;
-  const { data: lineup } = await supabase.from('match_participants').select('team_side').eq('match_id', id);
+  const cs = { ...(((m as { score_summary?: object }).score_summary ?? {}) as object), ...((await recomputeSummary(id, { persist: false, strict: true })) ?? {}) } as Record<string, any>;
+  const lineup = await mustRead(supabase.from('match_participants').select('team_side').eq('match_id', id), 'the line-up');
   return staleMatchOutcome(slug, cs, m as never, (lineup ?? []) as Array<{ team_side: string }>);
 }
 
@@ -2529,8 +2530,8 @@ export async function updateMatch(req: Request, res: Response) {
     if (RULE_KEYS.some((k) => k in update)) {
       let started = match.status !== 'scheduled';
       if (!started) {
-        const { count } = await supabase
-          .from('match_events').select('id', { count: 'exact', head: true }).eq('match_id', id);
+        const count = await mustCount(supabase
+          .from('match_events').select('id', { count: 'exact', head: true }).eq('match_id', id), 'the scored events');
         started = (count ?? 0) > 0;
       }
       if (started) {
@@ -2668,7 +2669,7 @@ export async function addParticipants(req: Request, res: Response) {
     // made it no longer "singles-shaped", which silently switched the acceptance
     // gate off (confirmed live). Its line-up is seeded at creation and final.
     if (match.is_ranked && !match.team_a_id && !match.team_b_id) {
-      const { data: cur } = await supabase.from('match_participants').select('user_id, team_side').eq('match_id', id);
+      const cur = await mustRead(supabase.from('match_participants').select('user_id, team_side').eq('match_id', id), 'the line-up');
       if (isSinglesShape(match, cur ?? [])) {
         return res.status(409).json({ error: 'A ranked singles match has one player a side — its line-up can’t change.', code: 'SINGLES_LINEUP_FIXED' });
       }
@@ -2685,7 +2686,7 @@ export async function addParticipants(req: Request, res: Response) {
       const refusal = participantRowRefusal(participants as unknown[]);
       if (refusal) return res.status(400).json(refusal);
       const ids = [...new Set((participants as Array<{ user_id: string }>).map((p) => p.user_id))];
-      const { data: people } = await supabase.from('users').select('id, deleted_at').in('id', ids);
+      const people = await mustRead(supabase.from('users').select('id, deleted_at').in('id', ids), 'the players named');
       const live = new Set(((people ?? []) as Array<{ id: string; deleted_at?: string | null }>).filter((u) => !u.deleted_at).map((u) => u.id));
       if (ids.some((uid) => !live.has(uid))) {
         return res.status(404).json({ error: 'That player could not be found.', code: 'PLAYER_NOT_FOUND' });
@@ -2705,9 +2706,9 @@ export async function addParticipants(req: Request, res: Response) {
       // player who left the team since can't make the whole save fail.
       if (!match.tournament_id && (match.team_a_id || match.team_b_id)) {
         const sideTeams = [match.team_a_id, match.team_b_id].filter((x): x is string => !!x);
-        const { data: roster } = await supabase.from('team_members').select('team_id, user_id').in('team_id', sideTeams).in('user_id', ids);
+        const roster = await mustRead(supabase.from('team_members').select('team_id, user_id').in('team_id', sideTeams).in('user_id', ids), 'the team lists');
         const on = new Set(((roster ?? []) as Array<{ team_id: string; user_id: string }>).map((r) => `${r.team_id}:${r.user_id}`));
-        const { data: inLineup } = await supabase.from('match_participants').select('user_id, team_side, role').eq('match_id', id);
+        const inLineup = await mustRead(supabase.from('match_participants').select('user_id, team_side, role').eq('match_id', id), 'the line-up');
         const already = new Set(((inLineup ?? []) as Array<{ user_id: string; team_side: string; role?: string | null }>)
           .filter((r) => !(typeof r.role === 'string' && r.role.startsWith('tie:')))
           .map((r) => `${r.team_side}:${r.user_id}`));
@@ -2737,7 +2738,7 @@ export async function addParticipants(req: Request, res: Response) {
     {
       const rules = rulesOf(lineupSlug, match);
       if (DOUBLES_SPORTS.includes(lineupSlug) && rules.players === DOUBLES_PLAYERS) { // F071: tennis and pickleball too
-        const { data: cur } = await supabase.from('match_participants').select('user_id, team_side, role').eq('match_id', id);
+        const cur = await mustRead(supabase.from('match_participants').select('user_id, team_side, role').eq('match_id', id), 'the line-up');
         const side = new Map<string, string>(((cur ?? []) as Array<{ user_id: string; team_side: string; role?: string | null }>).filter((r) => !replace || staysOnReplace(r)).map((r) => [r.user_id, r.team_side]));
         for (const p of participants as Array<{ user_id: string; team_side: string }>) side.set(p.user_id, p.team_side);
         const sides = [...side.values()];
@@ -2752,7 +2753,7 @@ export async function addParticipants(req: Request, res: Response) {
     // Stage 8 · F3: a team with a saved squad plays from it, and starters fit the players a side.
     // Q66: a casual match's starters fit the players a side too (teamSheetProblem says what applies).
     {
-      const { data: cur } = await supabase.from('match_participants').select('user_id, team_side, role').eq('match_id', id);
+      const cur = await mustRead(supabase.from('match_participants').select('user_id, team_side, role').eq('match_id', id), 'the line-up');
       const curKept = ((cur ?? []) as Array<{ user_id: string; role?: string | null }>).filter((r) => !replace || staysOnReplace(r));
       const problem = await teamSheetProblem(match as never, participants as never, curKept as never, lineupSlug, rulesOf(lineupSlug, match).players, (cur ?? []) as never); // D-24: + the stored line-up
       if (problem) return res.status(409).json(problem);
@@ -2940,7 +2941,7 @@ export async function selfAssignUmpire(req: Request, res: Response) {
     // its line-up or on either team could make themselves its umpire — and so a
     // scorer of their own ranked result. A casual match may still use a player.
     if (match.is_ranked) {
-      const { data: parts } = await supabase.from('match_participants').select('user_id').eq('match_id', id);
+      const parts = await mustRead(supabase.from('match_participants').select('user_id').eq('match_id', id), 'the line-up');
       if (await viewerCanPlay(match, userId, (parts ?? []).map((p: { user_id: string }) => p.user_id))) {
         return res.status(409).json({
           error: `You play in this ranked match, so you can’t be its ${off.toLowerCase()}.`,
@@ -3071,7 +3072,7 @@ export async function setMatchOfficials(req: Request, res: Response) {
     }
     const named = fields.map((k) => body[k]).filter((v): v is string => typeof v === 'string');
     if (named.length) {
-      const { data: people } = await supabase.from('users').select('id, deleted_at').in('id', named);
+      const people = await mustRead(supabase.from('users').select('id, deleted_at').in('id', named), 'the officials named');
       for (const k of fields) {
         const v = body[k];
         if (typeof v !== 'string') continue;
@@ -3079,7 +3080,7 @@ export async function setMatchOfficials(req: Request, res: Response) {
         if (!u || u.deleted_at) return res.status(404).json({ error: `${k === 'umpire_id' ? `That ${offLc}` : 'That scorer'} isn’t on SportClan.`, code: 'OFFICIAL_NOT_FOUND', field: k });
       }
       if (match.is_ranked) {
-        const { data: parts } = await supabase.from('match_participants').select('user_id').eq('match_id', id);
+        const parts = await mustRead(supabase.from('match_participants').select('user_id').eq('match_id', id), 'the line-up');
         const ids = (parts ?? []).map((p: { user_id: string }) => p.user_id);
         for (const k of fields) {
           const v = body[k];
@@ -3095,7 +3096,7 @@ export async function setMatchOfficials(req: Request, res: Response) {
     // N-R3C2-9 (launch test plan): one person, one officiating seat — the main official can't also be
     // one of the match's assistants (second / third umpire, assistant referee…). The scorer is not a seat.
     if (typeof body.umpire_id === 'string') {
-      const { data: seats } = await supabase.from('match_officials').select('user_id').eq('match_id', id).is('removed_at', null).eq('user_id', body.umpire_id).limit(1);
+      const seats = await mustRead(supabase.from('match_officials').select('user_id').eq('match_id', id).is('removed_at', null).eq('user_id', body.umpire_id).limit(1), 'the officials');
       if ((seats ?? []).length) return res.status(409).json({ error: 'One person can hold only one official’s seat in a match.', code: 'OFFICIAL_TWICE', field: 'umpire_id' });
     }
     const before = { umpire_id: match.umpire_id ?? null, scorer_id: (match as { scorer_id?: string | null }).scorer_id ?? null };
@@ -3318,7 +3319,8 @@ export async function abandonMatch(req: Request, res: Response) {
     // N-RWG2-2 (launch test plan): a live match its own rules say is decided (the pad shows
     // the winner, End match not tapped yet) is not abandoned — that wiped the result.
     if (match.status === 'live') {
-      const refusal = decidedAbandonRefusal(await staleOutcomeOf(id).catch(() => null));
+      // board audit round 2: a failed read is never "not decided" (the abandon wiped the result) — said, 503
+      const refusal = decidedAbandonRefusal(await staleOutcomeOf(id));
       if (refusal) return res.status(refusal.status).json(refusal.body);
     }
 
@@ -3339,7 +3341,7 @@ export async function abandonMatch(req: Request, res: Response) {
       // Honour the same guard as fixture edits: can't decide a result once the
       // next round has already started.
       if (match.next_match_id) {
-        const { data: child } = await supabase.from('matches').select('status').eq('id', match.next_match_id).maybeSingle();
+        const child = await mustRead(supabase.from('matches').select('status').eq('id', match.next_match_id).maybeSingle(), 'the next round');
         if (child && child.status !== 'scheduled') {
           return res.status(409).json({ error: 'The next round has already started — resolve it there instead.' });
         }
@@ -3550,7 +3552,9 @@ export async function completeMatch(req: Request, res: Response) {
     // who then fails authorisation.
     const leaseP = checkLease(id, userId, deviceIdOf(req));
     const partsP = Promise.resolve(supabase.from('match_participants').select('user_id, team_side').eq('match_id', id));
-    const canonicalP = recomputeSummary(id, { persist: false }).catch(() => null);
+    // board audit round 2 (class sweep): strict — a failed read is said (503), never a null score the end checks pass
+    const canonicalP = recomputeSummary(id, { persist: false, strict: true });
+    canonicalP.catch(() => undefined); // handled: an early return never leaves it unobserved
     // Marked handled so an early return (404/403) can never leave a rejection
     // unobserved — that would crash the process. Awaited below, a failure still
     // lands in this handler's catch.
@@ -3579,16 +3583,21 @@ export async function completeMatch(req: Request, res: Response) {
     // checked below as the live match it is being finished as (best-of, series, DLS, knockout…), from the corrected
     // balls; nothing moves until every check has passed (the walk-back then, just before the result is written).
     const correctionFinish = !system && match.status === 'completed' && !match.voided_at && (await correctionEditor(match as never, userId));
+    let correctionFence: CorrectionFence | null = null;
     if (correctionFinish) {
       if ((await bracketSlotsFilledBy(id)).played) return res.status(409).json({ error: 'A later match this result decided has been played, so it can’t be corrected now. Cancel the correction.', code: 'NEXT_ROUND_PLAYED' });
       // A2 (board audit, 17 Dec 2026) · CH-020 (b) at the SAVE: a later Swiss round paired after the correction was opened
       // (or one never shown — a correction opened before anything later was paired) is shown before the corrected
       // result is saved: refused until the organiser has seen it now (`later_rounds_ok`), nothing written.
+      // Board audit round 2 · R1: a failed read refuses the save (503), never "nothing later is paired".
       const open = await openCorrectionOf(id);
-      const impactNow = await correctionImpactOf(match as never);
+      const read = await correctionImpactRead(match as never);
+      const impactNow = read.impact;
       if (impactNow && req.body?.later_rounds_ok !== true && !impactSeen(impactNow, open?.before as { later?: string[]; later_key?: string } | undefined)) {
         return res.status(409).json({ error: impactNow.lines.join(' '), code: 'LATER_ROUNDS_PAIRED', impact: impactNow, at: 'save' });
       }
+      // Board audit round 2 (the A2 race): the save is fenced on the pairings this gate read (walkBackForCorrection).
+      correctionFence = read.state && read.tournamentId ? { tournamentId: read.tournamentId, state: read.state, was: { winner_team_id: match.winner_team_id ?? null, result_type: (match as { result_type?: string | null }).result_type ?? null } } : null;
       Object.assign(match, { status: 'live', winner_team_id: null, result_type: null });
     }
     if (defaulted && !(await canDefault(match, userId))) {
@@ -4006,8 +4015,8 @@ export async function completeMatch(req: Request, res: Response) {
         // took any named winner with no super over. A desk result (nothing
         // scored) still names its winner; a played tie needs a super over (on
         // the pad, or its runs) or the tournament's way.
-        const { count: playedBalls } = await supabase
-          .from('match_events').select('id', { count: 'exact', head: true }).eq('match_id', id);
+        const playedBalls = await mustCount(supabase
+          .from('match_events').select('id', { count: 'exact', head: true }).eq('match_id', id), 'the scored balls');
         if (playedBalls) {
           return res.status(400).json({ error: leagueSO ? 'The match is tied — play a super over, enter its runs, or end it as a tie.' : 'The match is tied — play a super over, enter its runs, or settle it the tournament’s way.', code: 'SUPER_OVER_NEEDED' });
         }
@@ -4034,8 +4043,8 @@ export async function completeMatch(req: Request, res: Response) {
       return res.status(400).json({ error: 'A series is scored game by game on the pad.', code: 'SERIES_TYPED' });
     }
     if (!walkover && submittedSummary?.score_only === true && normSportSlug(sportRow?.slug) === 'cricket') {
-      const { count: scoredEvents } = await supabase
-        .from('match_events').select('id', { count: 'exact', head: true }).eq('match_id', id);
+      const scoredEvents = await mustCount(supabase
+        .from('match_events').select('id', { count: 'exact', head: true }).eq('match_id', id), 'the scored balls');
       if (scoredEvents) {
         return res.status(409).json({ error: 'This match was scored ball by ball — finish it on the scoring pad.', code: 'SCORE_ONLY_AFTER_BALLS' });
       }
@@ -4289,8 +4298,15 @@ export async function completeMatch(req: Request, res: Response) {
     }
 
     // Audit D3 v2: every check passed — the correction's walk-back now (claimed once: a second End finds it taken)
-    if (correctionFinish && !(await walkBackForCorrection(id, match as Record<string, any>))) {
-      return res.status(409).json({ error: 'This correction is being finished already.', code: 'CORRECTION_BUSY' });
+    if (correctionFinish) {
+      const walked = await walkBackForCorrection(id, match as Record<string, any>, correctionFence);
+      if (walked === 'busy') return res.status(409).json({ error: 'This correction is being finished already.', code: 'CORRECTION_BUSY' });
+      // Board audit round 2 (the A2 race): a round was paired (or re-paired, or the knockout drawn) after the gate read and
+      // before this save began: nothing was written — the organiser is shown it now, as at the gate.
+      if (walked === 'paired') {
+        const now = await correctionImpactOf(match as never);
+        return res.status(409).json({ error: now?.lines.join(' ') ?? 'A later round was just paired. Check it, then finish the correction again.', code: 'LATER_ROUNDS_PAIRED', impact: now, at: 'save' });
+      }
     }
     // ── SC-126: compute ELO + stat deltas in JS (E1-verified math, UNCHANGED),
     // then persist the core (profiles + rating_history + status) in ONE atomic
@@ -4538,10 +4554,10 @@ export async function completeMatch(req: Request, res: Response) {
       // untouched when there are no scoring events, so a live-scored innings
       // always wins over anything posted alongside the result.
       if (submittedSummary) {
-        const { count: scoredEvents } = await supabase
+        const scoredEvents = await mustCount(supabase
           .from('match_events')
           .select('id', { count: 'exact', head: true })
-          .eq('match_id', id);
+          .eq('match_id', id), 'the scored balls');
         if (!scoredEvents) {
           Object.assign(ss, submittedSummary);
           // AD-58: a newly typed score replaces any rulebook record of an earlier result (recorded again below if it is one)
@@ -4963,6 +4979,8 @@ export async function completeMatch(req: Request, res: Response) {
     });
     return undefined;
   } catch (e) {
+    // Board audit round 2: a gate's failed read refuses the save in words (nothing was written), never a silent "none"
+    if (e instanceof ReadFailed) return res.status(503).json(e.code === 'IMPACT_READ_FAILED' ? IMPACT_READ_FAILED : { ...READ_FAILED_BODY, code: e.code });
     return res.status(500).json({ error: 'Internal server error' });
   }
 }
@@ -5049,9 +5067,10 @@ export function withinVoidWindow(
  */
 async function bracketSlotsFilledBy(matchId: string): Promise<{ played: boolean; slots: Array<{ id: string; col: 'a' | 'b' }> }> {
   const none = { played: false, slots: [] as Array<{ id: string; col: 'a' | 'b' }> };
-  const { data: m } = await supabase.from('matches')
+  // Board audit round 2 (class sweep): a failed read is never "nothing later was played" (NEXT_ROUND_PLAYED fails closed)
+  const m = await mustRead(supabase.from('matches')
     .select('id, tournament_id, group_label, winner_team_id, team_a_id, team_b_id, next_match_id, loser_next_match_id')
-    .eq('id', matchId).maybeSingle();
+    .eq('id', matchId).maybeSingle(), 'the match');
   const r = m as { tournament_id: string | null; group_label: string | null; winner_team_id: string | null; team_a_id: string | null; team_b_id: string | null; next_match_id: string | null; loser_next_match_id: string | null } | null;
   if (!r?.tournament_id || r.group_label || !r.winner_team_id) return none;
   const loser = r.winner_team_id === r.team_a_id ? r.team_b_id : r.winner_team_id === r.team_b_id ? r.team_a_id : null;
@@ -5059,12 +5078,12 @@ async function bracketSlotsFilledBy(matchId: string): Promise<{ played: boolean;
   if (r.next_match_id) want.push([r.next_match_id, r.winner_team_id]);
   if (r.loser_next_match_id && loser) want.push([r.loser_next_match_id, loser]);
   if (r.next_match_id && loser) {
-    const { data: third } = await supabase.from('matches').select('id').eq('tournament_id', r.tournament_id).eq('third_place', true).maybeSingle();
+    const third = await mustRead(supabase.from('matches').select('id').eq('tournament_id', r.tournament_id).eq('third_place', true).maybeSingle(), 'the third-place match');
     if ((third as { id?: string } | null)?.id) want.push([(third as { id: string }).id, loser]);
   }
   const out = { played: false, slots: [] as Array<{ id: string; col: 'a' | 'b' }> };
   for (const [cid, team] of want) {
-    const { data: c } = await supabase.from('matches').select('id, status, team_a_id, team_b_id, voided_at').eq('id', cid).maybeSingle();
+    const c = await mustRead(supabase.from('matches').select('id, status, team_a_id, team_b_id, voided_at').eq('id', cid).maybeSingle(), 'the next match');
     const ch = c as { id: string; status: string; team_a_id: string | null; team_b_id: string | null; voided_at: string | null } | null;
     if (!ch) continue;
     const col = ch.team_a_id === team ? 'a' : ch.team_b_id === team ? 'b' : null;
@@ -5243,7 +5262,10 @@ type OpenCorrection = { id: string; tournament_id: string; before: { match: Reco
 export async function openCorrectionOf(matchId: string): Promise<OpenCorrection | null> {
   const { data, error } = await supabase.from('tournament_changes').select('id, tournament_id, before, reason, actor_id, created_at')
     .eq('match_id', matchId).eq('kind', 'result_correction').is('closed_at', null).maybeSingle();
-  return error ? null : (data as OpenCorrection | null);
+  // Board audit round 2 (class sweep): a failed read is not "no correction open" (CORRECTION_OPEN, the KO check and the
+  // correction's close at the save, Void dropping it, the banner) — it fails closed.
+  if (error) throw new ReadFailed('the open correction', error);
+  return data as OpenCorrection | null;
 }
 const sideNamesOf = (m: { team_a_name?: string | null; team_b_name?: string | null }) => sideTexts({ a: m.team_a_name?.trim() || null, b: m.team_b_name?.trim() || null });
 const sideNames = (m: { team_a_name?: string | null; team_b_name?: string | null }) => { const n = sideNamesOf(m); return `${n.A} v ${n.B}`; };
@@ -5271,8 +5293,12 @@ export async function getCorrection(req: Request, res: Response) {
   let later: string[] | null = (c?.before as { later?: string[] } | undefined)?.later ?? null;
   let laterNew = false;
   if (c) {
-    const now = await correctionImpactOf(c.before.match as never).catch(() => null);
-    if (now) { later = now.lines; laterNew = !impactSeen(now, c.before as { later?: string[]; later_key?: string }); }
+    // Board audit round 2 · R1: a failed read is said in the warning (the save checks again and refuses until it can),
+    // never shown as "nothing new since".
+    let now: Awaited<ReturnType<typeof correctionImpactOf>> | 'unread' = 'unread';
+    try { now = await correctionImpactOf(c.before.match as never); } catch { now = 'unread'; }
+    if (now === 'unread') later = [...(later ?? []), 'The later rounds couldn’t be checked just now. Finishing the correction checks them again before anything is saved.'];
+    else if (now) { later = now.lines; laterNew = !impactSeen(now, c.before as { later?: string[]; later_key?: string }); }
   }
   return res.json({ correction: c ? { id: c.id, reason: c.reason, by: c.actor_id, at: c.created_at, was: resultWords(c.before.match), later, later_new: laterNew } : null });
 }
@@ -5287,7 +5313,8 @@ export async function getCorrectionImpact(req: Request, res: Response) {
     if (!match.tournament_id) return res.json({ impact: null });
     if (!(await isTournamentOrganiser(match.tournament_id, userId)) && !(await isAdminUser(userId))) return res.status(403).json({ error: 'Only an organiser can correct a result.' });
     return res.json({ impact: await correctionImpactOf(match as never) });
-  } catch {
+  } catch (e) {
+    if (e instanceof ReadFailed) return res.status(503).json(IMPACT_READ_FAILED); // board audit round 2 · R1: never "nothing later"
     return res.status(500).json({ error: 'Internal server error' });
   }
 }
@@ -5318,7 +5345,7 @@ export async function startCorrection(req: Request, res: Response) {
     const impact = await correctionImpactOf(match);
     if (impact && req.body?.later_rounds_ok !== true) return res.status(409).json({ error: impact.lines.join(' '), code: 'LATER_ROUNDS_PAIRED', impact });
     const events = (await allRows(() => supabase.from('match_events').select('*').eq('match_id', id), 'id')) as Array<Record<string, any>>;
-    const { data: rh } = await supabase.from('rating_history').select('*').eq('match_id', id);
+    const rh = await mustRead(supabase.from('rating_history').select('*').eq('match_id', id), 'the rating rows'); // round 2: Cancel puts back what this snapshot holds
     const { data: row, error: insErr } = await supabase.from('tournament_changes').insert({
       tournament_id: match.tournament_id, match_id: id, kind: 'result_correction', actor_id: userId, reason, public: true,
       before: { match, events, rating_history: rh ?? [], ...(impact ? { later: impact.lines, later_key: impactKey(impact) } : {}) },
@@ -5330,7 +5357,9 @@ export async function startCorrection(req: Request, res: Response) {
     const { data: me } = await supabase.from('users').select('name').eq('id', userId).maybeSingle();
     await tellCorrection(id, match, userId, 'Result being corrected', `${sideNames(match)}: ${(me as { name?: string } | null)?.name ?? 'The organiser'} is correcting the result (${resultWords(match)}) — “${reason}”.`);
     return res.json({ ok: true, correction: { id: (row as { id: string }).id, reason } });
-  } catch {
+  } catch (e) {
+    // Board audit round 2 · R1 / class sweep: a failed read refuses the opening in words (nothing was written)
+    if (e instanceof ReadFailed) return res.status(503).json(e.code === 'IMPACT_READ_FAILED' ? IMPACT_READ_FAILED : { ...READ_FAILED_BODY, code: e.code });
     return res.status(500).json({ error: 'Internal server error' });
   }
 }
@@ -5340,11 +5369,19 @@ export async function startCorrection(req: Request, res: Response) {
  * completion — the records it gave go back (as a void), its rating rows go (they're in the snapshot, written afresh by
  * the completion), the later round's slots it filled are cleared, the crown is checked; the row goes live for that moment.
  */
-async function walkBackForCorrection(id: string, match: Record<string, any>): Promise<boolean> {
+type CorrectionFence = { tournamentId: string; state: string; was: { winner_team_id: string | null; result_type: string | null } };
+async function walkBackForCorrection(id: string, match: Record<string, any>, fence: CorrectionFence | null = null): Promise<true | 'busy' | 'paired'> {
   const deltas = await recordDeltas(id); // read while the result still stands
   const slots = await bracketSlotsFilledBy(id);
   const { data: claimed } = await supabase.from('matches').update({ status: 'live', winner_team_id: null, result_type: null, updated_at: new Date().toISOString() }).eq('id', id).eq('status', 'completed').select('id');
-  if (!claimed?.length) return false; // another End got here first
+  if (!claimed?.length) return 'busy'; // another End got here first
+  // Board audit round 2 (the A2 race): the match now reads unfinished, so no pairing starts from its old result; the
+  // fence then lands only if nothing was paired since the gate read — and every pairing already reading the table is
+  // refused by it (sameSwissFence). Something was: the match goes back as it was (nothing else was touched yet).
+  if (fence && !(await fenceSwissPairings(fence.tournamentId, fence.state).catch(() => false))) {
+    await supabase.from('matches').update({ status: 'completed', winner_team_id: fence.was.winner_team_id, result_type: fence.was.result_type }).eq('id', id).eq('status', 'live');
+    return 'paired';
+  }
   if (deltas.length > 0) await applyRecordDeltas(match.sport_id, deltas, -1);
   await applyChessTcDeltas(id, -1);
   // its rating rows are in the snapshot; the completion writes them afresh (archived, not deleted — no hard deletes)

@@ -21,6 +21,22 @@ const at = (r: Row, c: string): any => {
 };
 /** A single json key as json ("settings->k", not "->>"): PostgREST's `->`, which is SQL NULL only for a missing key. */
 const jsonKey = (c: string) => !c.includes('->>') && c.split('->').length === 2;
+/** Board audit round 2 (opt-in `jsonPaths`): a json path of any length, as PostgREST reads it — `a->b->c` as json
+ *  (a missing key on the way is SQL NULL: undefined here), `a->b->>c` as text. */
+const deepAt = (r: Row, c: string): any => {
+  if (!c.includes('->')) return at(r, c);
+  const parts = c.split(/(->>|->)/);
+  let v: any = r[parts[0]!];
+  for (let i = 1; i < parts.length; i += 2) {
+    const op = parts[i]!; const key = parts[i + 1]!;
+    v = v != null && typeof v === 'object' ? v[key] : undefined;
+    if (op === '->>') return v == null ? null : typeof v === 'object' ? JSON.stringify(v) : String(v);
+  }
+  return v;
+};
+const deepJsonKey = (c: string) => c.includes('->') && !c.includes('->>');
+const atTop = at;
+const jsonKeyTop = jsonKey;
 /** eq on a path through a list: any of its values. */
 const same = (v: any, want: unknown) => (Array.isArray(v) ? v.includes(want) : v === want);
 
@@ -55,8 +71,13 @@ export function fakeDb(seed: Record<string, Row[]> = {}, opts: {
   /** Board audit OWN-4: rows with NO `.order()` come back in a different order each request (as Postgres may), so a
    *  paged read without a stable order shows its missed / doubled rows. */
   unordered?: boolean;
+  /** Board audit round 2: resolve json paths of any length (`settings->swiss->>paired`, `settings->swiss->koDrawn`), so a
+   *  compare-and-set narrowed on one is tested as written (without it such a path reads null / is never matched). */
+  jsonPaths?: boolean;
 } = {}) {
   let calls = 0;
+  const at = (r: Row, c: string): any => (opts.jsonPaths ? deepAt(r, c) : atTop(r, c));
+  const jsonKey = (c: string) => (opts.jsonPaths ? deepJsonKey(c) : jsonKeyTop(c));
   const tables: Record<string, Row[]> = {};
   for (const [k, v] of Object.entries(seed)) tables[k] = v.map((r) => ({ ...r }));
   const t = (name: string) => (tables[name] ??= []);

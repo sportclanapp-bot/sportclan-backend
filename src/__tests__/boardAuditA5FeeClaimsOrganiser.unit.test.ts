@@ -25,7 +25,7 @@ const seed = (claims = 2) => {
     tournament_organisers: [],
     tournament_entries: Array.from({ length: claims }, (_, i) => ({ id: `e${String(i).padStart(5, '0')}`, tournament_id: T, team_id: `t${i}`, status: 'approved', fee_claimed_at: `2026-12-1${i % 10}T00:00:00Z`, fee_claim_ref: null, fee_paid_at: null, team: { name: `Team ${i}` } })),
     team_members: [],
-  }, { maxRows: 1000, fail: (t, op) => (failOn && failOn.table === t && failOn.op === op ? { message: 'boom', code: '57014' } : null) });
+  }, { maxRows: 1000, unordered: true /* round 2 (T2): pages read with no order skip or repeat rows */, fail: (t, op) => (failOn && failOn.table === t && failOn.op === op ? { message: 'boom', code: '57014' } : null) });
 };
 const call = async (fn: (req: any, res: any) => Promise<unknown>, user = ORG, params: Record<string, string> = {}) => {
   const out: { status: number; body: any } = { status: 200, body: null };

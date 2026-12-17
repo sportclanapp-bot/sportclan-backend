@@ -6,6 +6,7 @@
  */
 import { eventsAsStood } from './correctionMask'; // audit D3 v2
 import { supabase } from './supabase';
+import { mustRead, ReadFailed } from './mustRead'; // board audit round 2 (class sweep): a gate's read fails closed
 import { allRows, selectAllIn } from './selectAll';
 import { fairPlayPoints, type CardEvent } from './fairPlay';
 import { settingsOf, tiebreakToken, pointsAdjustMap, usesFedRatings } from './tournamentSettings';
@@ -60,14 +61,18 @@ export async function rankExtrasFor(
         .sort((a, b) => String(a.entered_at).localeCompare(String(b.entered_at)) || (a.team_id < b.team_id ? -1 : a.team_id > b.team_id ? 1 : 0));
       unseeded.forEach((r, i) => { if (!m.has(r.team_id)) m.set(r.team_id, 1e9 + i); });
       if (m.size) seeds = m;
-    } catch { /* no seeds: the team id decides, as before */ }
+    } catch (e) {
+      // Board audit round 2 (class sweep): a failed read is never "no seeds, nobody withdrew" (a crown, a seeding or
+      // FIDE's unplayed rounds decided on the wrong rows) — it fails closed.
+      throw new ReadFailed('the entries (seeds, withdrawals)', e as { message?: string });
+    }
   }
   // BG-S1..S4 / S6: how FIDE C.07 reads the chess event's unplayed games (a Swiss, or pre-set pairings).
   let fide: FideExtra | null = null;
   if (matches.length) {
     let format = typeof t.format === 'string' ? t.format : null; let sportId = typeof t.sport_id === 'string' ? t.sport_id : null;
     if ((!format || !sportId) && tournamentId) {
-      const { data } = await supabase.from('tournaments').select('format, sport_id').eq('id', tournamentId).maybeSingle();
+      const data = await mustRead(supabase.from('tournaments').select('format, sport_id').eq('id', tournamentId).maybeSingle(), 'the event\u2019s format');
       format = format ?? ((data as { format?: string } | null)?.format ?? null); sportId = sportId ?? ((data as { sport_id?: string } | null)?.sport_id ?? null);
     }
     const slug = sportId ? normSportSlug((await getSport(sportId))?.slug) : null;

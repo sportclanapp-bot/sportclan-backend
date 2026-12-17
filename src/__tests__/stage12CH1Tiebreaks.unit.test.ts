@@ -26,6 +26,12 @@ describe('CH1 · Sonneborn-Berger and Koya (round robin)', () => {
     const ms = [g(1, 'A', 'C', 'w'), g(2, 'C', 'D', 'w'), { ...g(3, 'C', 'E', 'd'), status: 'abandoned' }, g(1, 'B', 'F', 'w'), g(2, 'F', 'G', 'w')];
     expect(rankTeams(['A', 'B', 'C', 'D', 'E', 'F', 'G'], ms, ['koya'], pts).filter((x) => x === 'A' || x === 'B')).toEqual(['B', 'A']);
   });
+  it('Koya (board audit round 2, the closing note): a game of the opponent\'s called off (cancelled — they withdrew mid-round-robin) still counts in their maximum', () => {
+    // as above, with C's third game cancelled instead of left with no result: C has 1 of 3 to play, under 50 % → A's point
+    // against C doesn't count; B's against F (1 of 2) does.
+    const ms = [g(1, 'A', 'C', 'w'), g(2, 'C', 'D', 'w'), { ...g(3, 'C', 'E', 'd'), status: 'cancelled', winner_team_id: null }, g(1, 'B', 'F', 'w'), g(2, 'F', 'G', 'w')];
+    expect(rankTeams(['A', 'B', 'C', 'D', 'E', 'F', 'G'], ms, ['koya'], pts).filter((x) => x === 'A' || x === 'B')).toEqual(['B', 'A']);
+  });
 });
 
 describe('CH1 · each tie-break separates the right way', () => {

@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { readFailedHandler } from './utils/mustRead';
 import { privacyPolicyHtml } from './legal/privacyPage';
 import { termsOfServiceHtml } from './legal/termsPage';
 import { deleteAccountHtml } from './legal/deleteAccountPage';
@@ -61,7 +62,7 @@ import { sentryErrorHandler } from './middleware/sentryError';
 import { queryAliases } from './middleware/queryAliases.middleware';
 import { sweepStaleLiveMatches, sweepUnplayedScheduledMatches } from './controllers/matches.controller';
 import { sweepAvailabilityAutoOff } from './utils/availability';
-import { sweepTournamentsDue } from './controllers/tournaments.controller';
+import { sweepTournamentsDue, sweepStalledDraws } from './controllers/tournaments.controller';
 import { purgeExpiredAccountsCore } from './controllers/account.controller';
 import { checkPushReceipts } from './utils/expoPush';
 import {
@@ -327,6 +328,7 @@ app.use('/admin', adminRoutes);
 // after it would capture the sanitised version — the one with the detail
 // removed. Sentry sees the real throw; the caller still sees the safe one.
 app.use(sentryErrorHandler);
+app.use(readFailedHandler); // board audit round 2: a gate's failed read is a 503 READ_FAILED (nothing changed), not a 500
 app.use(globalErrorHandler);
 
 const PORT = parseInt(process.env.PORT || '4000', 10);
@@ -410,6 +412,13 @@ app.listen(PORT, () => {
       if (started) console.log(`[sweep-tournaments] started ${started}`); // eslint-disable-line no-console
     } catch (e) {
       console.warn('[sweep-tournaments] failed', e instanceof Error ? e.message : e); // eslint-disable-line no-console
+    }
+    // Board audit round 2: a draw whose claim was put back after its games failed to save is drawn again here.
+    try {
+      const { retried } = await sweepStalledDraws();
+      if (retried) console.log(`[sweep-draws] retried ${retried}`); // eslint-disable-line no-console
+    } catch (e) {
+      console.warn('[sweep-draws] failed', e instanceof Error ? e.message : e); // eslint-disable-line no-console
     }
   };
   void runMatchSweeps();

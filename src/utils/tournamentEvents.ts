@@ -17,6 +17,7 @@
  */
 import type { Request } from 'express';
 import { supabase } from './supabase';
+import { mustRead } from './mustRead'; // board audit round 2 (class sweep): a gate's read fails closed
 import { LIMITS } from './validation';
 import { detectProfanity } from './profanity';
 import { sportKeyOf } from './tournamentSettings';
@@ -145,12 +146,12 @@ export async function familyLookupIds(tournamentId: string): Promise<string[]> {
 
 /** Every tournament id in the family of this one: the parent and all its events. */
 export async function familyIds(tournamentId: string): Promise<string[]> {
-  const { data } = await supabase.from('tournaments').select('id, parent_id, is_parent').eq('id', tournamentId).maybeSingle();
+  const data = await mustRead(supabase.from('tournaments').select('id, parent_id, is_parent').eq('id', tournamentId).maybeSingle(), 'the tournament');
   const row = data as FamilyRow | null;
   if (!row) return [tournamentId];
   const root = row.parent_id || (row.is_parent ? row.id : null);
   if (!root) return [tournamentId];
-  const { data: events } = await supabase.from('tournaments').select('id').eq('parent_id', root);
+  const events = await mustRead(supabase.from('tournaments').select('id').eq('parent_id', root), 'the events');
   return [root, ...((events ?? []) as Array<{ id: string }>).map((e) => e.id)];
 }
 

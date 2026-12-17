@@ -5,6 +5,7 @@
  * Moved here from matches.controller (cricket gap 9) so scoring can ask it too.
  */
 import { supabase } from './supabase';
+import { mustRead } from './mustRead'; // board audit round 2 (class sweep): a failed read is never "not a knockout"
 import { TIED_MATCH_FORMATS } from './tournamentSettings'; // P2C-27
 
 export async function isKnockoutBracketMatch(match: {
@@ -12,8 +13,8 @@ export async function isKnockoutBracketMatch(match: {
   id?: string | null; bracket?: string | null;
 }): Promise<boolean> {
   if (!match.tournament_id || match.round == null || match.round <= 0 || match.group_label) return false;
-  const { data: t } = await supabase
-    .from('tournaments').select('format').eq('id', match.tournament_id).maybeSingle();
+  const t = await mustRead(supabase
+    .from('tournaments').select('format').eq('id', match.tournament_id).maybeSingle(), 'the tournament\u2019s format');
   const fmt = (t as any)?.format;
   if (fmt === 'knockout' || fmt === 'groups_knockout') return true;
   // Audit #55: the knockout after a Swiss (bracket 'ko', CR9) is a knockout
@@ -24,7 +25,7 @@ export async function isKnockoutBracketMatch(match: {
   if (fmt === 'swiss' || fmt === 'league' || fmt === 'round_robin') {
     let bracket = match.bracket;
     if (bracket === undefined && match.id) {
-      const { data: row } = await supabase.from('matches').select('bracket').eq('id', match.id).maybeSingle();
+      const row = await mustRead(supabase.from('matches').select('bracket').eq('id', match.id).maybeSingle(), 'the match\u2019s stage');
       bracket = (row as { bracket?: string | null } | null)?.bracket ?? null;
     }
     return bracket === 'ko';
@@ -44,7 +45,7 @@ export async function superOverDecides(match: {
 }, knockout?: boolean): Promise<'knockout' | 'league' | null> {
   if (knockout ?? await isKnockoutBracketMatch(match)) return 'knockout'; // the caller's answer when it has one
   if (!match.tournament_id) return null;
-  const { data: t } = await supabase.from('tournaments').select('format, settings').eq('id', match.tournament_id).maybeSingle();
+  const t = await mustRead(supabase.from('tournaments').select('format, settings').eq('id', match.tournament_id).maybeSingle(), 'the tied-match rule');
   const row = t as { format?: string | null; settings?: { tiedMatch?: unknown } | null } | null;
   return row && TIED_MATCH_FORMATS.has(String(row.format ?? '')) && row.settings?.tiedMatch === 'super_over' ? 'league' : null;
 }

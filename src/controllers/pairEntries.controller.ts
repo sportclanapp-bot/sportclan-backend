@@ -24,6 +24,7 @@ import { CONSOLATION_ONLY } from '../utils/drawLinks';
 import { allRows, selectAll, selectAllIn } from '../utils/selectAll';
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
+import { mustCount, mustRead } from '../utils/mustRead'; // board audit round 2 (class sweep)
 import { isUuid } from '../utils/uuid';
 import { sanitizeError } from '../utils/response';
 import { isTournamentOrganiser, swissTakesLateEntries } from '../utils/tournamentAuth';
@@ -121,8 +122,8 @@ export async function playersRefusal(
   }
   // Stage 9 · T13: a full event with a waitlist takes the entry onto it.
   if (t.max_teams && !opts.except && !opts.allowFull && !opts.replacement) {
-    const { count } = await supabase.from('tournament_entries').select('id', { count: 'exact', head: true })
-      .eq('tournament_id', t.id).in('status', opts.capCounts ?? (opts.asOrganiser ? ['approved'] : ['pending', 'approved']));
+    const count = await mustCount(supabase.from('tournament_entries').select('id', { count: 'exact', head: true })
+      .eq('tournament_id', t.id).in('status', opts.capCounts ?? (opts.asOrganiser ? ['approved'] : ['pending', 'approved'])), 'the entries');
     if ((count ?? 0) >= t.max_teams) return no(400, 'TOURNAMENT_FULL', 'This event is full.');
   }
   const category = entryCategory(settingsOf(t).category, settingsOf(t)); // CH-5 B: a typed-rating band waits for the typed rating
@@ -165,8 +166,8 @@ function joinCode(): string {
 /** Stage 9 · T13: is the event full (pending + approved at its size)? */
 async function isFull(t: T): Promise<boolean> {
   if (!t.max_teams) return false;
-  const { count } = await supabase.from('tournament_entries').select('id', { count: 'exact', head: true })
-    .eq('tournament_id', t.id).in('status', ['pending', 'approved']);
+  const count = await mustCount(supabase.from('tournament_entries').select('id', { count: 'exact', head: true })
+    .eq('tournament_id', t.id).in('status', ['pending', 'approved']), 'the entries');
   return (count ?? 0) >= t.max_teams;
 }
 
@@ -393,15 +394,24 @@ export async function answerPairInvite(req: Request, res: Response) {
       const { data: entry } = await supabase.from('tournament_entries').select('id, team_id, status').eq('id', inv.entry_id).maybeSingle();
       if (!entry || !['pending', 'approved', 'waitlisted'].includes((entry as { status: string }).status)) return res.status(409).json({ error: 'That entry is no longer in the event.', code: 'INVITE_CLOSED' });
       const teamId = (entry as { team_id: string }).team_id;
-      const { data: members } = await supabase.from('team_members').select('user_id').eq('team_id', teamId);
-      const old = ((members ?? []) as Array<{ user_id: string }>).map((m) => m.user_id).filter((u) => u !== inv.inviter_id);
-      if (old.length) await deleteMatching('team_members', (q) => q.eq('team_id', teamId).in('user_id', old), userId, 'pair partner replaced'); // audit #23
+      // Board audit round 2 (class sweep): a failed read is never "no old partner" (a pair of three), and the new partner
+      // goes in BEFORE the old one comes out — a failure on either leaves the pair as it was, never a pair of one.
+      const members = await mustRead(supabase.from('team_members').select('user_id').eq('team_id', teamId), 'the pair');
+      const old = ((members ?? []) as Array<{ user_id: string }>).map((m) => m.user_id).filter((u) => u !== inv.inviter_id && u !== userId);
+      const { error: addErr } = await supabase.from('team_members').insert({ team_id: teamId, user_id: userId, role: 'vice_captain' });
+      if (addErr) return res.status(503).json({ error: 'The partner change wasn’t saved. Try again.', code: 'PARTNER_NOT_SAVED' });
+      if (old.length) {
+        const gone = await deleteMatching('team_members', (q) => q.eq('team_id', teamId).in('user_id', old), userId, 'pair partner replaced'); // audit #23
+        if (gone.error) {
+          await deleteMatching('team_members', (q) => q.eq('team_id', teamId).eq('user_id', userId), userId, 'partner change not saved: taken back');
+          return res.status(503).json({ error: 'The partner change wasn’t saved. Try again.', code: 'PARTNER_NOT_SAVED' });
+        }
+      }
       // E-088 (Round 6): either partner may start a change. When the co-captain
       // did, the captain was the one replaced and the pair was left with no
       // captain (the approve / reject notice and every captain-only path reached
       // nobody). The partner who stays captains the pair, as one who made it does.
       await supabase.from('team_members').update({ role: 'captain' }).eq('team_id', teamId).eq('user_id', inv.inviter_id);
-      await supabase.from('team_members').insert({ team_id: teamId, user_id: userId, role: 'vice_captain' });
       await supabase.from('teams').update({ name: entryTeamName([nameOf(ppl.get(inv.inviter_id)), nameOf(ppl.get(userId))]) }).eq('id', teamId);
       await supabase.from('tournament_pair_invites').update({ status: 'accepted', responded_at: now }).eq('id', inv.id);
       for (const o of old) {
@@ -496,16 +506,16 @@ export async function relatedEntries(req: Request, res: Response) {
     if (!t || !isUuid(teamId)) return res.status(404).json({ error: 'Not found' });
     if (!(await isTournamentOrganiser(t.id, userId))) return res.status(403).json({ error: 'Only the organiser can see this.' });
     const { data: own } = await supabase.from('tournament_entries').select('id, status').eq('tournament_id', t.id).eq('team_id', teamId).maybeSingle();
-    const { data: members } = await supabase.from('team_members').select('user_id').eq('team_id', teamId);
+    const members = await mustRead(supabase.from('team_members').select('user_id').eq('team_id', teamId), 'the pair');
     const players = ((members ?? []) as Array<{ user_id: string }>).map((m) => m.user_id);
     let others: Array<{ tournament_id: string; event_label: string | null; entry_id: string; team_name: string | null; status: string }> = [];
     if (t.parent_id && players.length) {
-      const { data: sibs } = await supabase.from('tournaments').select('id, event_label, status').eq('parent_id', t.parent_id).neq('id', t.id).in('status', ['upcoming', 'live']);
+      const sibs = await mustRead(supabase.from('tournaments').select('id, event_label, status').eq('parent_id', t.parent_id).neq('id', t.id).in('status', ['upcoming', 'live']), 'the other events');
       const sib = (sibs ?? []) as Array<{ id: string; event_label: string | null }>;
       if (sib.length) {
-        const { data: ents } = await supabase.from('tournament_entries').select('id, tournament_id, team_id, status').in('tournament_id', sib.map((x) => x.id)).in('status', ['pending', 'approved', 'waitlisted']);
+        const ents = await mustRead(supabase.from('tournament_entries').select('id, tournament_id, team_id, status').in('tournament_id', sib.map((x) => x.id)).in('status', ['pending', 'approved', 'waitlisted']), 'the other events\u2019 entries');
         const rows = (ents ?? []) as Array<{ id: string; tournament_id: string; team_id: string; status: string }>;
-        const { data: mem2 } = rows.length ? await supabase.from('team_members').select('team_id, user_id').in('team_id', rows.map((r) => r.team_id)).in('user_id', players) : { data: [] };
+        const mem2 = rows.length ? await mustRead(supabase.from('team_members').select('team_id, user_id').in('team_id', rows.map((r) => r.team_id)).in('user_id', players), 'the other events\u2019 players') : [];
         const hit = new Set(((mem2 ?? []) as Array<{ team_id: string }>).map((m) => m.team_id));
         const { data: names } = hit.size ? await supabase.from('teams').select('id, name').in('id', [...hit]) : { data: [] };
         const nameOf = new Map(((names ?? []) as Array<{ id: string; name: string }>).map((x) => [x.id, x.name]));

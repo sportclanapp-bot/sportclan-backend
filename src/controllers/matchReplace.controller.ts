@@ -17,6 +17,8 @@
 import crypto from 'node:crypto';
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
+import { deleteMatching, deleteWithReason } from '../utils/softDelete';
+import { mustRead, ReadFailed, READ_FAILED_BODY } from '../utils/mustRead'; // board audit round 2 (class sweep)
 import { isUuid } from '../utils/uuid';
 import { isTournamentOrganiser } from '../utils/tournamentAuth';
 
@@ -33,15 +35,16 @@ export async function laterMatchesFedBy(m: Row): Promise<Row[]> {
   if (m.next_match_id) ids.push(m.next_match_id);
   if (m.loser_next_match_id) ids.push(m.loser_next_match_id);
   if (m.next_match_id && m.tournament_id) {
-    const { data: next } = await supabase.from('matches').select('id, next_match_id, third_place').eq('id', m.next_match_id).maybeSingle();
+    // Board audit round 2 (class sweep): a failed read is never "no later match was played" (NEXT_ROUND_PLAYED fails closed)
+    const next = await mustRead(supabase.from('matches').select('id, next_match_id, third_place').eq('id', m.next_match_id).maybeSingle(), 'the next match');
     if (next && !(next as Row).next_match_id && !(next as Row).third_place) {
-      const { data: third } = await supabase.from('matches').select('id').eq('tournament_id', m.tournament_id).eq('third_place', true).maybeSingle();
+      const third = await mustRead(supabase.from('matches').select('id').eq('tournament_id', m.tournament_id).eq('third_place', true).maybeSingle(), 'the third-place match');
       if ((third as Row | null)?.id) ids.push((third as Row).id);
     }
   }
   const out: Row[] = [];
   for (const id of ids) {
-    const { data } = await supabase.from('matches').select('id, status, voided_at').eq('id', id).maybeSingle();
+    const data = await mustRead(supabase.from('matches').select('id, status, voided_at').eq('id', id).maybeSingle(), 'a later match');
     if (data) out.push(data as Row);
   }
   return out;
@@ -94,15 +97,25 @@ export async function replaceVoidedMatch(req: Request, res: Response) {
       return res.status(500).json({ error: 'The fixture wasn’t replaced. Try again.' });
     }
     // The line-ups come along (the rating and record go to the same players).
-    const { data: parts } = await supabase.from('match_participants').select('*').eq('match_id', id);
+    // Board audit round 2 (the S1 class): `replaced_by` is this copy's claim — a line-up that isn't copied takes the copy
+    // back out and frees the claim, so the next tap makes it whole (never a copy with no line-up, for good).
+    const { data: parts, error: pErr } = await supabase.from('match_participants').select('*').eq('match_id', id);
     const copies = ((parts ?? []) as Row[]).map((p) => { const r: Row = { match_id: newId }; for (const k of PART_COPY) if (k in p) r[k] = p[k]; return r; });
-    if (copies.length) await supabase.from('match_participants').insert(copies);
+    const cErr2 = pErr ?? (copies.length ? (await supabase.from('match_participants').insert(copies)).error : null);
+    if (cErr2) {
+      console.error('replace line-up copy failed:', cErr2.message);
+      await deleteMatching('match_participants', (q) => q.eq('match_id', newId), userId, 'replacement not made: its line-up wasn’t copied');
+      await deleteWithReason('matches', [newId], userId, 'replacement not made: its line-up wasn’t copied');
+      await supabase.from('matches').update({ replaced_by: null }).eq('id', id).eq('replaced_by', newId);
+      return res.status(503).json({ error: 'The fixture wasn’t replaced (its line-ups weren’t copied). Try again.', code: 'REPLACE_NOT_SAVED' });
+    }
     await moveFeeders(m.tournament_id, id, newId);
     // A tournament with a fixture to play is live again (the void un-crowned a finished one), so the
     // copy's result crowns and finishes it the usual way.
     await supabase.from('tournaments').update({ status: 'live', updated_at: now }).eq('id', m.tournament_id).eq('status', 'completed');
     return res.json({ success: true, match: made, replaces: id });
   } catch (e) {
+    if (e instanceof ReadFailed) return res.status(503).json({ ...READ_FAILED_BODY, code: e.code });
     console.error('replaceVoidedMatch error:', e instanceof Error ? e.message : e);
     return res.status(500).json({ error: 'Internal server error' });
   }
@@ -117,11 +130,12 @@ export async function replaceVoidedMatch(req: Request, res: Response) {
 export async function undoReplacement(match: Row): Promise<{ status: number; body: Row } | null> {
   const copyId = match.replaced_by as string | null | undefined;
   if (!copyId) return null;
-  const { data: cancelled } = await supabase.from('matches')
+  // Board audit round 2 (class sweep): a failed write or read is never "the copy wasn't played" (REPLACEMENT_PLAYED fails closed)
+  const cancelled = await mustRead(supabase.from('matches')
     .update({ status: 'cancelled', replaced_by: match.id, updated_at: new Date().toISOString() })
-    .eq('id', copyId).eq('status', 'scheduled').is('voided_at', null).select('id');
+    .eq('id', copyId).eq('status', 'scheduled').is('voided_at', null).select('id'), 'the corrected fixture');
   if (!(cancelled ?? []).length) {
-    const { data: c } = await supabase.from('matches').select('status').eq('id', copyId).maybeSingle();
+    const c = await mustRead(supabase.from('matches').select('status').eq('id', copyId).maybeSingle(), 'the corrected fixture');
     if (c && (c as Row).status !== 'cancelled') {
       return { status: 409, body: { error: 'The corrected fixture has been played. Void that one instead.', code: 'REPLACEMENT_PLAYED' } };
     }

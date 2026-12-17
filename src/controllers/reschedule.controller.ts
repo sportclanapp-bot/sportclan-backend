@@ -11,6 +11,7 @@
  */
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
+import { mustRead } from '../utils/mustRead';
 import { isTournamentOrganiser } from '../utils/tournamentAuth';
 import { familyIds, rootTournamentId } from '../utils/tournamentEvents';
 import { selectAllIn } from '../utils/selectAll';
@@ -86,11 +87,13 @@ export async function moveMatches(req: Request, res: Response) {
     const plan = planMove(moving as Array<{ id: string; scheduled_at: string }>, first);
     for (const p of plan) await supabase.from('matches').update({ scheduled_at: p.at }).eq('id', p.id).eq('status', 'scheduled');
     // clashes at the new times: warned, never refused
-    const { data: t } = await supabase.from('tournaments').select('match_duration_minutes').eq('id', f.root).maybeSingle();
+    const { data: t, error: lenErr } = await supabase.from('tournaments').select('match_duration_minutes').eq('id', f.root).maybeSingle();
     const len = Number((t as { match_duration_minutes?: number } | null)?.match_duration_minutes ?? 60) || 60;
     const after = (await family(id)).ms;
     const moved = new Set(plan.map((p) => p.id));
     const warnings: string[] = [];
+    // Board audit round 2 (class sweep): the moves are saved; a failed read is said, never an empty "no clashes"
+    if (lenErr) warnings.push('The clashes at the new times couldn’t be checked just now — look over the day’s fixtures.');
     for (const m of after.filter((x) => moved.has(x.id))) for (const c of groundClashes(m as never, after.filter((x) => !moved.has(x.id)) as never, len)) warnings.push(c.message);
     // F-R1-7: and a team now in two matches at once
     for (const m of after.filter((x) => moved.has(x.id))) for (const c of teamClashes(m as never, after.filter((x) => !moved.has(x.id)) as never, len)) warnings.push(c.message);
@@ -113,7 +116,8 @@ export async function postponeTournament(req: Request, res: Response) {
     if (!Number.isInteger(days) || days < 1) return res.status(400).json({ error: 'A whole number of days, 1 or more.', code: 'BAD_DAYS' });
     const f = await family(id);
     if (!(await isTournamentOrganiser(f.root, userId))) return res.status(403).json({ error: 'Only an organiser can postpone the tournament.' });
-    const { data: ts } = await supabase.from('tournaments').select('id, status, start_date, end_date, registration_deadline').in('id', f.ids);
+    // board audit round 2 (class sweep): a failed read is never "not finished, no dates" (matches moved, dates not)
+    const ts = await mustRead(supabase.from('tournaments').select('id, status, start_date, end_date, registration_deadline').in('id', f.ids), 'the tournament\u2019s dates');
     const rows = (ts ?? []) as Array<{ id: string; status: string; start_date: string | null; end_date: string | null; registration_deadline: string | null }>;
     if (rows.some((r) => r.id === f.root && (r.status === 'completed' || r.status === 'cancelled'))) return res.status(409).json({ error: 'The tournament is finished.', code: 'TOURNAMENT_FINISHED' });
     const moving = f.ms.filter((m) => toPlay(m) && !m.called_at);

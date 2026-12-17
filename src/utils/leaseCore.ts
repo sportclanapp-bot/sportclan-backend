@@ -21,6 +21,7 @@
  *   3. nobody is silently ejected.
  */
 import { supabase } from './supabase';
+import { mustRead } from './mustRead';
 
 /** No heartbeat for this long ⇒ the lease may be TAKEN OVER. It is not released,
  *  and the holder can still work against it until somebody actually takes it. */
@@ -111,7 +112,8 @@ export function mayTakeOver(
 
 export function makeLease<T extends LeaseRow>(table: string, idColumn: string) {
   async function get(id: string): Promise<T | null> {
-    const { data } = await supabase.from(table).select('*').eq(idColumn, id).maybeSingle();
+    // Board audit round 2 (class sweep): a failed read is never "no lease" (a second phone's write let through)
+    const data = await mustRead(supabase.from(table).select('*').eq(idColumn, id).maybeSingle(), 'the scoring lease');
     return (data as T | null) ?? null;
   }
 

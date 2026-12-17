@@ -10,7 +10,10 @@
  * in the "Correct this result?" sheet and on the question's "Correct it". Every Swiss: chess, carrom, and a team Swiss
  * of team ties (badminton, tennis, table tennis, pickleball) — not a round robin (its pairings are pre-set, 15.2).
  */
+import { randomUUID } from 'crypto';
 import { supabase } from './supabase';
+import { writeSettings } from './settingsKeys';
+import { ReadFailed } from './mustRead';
 import { allRows } from './selectAll';
 import { settingsOf, tiebreakLabel, tiebreakToken } from './tournamentSettings';
 import { sportSlugOf } from './sportSlug';
@@ -104,23 +107,70 @@ export function correctionImpact(
   return { round: r, later_rounds: laterRounds, draft_round: draft ? Number(draft.round) : null, knockout: ko.length > 0, games, lines };
 }
 
-/** The impact for a match id (null: not a Swiss round game, or nothing later is paired). */
+/**
+ * Board audit round 2 · R1: the gate's reads fail CLOSED. A read that fails is never taken for "nothing later is paired"
+ * (the save, the opening and the sheet would go ahead unwarned): it throws this, and the callers answer 503 / say so.
+ */
+export class ImpactReadError extends ReadFailed {
+  override readonly code = 'IMPACT_READ_FAILED';
+  constructor(what: string, cause?: { message?: string } | null) { super(`the later rounds (${what})`, cause); this.name = 'ImpactReadError'; }
+}
+export const IMPACT_READ_FAILED = { error: 'Couldn’t check the later rounds just now, so nothing was saved. Try again.', code: 'IMPACT_READ_FAILED' } as const;
+
+/** The pairing state a correction's warning was read with: rounds paired, the waiting round (its boards and bye), the knockout. */
+export function swissPairingState(sw: { paired?: number; draft?: { round: number; pairs: ReadonlyArray<{ white: string; black: string }>; bye?: string | null } | null; koDrawn?: boolean } | null | undefined): string {
+  return JSON.stringify([sw?.paired ?? 0, sw?.draft ? [sw.draft.round, sw.draft.pairs.map((p) => [p.white, p.black]), sw.draft.bye ?? null] : null, !!sw?.koDrawn]);
+}
+
+/** The impact for a match id (null: not a Swiss round game, or nothing later is paired). Throws ImpactReadError on a failed read. */
 export async function correctionImpactOf(match: ImpactMatch & { tournament_id?: string | null }): Promise<CorrectionImpact | null> {
-  if (!match.tournament_id || match.bracket === 'ko' || match.round == null) return null;
-  const { data: t } = await supabase.from('tournaments').select('id, format, settings, tiebreaker_rules, sport_id, entry_kind').eq('id', match.tournament_id).maybeSingle();
-  if (!t || (t as { format?: string }).format !== 'swiss') return null;
-  const ms = (await allRows(() => supabase.from('matches')
-    .select('id, round, match_no, bracket, status, team_a_id, team_b_id, team_a_name, team_b_name, score_summary')
-    .eq('tournament_id', match.tournament_id).is('voided_at', null))) as ImpactMatch[];
+  return (await correctionImpactRead(match)).impact;
+}
+
+/**
+ * The impact, and (a Swiss) the pairing state it was read with — the save fences the pairings on it (board audit round 2,
+ * the A2 race: a round paired between this read and the save's writes is asked about, never saved over unseen).
+ */
+export async function correctionImpactRead(match: ImpactMatch & { tournament_id?: string | null }): Promise<{ impact: CorrectionImpact | null; tournamentId: string | null; state: string | null }> {
+  const none = { impact: null, tournamentId: null, state: null };
+  if (!match.tournament_id || match.bracket === 'ko' || match.round == null) return none;
+  const { data: t, error: tErr } = await supabase.from('tournaments').select('id, format, settings, tiebreaker_rules, sport_id, entry_kind').eq('id', match.tournament_id).maybeSingle();
+  if (tErr) throw new ImpactReadError('the tournament', tErr);
+  if (!t || (t as { format?: string }).format !== 'swiss') return none;
+  let ms: ImpactMatch[];
+  try {
+    ms = (await allRows(() => supabase.from('matches')
+      .select('id, round, match_no, bracket, status, team_a_id, team_b_id, team_a_name, team_b_name, score_summary')
+      .eq('tournament_id', match.tournament_id).is('voided_at', null))) as ImpactMatch[];
+  } catch (e) { throw new ImpactReadError('the games', e as { message?: string }); }
   const names = new Map<string, string>();
   for (const x of ms) { if (x.team_a_id && x.team_a_name) names.set(x.team_a_id, x.team_a_name); if (x.team_b_id && x.team_b_name) names.set(x.team_b_id, x.team_b_name); }
-  const draft = settingsOf(t as { settings?: unknown }).swiss?.draft;
+  const sw = settingsOf(t as { settings?: unknown }).swiss;
+  const draft = sw?.draft;
   const missing = draft ? [...draft.pairs.flatMap((p) => [p.white, p.black]), ...(draft.bye ? [draft.bye] : [])].filter((id) => !names.has(id)) : [];
   if (missing.length) {
-    const { data: teams } = await supabase.from('teams').select('id, name').in('id', missing);
+    const { data: teams, error: nErr } = await supabase.from('teams').select('id, name').in('id', missing);
+    if (nErr) throw new ImpactReadError('the players’ names', nErr);
     for (const x of (teams ?? []) as Array<{ id: string; name: string }>) names.set(x.id, x.name);
   }
-  return correctionImpact(match, t as never, await sportSlugOf((t as { sport_id?: string }).sport_id), ms, (id) => names.get(id) ?? 'Player');
+  const impact = correctionImpact(match, t as never, await sportSlugOf((t as { sport_id?: string }).sport_id), ms, (id) => names.get(id) ?? 'Player');
+  return { impact, tournamentId: String(match.tournament_id), state: swissPairingState(sw) };
+}
+
+/**
+ * Board audit round 2 (the A2 race) · the save's fence: written only while the Swiss's pairings are as the gate read them
+ * (`state`), with a new token every pairing write checks against the one it read (sameSwissFence). false: something was
+ * paired (or re-paired, or the knockout drawn) since the gate read — the save asks again instead.
+ */
+export async function fenceSwissPairings(tournamentId: string, state: string): Promise<boolean> {
+  const w = await writeSettings(tournamentId, (cur) => (swissPairingState(cur.swiss) === state && cur.swiss
+    ? { ...cur, swiss: { ...cur.swiss, fence: randomUUID().slice(0, 8) } } : null), { columns: { updated_at: new Date().toISOString() } });
+  return w.ok;
+}
+
+/** A pairing write's narrow: only on the fence it read with the table (no correction's save began since). */
+export function sameSwissFence<Q extends { eq(c: string, v: unknown): Q; is(c: string, v: null): Q }>(q: Q, sw: { fence?: string } | null | undefined): Q {
+  return sw?.fence ? q.eq('settings->swiss->>fence', sw.fence) : q.is('settings->swiss->fence', null);
 }
 
 /**

@@ -530,6 +530,12 @@ export type TournamentSettings = {
      * server's: the knockout has been drawn.
      */
     knockout?: number; koDrawn?: boolean;
+    /**
+     * Board audit round 2 (the A2 race) · the server's: a new token each time a result correction is being saved. A pairing
+     * (the next round, a draft, Publish, the knockout) lands only on the fence it read with the table, so a round is never
+     * paired from a result that a correction is replacing at that moment (the correction asks about it instead).
+     */
+    fence?: string;
   };
   /** Cricket gap 6 (5 Oct 2026) · the walkover rule, shown to teams: a team not ready this many minutes after its start time loses by walkover (5–60). */
   graceMinutes?: number;
@@ -1186,6 +1192,7 @@ export function storedSettings(s: Record<string, any> | null | undefined, curren
         // Stage 13 · CR9: the top N to a knockout — fixed once it's drawn.
         ...(cur?.koDrawn ? { knockout: cur.knockout, koDrawn: true } : typeof s.swiss.knockout === 'number' && s.swiss.knockout >= 2 ? { knockout: s.swiss.knockout } : {}),
         ...(cur?.tpn ? { tpn: cur.tpn } : {}), ...(cur?.requests ? { requests: cur.requests } : {}), ...(cur?.draft ? { draft: cur.draft } : {}),
+        ...(cur?.fence ? { fence: cur.fence } : {}), // board audit round 2: the server's, kept by an edit
       };
     }
     else delete out.swiss;

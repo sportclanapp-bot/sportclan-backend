@@ -7,6 +7,7 @@
  */
 import { selectAllIn } from './selectAll';
 import { supabase } from './supabase';
+import { mustRead } from './mustRead'; // board audit round 2 (class sweep): a gate's read fails closed
 import { isCount } from './validation';
 
 export type EventClass = 'singles' | 'doubles' | 'mixed' | 'team';
@@ -76,10 +77,10 @@ export async function eventLimitRefusal(
   _except: string | null,
 ): Promise<{ status: number; body: { error: string; code: string; user_id?: string } } | null> {
   if (!t.parent_id || userIds.length === 0) return null;
-  const { data: parent } = await supabase.from('tournaments').select('settings').eq('id', t.parent_id).maybeSingle();
+  const parent = await mustRead(supabase.from('tournaments').select('settings').eq('id', t.parent_id).maybeSingle(), 'the tournament');
   const limits = limitsOf((parent as { settings?: unknown } | null)?.settings);
   if (!limits) return null;
-  const { data: sibs } = await supabase.from('tournaments').select('id, entry_kind, settings, status').eq('parent_id', t.parent_id).neq('id', t.id);
+  const sibs = await mustRead(supabase.from('tournaments').select('id, entry_kind, settings, status').eq('parent_id', t.parent_id).neq('id', t.id), 'the other events');
   const events = ((sibs ?? []) as Array<{ id: string; entry_kind: string | null; settings: unknown; status: string }>).filter((e) => e.status !== 'cancelled');
   if (events.length === 0) return null;
   const classOf = new Map(events.map((e) => [e.id, eventClass(e)]));

@@ -942,6 +942,14 @@ export function rankTeamsDetailed(
         ?? Math.max(0, ...[...chess.values()].flatMap((l) => l.map((r) => r.round)));
       const ptsOf = (id: string) => globalStats.get(id)?.points ?? 0;
       const lastRound = Math.max(0, ...[...chess.values()].flatMap((l) => l.map((r) => r.round)));
+      // games left with no result, where the points template doesn't already count them as played (Koya's maximum)
+      const noResultUncounted = new Map<string, number>();
+      if (pts.noResult == null) {
+        for (const m of matches) {
+          if (m.status !== 'abandoned' || m.winner_team_id || !m.team_a_id || !m.team_b_id) continue;
+          for (const x of [m.team_a_id, m.team_b_id]) noResultUncounted.set(x, (noResultUncounted.get(x) ?? 0) + 1);
+        }
+      }
       const resPts = (r: 'w' | 'd' | 'l') => (r === 'w' ? pts.win : r === 'd' ? pts.draw : pts.loss);
       const asGame = (r: ChessRound) => r.played || (preset && (r.kind === 'fw' || r.kind === 'fl'));
       const adjusted = (id: string) => {
@@ -982,7 +990,9 @@ export function rankTeamsDetailed(
           // CH-3 B · FIDE C.07: ARO + dp over the games played over the board against rated opponents (1 / ½ / 0).
           case 'tpr': return tournamentPerformance(rs.filter((r) => r.played && r.opp && extra.ratings?.has(r.opp))
             .map((r) => ({ rating: extra.ratings!.get(r.opp!)!, score: r.res === 'w' ? 1 : r.res === 'd' ? 0.5 : 0 })));
-          case 'koya': return rs.filter((r) => asGame(r) && r.opp && ptsOf(r.opp) * 2 >= (globalStats.get(r.opp)?.played ?? 0) * winPts).reduce((sum, r) => sum + resPts(r.res), 0);
+          // Board audit D lead (17 Dec 2026, confirmed): the 50 % line is of the opponent's MAXIMUM possible score (FIDE C.07
+          // Koya) — a game of theirs left with no result (a double forfeit) still counts in it, as the games they had to play.
+          case 'koya': return rs.filter((r) => asGame(r) && r.opp && ptsOf(r.opp) * 2 >= ((globalStats.get(r.opp)?.played ?? 0) + (noResultUncounted.get(r.opp) ?? 0)) * winPts).reduce((sum, r) => sum + resPts(r.res), 0);
           case 'sonneborn_berger': return rs.reduce((sum, r) => sum + (resPts(r.res) / winPts) * opponentValue(r, own), 0);
           default: {
             const parts = rs.map((r) => ({ v: opponentValue(r, own), vur: !asGame(r) && r.vur }));

@@ -21,6 +21,11 @@ describe('CH1 · Sonneborn-Berger and Koya (round robin)', () => {
   it('Koya: points against those on 50% or more (A, B on 2/3, C on 1½/3) — A: ½ + 1 = 1½, B: ½ + ½ = 1 → A first', () => {
     expect(rankTeams(['B', 'A', 'C', 'D'], rr, ['koya'], pts).slice(0, 2)).toEqual(['A', 'B']);
   });
+  it('Koya (board audit D lead): an opponent’s double forfeit still counts in their maximum — 1 of 3 is under 50 %', () => {
+    // A's only point is against C (1 from 2 played, 3 to play: C v E ended with no result); B's against F (1 of 2, 2 to play).
+    const ms = [g(1, 'A', 'C', 'w'), g(2, 'C', 'D', 'w'), { ...g(3, 'C', 'E', 'd'), status: 'abandoned' }, g(1, 'B', 'F', 'w'), g(2, 'F', 'G', 'w')];
+    expect(rankTeams(['A', 'B', 'C', 'D', 'E', 'F', 'G'], ms, ['koya'], pts).filter((x) => x === 'A' || x === 'B')).toEqual(['B', 'A']);
+  });
 });
 
 describe('CH1 · each tie-break separates the right way', () => {

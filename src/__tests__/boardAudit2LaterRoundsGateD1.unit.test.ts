@@ -178,6 +178,8 @@ describe.each(PATHS)('%s', (path) => {
     ['the games', (t, op, cols) => t === 'matches' && op === 'select' && cols.startsWith('id, round, match_no, bracket, status')],
     ...(isPoints(path) ? [] : [['the game itself', (t: string, op: Op, cols: string) => t === 'matches' && op === 'select' && cols === GATE_MATCH_COLS] as [string, (t: string, op: Op, cols: string) => boolean]]),
     ...(path === 'points_unadjust' ? [['the adjustments', (t: string, op: Op, cols: string) => t === 'tournaments' && op === 'select' && cols === 'settings'] as [string, (t: string, op: Op, cols: string) => boolean]] : []),
+    // the points guard's own read of the tournament (a failed read was "not found", 404)
+    ...(isPoints(path) ? [['the tournament (points guard)', (t: string, op: Op, cols: string) => t === 'tournaments' && op === 'select' && cols === 'id, name, format, status'] as [string, (t: string, op: Op, cols: string) => boolean]] : []),
   ];
   test.each(reads)('the read of %s fails → 503, nothing written (even with later_rounds_ok)', async (what, fails) => {
     seed(path);
@@ -185,7 +187,7 @@ describe.each(PATHS)('%s', (path) => {
     failRead = fails;
     const r = await act(path, { later_rounds_ok: true });
     // the adjustments read is the controller's own (mustRead), the rest are the gate's
-    expect([r.statusCode, r.body.code]).toEqual([503, what === 'the adjustments' ? 'READ_FAILED' : 'IMPACT_READ_FAILED']);
+    expect([r.statusCode, r.body.code]).toEqual([503, what === 'the adjustments' || what === 'the tournament (points guard)' ? 'READ_FAILED' : 'IMPACT_READ_FAILED']);
     expectNotDone(path, n);
     expect(writes()).toEqual([]);
   });
@@ -323,10 +325,11 @@ describe('adjustmentImpact (pure)', () => {
   });
 
   test('knockout drawn → named', () => {
-    const x = run([...r1, g(1, 0, 'Anand', 'Gukesh', { id: 'ko1', bracket: 'ko' })])!;
-    expect([x.later_rounds, x.knockout]).toEqual([[], true]);
-    expect(x.lines).toContain('The knockout was drawn from the table without this change. It stays as it is.');
-    expect(x.lines.join(' ')).toContain('Knockout · Anand v Gukesh');
+    const x = run([...r1, g(1, 0, 'Anand', 'Gukesh', { id: 'ko1', bracket: 'ko' })]);
+    expect(x).not.toBeNull(); // a knockout alone is enough to ask
+    expect([x!.later_rounds, x!.knockout]).toEqual([[], true]);
+    expect(x!.lines).toContain('The knockout was drawn from the table without this change. It stays as it is.');
+    expect(x!.lines.join(' ')).toContain('Knockout · Anand v Gukesh');
   });
 
   test('a later round without this team → still named, and says none of their games', () => {

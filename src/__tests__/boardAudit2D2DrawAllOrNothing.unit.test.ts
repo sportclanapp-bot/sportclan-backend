@@ -12,12 +12,12 @@
 import { fakeDb } from './helpers/fakeSupabase';
 
 type Op = 'select' | 'insert' | 'update' | 'delete';
-let hook: ((t: string, op: Op) => { message: string; code?: string } | null) | null = null;
+let hook: ((t: string, op: Op, q?: { cols: string | null }) => { message: string; code?: string } | null) | null = null;
 let dead = false;
 let db = fakeDb();
 const mkDb = (seed: Parameters<typeof fakeDb>[0]) => {
   hook = null; dead = false;
-  const d = fakeDb(seed, { jsonPaths: true, fail: (t, op) => (dead ? { message: 'server stopped' } : hook?.(t, op) ?? null) });
+  const d = fakeDb(seed, { jsonPaths: true, fail: (t, op, q) => (dead ? { message: 'server stopped' } : hook?.(t, op, q) ?? null) });
   const rpc = d.client.rpc;
   (d.client as { rpc: typeof rpc }).rpc = async (fn: string, args?: Record<string, any>) => (dead ? { data: null, error: { message: 'server stopped' } } : rpc(fn, args)) as never;
   return d;
@@ -229,6 +229,13 @@ describe.each(SWISS_SPORTS)('%s · a Swiss', (sport) => {
     expect(db.t('matches').filter((m) => m.round === 3)).toHaveLength(0);
     expect(tour().settings.swiss.paired).toBe(2);
   });
+
+  test('the sweep\'s count of the round\'s games fails: the round is NOT put back (a failed read is not "no games")', async () => {
+    db = swiss({ rounds: 3, paired: 2 }, PLAYED_2);
+    hook = (t, op, q) => (t === 'matches' && op === 'select' && q?.cols === 'id' ? { message: 'read failed' } : null); // the count only (the byes' read before it works)
+    await sweepStalledDraws().catch(() => undefined);
+    expect(tour().settings.swiss.paired).toBe(2);
+  });
 });
 
 /* ---- a box league's next round (badminton, tennis, table tennis, pickleball, …: every sport may run one) ---- */
@@ -255,6 +262,13 @@ describe.each(SPORTS)('%s · a box league round', (sport) => {
     db = boxSeed(2, [...ROUND1, bg('n1', 2, '1', 'S1', 'S4', 'S1'), bg('n2', 2, '2', 'S3', 'S5', 'S3')]);
     await sweepStalledDraws();
     expect([boxOf('S4'), boxOf('S3')]).toEqual(['1', '2']);
+    expect(tour().settings.box.round).toBe(2);
+  });
+
+  test('the sweep\'s count of round 2\'s games fails: the round is NOT put back (a failed read is not "no games")', async () => {
+    db = boxSeed(2, [...ROUND1, bg('n1', 2, '1', 'S1', 'S4', 'S1'), bg('n2', 2, '2', 'S3', 'S5', 'S3')]);
+    hook = (t, op, q) => (t === 'matches' && op === 'select' && q?.cols === 'id' ? { message: 'read failed' } : null); // the count only
+    await sweepStalledDraws().catch(() => undefined);
     expect(tour().settings.box.round).toBe(2);
   });
 });

@@ -1841,7 +1841,10 @@ export async function sweepStaleLiveMatches(deps: {
   const abandon: string[] = [];
   let completed = 0;
   for (const row of stale as Array<{ id: string; tournament_id: string | null }>) {
-    const outcome = await outcomeOf(row.id).catch(() => null);
+    // Board audit round 2 (class sweep): an outcome that couldn't be read is never "undecided" — the match is left for
+    // the next sweep (abandoning it lost a decided result)
+    let outcome: Awaited<ReturnType<typeof outcomeOf>>;
+    try { outcome = await outcomeOf(row.id); } catch { continue; }
     if (outcome && (await complete(row.id, outcome).catch(() => false))) { completed += 1; continue; }
     if (!row.tournament_id) abandon.push(row.id);
   }
@@ -4554,11 +4557,13 @@ export async function completeMatch(req: Request, res: Response) {
       // untouched when there are no scoring events, so a live-scored innings
       // always wins over anything posted alongside the result.
       if (submittedSummary) {
-        const scoredEvents = await mustCount(supabase
+        // board audit round 2: a failed count is never "nothing scored" (a typed score written over the pad's play) — and,
+        // the match being completed already, the rest of this patch (result text, result type) still goes on
+        const { count: scoredEvents, error: scoredErr } = await supabase
           .from('match_events')
           .select('id', { count: 'exact', head: true })
-          .eq('match_id', id), 'the scored balls');
-        if (!scoredEvents) {
+          .eq('match_id', id);
+        if (!scoredErr && !scoredEvents) {
           Object.assign(ss, submittedSummary);
           // AD-58: a newly typed score replaces any rulebook record of an earlier result (recorded again below if it is one)
           if (!('played_games' in submittedSummary)) { delete ss.played_games; delete ss.rulebook_games; }

@@ -59,3 +59,18 @@ test('the sweep ends the decided ones, abandons the undecided casual ones', asyn
   expect(abandoned.join()).not.toMatch(/m1|m3/);
   expect(out).toEqual({ abandoned: 1, completed: 2 });
 });
+
+// Board audit round 2 (class sweep; found writing the site tests): a stale match whose outcome couldn't be read is not
+// abandoned as "undecided" (that lost a decided result) — it is left for the next sweep.
+test('an outcome that could not be read: the match is left for the next sweep, never abandoned', async () => {
+  mockLog = [];
+  mockRows = [{ id: 'm1', tournament_id: null }, { id: 'm2', tournament_id: null }];
+  const out = await sweepStaleLiveMatches({
+    outcome: async (id: string) => { if (id === 'm1') throw new Error('read failed'); return null; },
+    complete: async () => true,
+  });
+  const abandoned = mockLog.filter((q) => q.some((c) => c.startsWith('update:'))).flatMap((q) => q.filter((c) => c.startsWith('in:')));
+  expect(abandoned.join()).toContain('m2');
+  expect(abandoned.join()).not.toContain('m1');
+  expect(out.abandoned).toBe(1);
+});

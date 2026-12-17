@@ -63,3 +63,16 @@ test('paste players into a team: a player of another entered team past the first
   expect(out.body.lines[0]).toMatchObject({ status: 'error', error: 'Plays for Team 109 in the same tournament.' });
   expect(out.body.lines[1].status).toBe('add');
 });
+
+// Board audit round 2 (T3, the closing audit's OC-5): the members are read page by page in a FIXED order — read with no order
+// (the fake answers each request in another order, as Postgres may), pages skip some rows and repeat others. Every one of the
+// 110 entered teams' captains, pasted, is found — not just one that happens to land on a page.
+test('paste the 110 captains of the entered teams: every line says where they already play (no member row lost between pages)', async () => {
+  seed();
+  for (let t = 0; t < 110; t++) db.t('users').push({ id: `u${t}-0`, name: `Captain ${t}`, phone: `+9198770${String(t).padStart(5, '0')}`, deleted_at: null });
+  const text = Array.from({ length: 110 }, (_, t) => `New ${t}, , 98770${String(t).padStart(5, '0')}`).join('\n');
+  const out = await call(bulkTeams, { id: T }, { text });
+  expect(out.status).toBe(200);
+  const missed = (out.body.lines as Array<{ status: string; error?: string }>).map((l, t) => (l.error === `The captain already plays for Team ${t} in this tournament.` ? null : t)).filter((x) => x != null);
+  expect(missed).toEqual([]);
+});

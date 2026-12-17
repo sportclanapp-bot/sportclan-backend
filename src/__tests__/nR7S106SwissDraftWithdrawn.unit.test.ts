@@ -22,7 +22,7 @@ const ctxWith = (ids: string[]) => {
   return { t: { id: T, created_by: ORG, settings: { swiss: sw } }, settings: { swiss: sw }, sw, ids, scoreIds: [1, 2, 3, 4, 5, 6].map(P),
     nameOf: new Map(ids.map((id) => [id, `P0${Number(id.slice(-2))}`])), clubOf: () => null, ms, pts: { win: 1, draw: 0.5, loss: 0 }, slug: 'chess', colours: true };
 };
-const insert = jest.fn();
+const insert = jest.fn(async (..._a: any[]) => true); // the round’s rows written
 let ctxNow = ctxWith([1, 2, 3, 4, 5].map(P)); // P6 withdrew after the draft was made
 jest.mock('../controllers/tournaments.controller', () => ({
   ...jest.requireActual('../controllers/tournaments.controller'),
@@ -31,6 +31,8 @@ jest.mock('../controllers/tournaments.controller', () => ({
 }));
 // eslint-disable-next-line import/first
 import { publishSwissRound } from '../controllers/swiss.controller';
+// eslint-disable-next-line import/first
+import { swissRepairDraft } from '../controllers/tournaments.controller';
 
 beforeEach(() => {
   insert.mockClear(); mock.log = [];
@@ -43,6 +45,13 @@ beforeEach(() => {
 
 test('SP-CHS-S12: Publish never pairs a player who withdrew while the draft waited', async () => {
   ctxNow = ctxWith([1, 2, 3, 4, 5].map(P));
+  // A3 (board audit, 17 Dec 2026): the re-paired round is not published unseen — Publish refuses, the desk shows it
+  const first = res();
+  await publishSwissRound({ userId: ORG, params: { id: T }, body: {}, query: {}, headers: {} } as any, first);
+  expect([first.statusCode, first.body.code]).toEqual([409, 'DRAFT_CHANGED']);
+  expect(insert).not.toHaveBeenCalled();
+  // the desk read it (as re-paired), then Publish
+  ctxNow = await swissRepairDraft(ctxWith([1, 2, 3, 4, 5].map(P)) as never, T) as never;
   const r = res();
   await publishSwissRound({ userId: ORG, params: { id: T }, body: {}, query: {}, headers: {} } as any, r);
   expect(r.statusCode).toBe(200);

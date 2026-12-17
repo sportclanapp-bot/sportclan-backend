@@ -12,7 +12,7 @@ import { requestKeyOf, isUniqueClash } from '../utils/idempotency';
 import { escapeLike, orIlikeContains } from '../utils/likeSearch';
 import { lineupToStartProblem, shortSidesForResult, shortSquadGate, teamSheetProblem } from './squads.controller';
 import { isAdminUser } from '../middleware/admin.middleware';
-import { correctionImpactOf } from '../utils/swissCorrectionImpact'; // CH-020 (b)
+import { correctionImpactOf, impactKey, impactSeen } from '../utils/swissCorrectionImpact'; // CH-020 (b)
 import { consentedParticipants, isOnAnyTeam } from '../utils/matchConsent';
 import { matchEventsAll } from '../utils/matchEventsAll';
 import { sportTerms } from '../utils/sportTerms';
@@ -3581,6 +3581,14 @@ export async function completeMatch(req: Request, res: Response) {
     const correctionFinish = !system && match.status === 'completed' && !match.voided_at && (await correctionEditor(match as never, userId));
     if (correctionFinish) {
       if ((await bracketSlotsFilledBy(id)).played) return res.status(409).json({ error: 'A later match this result decided has been played, so it can’t be corrected now. Cancel the correction.', code: 'NEXT_ROUND_PLAYED' });
+      // A2 (board audit, 17 Dec 2026) · CH-020 (b) at the SAVE: a later Swiss round paired after the correction was opened
+      // (or one never shown — a correction opened before anything later was paired) is shown before the corrected
+      // result is saved: refused until the organiser has seen it now (`later_rounds_ok`), nothing written.
+      const open = await openCorrectionOf(id);
+      const impactNow = await correctionImpactOf(match as never);
+      if (impactNow && req.body?.later_rounds_ok !== true && !impactSeen(impactNow, open?.before as { later?: string[]; later_key?: string } | undefined)) {
+        return res.status(409).json({ error: impactNow.lines.join(' '), code: 'LATER_ROUNDS_PAIRED', impact: impactNow, at: 'save' });
+      }
       Object.assign(match, { status: 'live', winner_team_id: null, result_type: null });
     }
     if (defaulted && !(await canDefault(match, userId))) {
@@ -5258,7 +5266,15 @@ export async function getCorrection(req: Request, res: Response) {
   const c = await openCorrectionOf(String(req.params.id));
   // audit D3: only the organisers (and admins) see it "being corrected"; everyone else sees the match as it stood
   if (c && !(await seesCorrection(String(c.tournament_id), req.userId))) return res.json({ correction: null });
-  return res.json({ correction: c ? { id: c.id, reason: c.reason, by: c.actor_id, at: c.created_at, was: resultWords(c.before.match), later: (c.before as { later?: string[] }).later ?? null } : null }); // CH-020 (b)
+  // CH-020 (b) · A2 (board audit): the banner's warning is the one that holds NOW (a round paired after the correction was
+  // opened is in it), and `later_new` says the organiser has not seen it yet (the save will ask first).
+  let later: string[] | null = (c?.before as { later?: string[] } | undefined)?.later ?? null;
+  let laterNew = false;
+  if (c) {
+    const now = await correctionImpactOf(c.before.match as never).catch(() => null);
+    if (now) { later = now.lines; laterNew = !impactSeen(now, c.before as { later?: string[]; later_key?: string }); }
+  }
+  return res.json({ correction: c ? { id: c.id, reason: c.reason, by: c.actor_id, at: c.created_at, was: resultWords(c.before.match), later, later_new: laterNew } : null });
 }
 
 /** CH-020 (b) · GET /matches/:id/correction/impact — for the organisers, before they correct: what a correction of this Swiss game changes. */
@@ -5305,7 +5321,7 @@ export async function startCorrection(req: Request, res: Response) {
     const { data: rh } = await supabase.from('rating_history').select('*').eq('match_id', id);
     const { data: row, error: insErr } = await supabase.from('tournament_changes').insert({
       tournament_id: match.tournament_id, match_id: id, kind: 'result_correction', actor_id: userId, reason, public: true,
-      before: { match, events, rating_history: rh ?? [], ...(impact ? { later: impact.lines } : {}) },
+      before: { match, events, rating_history: rh ?? [], ...(impact ? { later: impact.lines, later_key: impactKey(impact) } : {}) },
     }).select('id').single();
     if (insErr || !row) return res.status(503).json({ error: 'Correcting a result isn’t available yet.', code: 'CORRECTIONS_UNAVAILABLE' });
     // Audit D3 v2 (AD-7 checked by Dipak, 2 Dec 2026): the match stays finished while it is corrected — its result,

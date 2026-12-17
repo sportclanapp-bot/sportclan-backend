@@ -140,6 +140,13 @@ describe('the organiser review gate: the reviewer played in a tournament this us
     expect(widestIn('tournament_organisers')).toBeLessThanOrEqual(IN_CHUNK);
   });
 
+  test('OWN-4 (board audit): pages in a stable order — the database may answer an unordered read in any order each page', async () => {
+    seed();
+    mockDb = fakeDb({ ...Object.fromEntries(Object.entries(mockDb.tables).map(([k, v]) => [k, v])) }, { maxRows: 1000, unordered: true });
+    expect(await gate()!('reviewer', ORG)).toBe(true);
+    expect(await gate()!('reviewer', CO)).toBe(true);
+  });
+
   test('control: a pending entry or an organiser of none of them is not proof', async () => {
     seed();
     expect(await gate()!('reviewer', NOBODY)).toBe(false);

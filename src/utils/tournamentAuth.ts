@@ -27,6 +27,28 @@ export async function isTournamentOrganiser(
   return (co ?? []).length > 0;
 }
 
+/**
+ * A5 (board audit, 17 Dec 2026; N-j) · the same answer as isTournamentOrganiser, but a failed read THROWS instead of
+ * reading as "not an organiser" — for the screens that hide a card on a refusal (the organiser's fee card vanished
+ * silently when its auth read failed: 403 = "not an organiser, show nothing").
+ */
+export async function isTournamentOrganiserStrict(
+  tournamentId: string | null | undefined,
+  userId: string | null | undefined,
+): Promise<boolean> {
+  if (!tournamentId || !userId) return false;
+  const { data: t, error: tErr } = await supabase
+    .from('tournaments').select('created_by, parent_id').eq('id', tournamentId).maybeSingle();
+  if (tErr) throw tErr;
+  if (t?.created_by === userId) return true;
+  const ids = t?.parent_id ? [tournamentId, t.parent_id as string] : [tournamentId];
+  const { data: co, error: coErr } = await supabase
+    .from('tournament_organisers').select('user_id')
+    .in('tournament_id', ids).eq('user_id', userId).limit(1);
+  if (coErr) throw coErr;
+  return (co ?? []).length > 0;
+}
+
 export async function userIsAdmin(userId: string | null | undefined): Promise<boolean> {
   if (!userId) return false;
   // Audit #26: the ONE admin answer (ADMIN_USER_IDS and users.is_admin), the

@@ -46,7 +46,15 @@ export const fakeId = () => `00000000-0000-4000-8000-${String(++seq).padStart(12
  * does (1000) — so a test can show an unpaged read losing rows, and a paged
  * one (`.range()` in a loop: selectAll) getting them all.
  */
-export function fakeDb(seed: Record<string, Row[]> = {}, opts: { maxRows?: number } = {}) {
+export function fakeDb(seed: Record<string, Row[]> = {}, opts: {
+  maxRows?: number;
+  /** Board audit (17 Dec 2026): a request that fails — return its error (e.g. `{ message: 'boom' }`), or null to run it. */
+  fail?: (table: string, op: 'select' | 'insert' | 'update' | 'delete') => { message: string; code?: string } | null;
+  /** Board audit OWN-4: rows with NO `.order()` come back in a different order each request (as Postgres may), so a
+   *  paged read without a stable order shows its missed / doubled rows. */
+  unordered?: boolean;
+} = {}) {
+  let calls = 0;
   const tables: Record<string, Row[]> = {};
   for (const [k, v] of Object.entries(seed)) tables[k] = v.map((r) => ({ ...r }));
   const t = (name: string) => (tables[name] ??= []);
@@ -127,6 +135,7 @@ export function fakeDb(seed: Record<string, Row[]> = {}, opts: { maxRows?: numbe
     const match = (r: Row) => filters.every((f) => f(r));
     function shape(rows: Row[]) {
       let out = [...rows];
+      if (opts.unordered && order.length === 0 && out.length > 1) { const k = (++calls * 7919) % out.length; out = [...out.slice(k), ...out.slice(0, k)].reverse(); }
       for (const [c, asc] of [...order].reverse()) out.sort((a, z) => ((a[c] ?? '') < (z[c] ?? '') ? -1 : (a[c] ?? '') > (z[c] ?? '') ? 1 : 0) * (asc ? 1 : -1));
       if (range) out = out.slice(range[0], range[1] + 1);
       if (lim != null) out = out.slice(0, lim);
@@ -140,6 +149,8 @@ export function fakeDb(seed: Record<string, Row[]> = {}, opts: { maxRows?: numbe
       return { data: head ? null : copy, error: null, ...(wantCount ? { count: total } : {}) };
     }
     function run() {
+      const failed = opts.fail?.(name, op) ?? null;
+      if (failed) return { data: null, error: failed };
       const rows = t(name);
       if (op === 'insert') {
         const list: Row[] = (Array.isArray(payload) ? payload : [payload]).map((r: Row) => ({ id: fakeId(), created_at: new Date().toISOString(), ...defaults(name), ...r }));

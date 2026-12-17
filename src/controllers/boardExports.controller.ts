@@ -17,7 +17,7 @@ import { stageRules } from '../utils/matchRules';
 import { familyLookupIds } from '../utils/tournamentEvents';
 import { federationOf } from '../utils/boardFederation';
 import { buildTrf16, trfName, trfRoundCodes, trfStartNumbers, type TrfPlayer } from '../utils/trf16';
-import { swissContext } from './tournaments.controller';
+import { swissContext, swissLateOrder } from './tournaments.controller';
 import { allRows } from '../utils/selectAll';
 import { getSport, normSportSlug } from '../utils/sportCache';
 import { settingsOf } from '../utils/tournamentSettings';
@@ -30,6 +30,20 @@ const istDate = (iso: string | null | undefined): string | null => {
   const t = iso ? Date.parse(iso) : NaN;
   return Number.isFinite(t) ? new Date(t + 330 * 60000).toISOString().slice(0, 10) : null;
 };
+
+/**
+ * BG-S5 · A7 (board audit, 17 Dec 2026): a Swiss's starting numbers never move — the draw's pairing numbers, then every
+ * late entrant who was paired (still in, or withdrawn since) in the order the desk numbers them (the seeding's). A late
+ * entrant who withdraws keeps their number, and so does every later one. Used by the TRF and the round sheets.
+ */
+export async function swissStartOrder(tournamentId: string, settings: { seeding?: string | null; swiss?: { tpn?: string[] } | null }, ms: ReadonlyArray<{ team_a_id: string | null; team_b_id: string | null }>): Promise<{ fixed: string[]; late: string[] }> {
+  const fixed = settings.swiss?.tpn ?? [];
+  const pairedIds = new Set(ms.flatMap((m) => [m.team_a_id, m.team_b_id]).filter((x): x is string => !!x));
+  const lateEver = (await allRows<{ team_id: string; seed: number | null; entered_at: string | null; status: string }>(() => supabase.from('tournament_entries')
+    .select('team_id, seed, entered_at, status').eq('tournament_id', tournamentId).in('status', ['approved', 'withdrawn'])))
+    .filter((e) => !fixed.includes(e.team_id) && (e.status === 'approved' || pairedIds.has(e.team_id)));
+  return { fixed, late: swissLateOrder(settings, lateEver) };
+}
 
 /** GET /tournaments/:id/export/trf */
 export async function exportTrf(req: Request, res: Response) {
@@ -53,7 +67,11 @@ export async function exportTrf(req: Request, res: Response) {
   const nameOf = new Map(entries.map((e) => [e.team_id, e.name]));
   const withdrawn = new Set(entries.filter((e) => e.withdrawn).map((e) => e.team_id));
   const ids = ctx.scoreIds; // pairing numbers first, then those who withdrew
-  const tpn = trfStartNumbers(ctx.sw.tpn ?? [], ctx.ids, ids); // BG-S5: a withdrawal does not renumber the field
+  // BG-S5 · A7 (board audit, 17 Dec 2026): a withdrawal never renumbers the field — the draw's numbers, then every late
+  // entrant who was paired (still in or withdrawn since) in the desk's numbering order: a late entrant who withdraws
+  // keeps their number and the later ones keep theirs.
+  const startOrder = await swissStartOrder(id, ctx.settings as never, ctx.ms);
+  const tpn = trfStartNumbers(startOrder.fixed, startOrder.late, ids);
 
   // The standings' points (their own system, the organiser's adjustments in) and the final order, withdrawn last.
   const stats = withPointsAdjust(computeStats(ids, ctx.ms as never[], undefined, ctx.pts), pointsAdjustMap(t.settings));
@@ -129,11 +147,12 @@ export async function getRoundSheet(req: Request, res: Response) {
   const entries = await boardEntries(id);
   const names = new Map(entries.map((e) => [e.team_id, e.name]));
   const teamIds = [...new Set([...entries.map((e) => e.team_id), ...table.flatMap((m) => [m.team_a_id, m.team_b_id]).filter((x): x is string => !!x)])];
-  // A Swiss's starting numbers: the draw's pairing numbers, late entrants after them in entry order (as the desk pairs).
-  const tpn = settings.swiss ? [...(settings.swiss.tpn ?? []).filter((x) => names.has(x)), ...entries.map((e) => e.team_id).filter((x) => !(settings.swiss!.tpn ?? []).includes(x))] : null;
+  // A Swiss's starting numbers: the draw's pairing numbers, late entrants after them as the desk numbers them — never
+  // renumbered by a withdrawal (A7 sibling: the sheet used entry order and the current list).
+  const order = settings.swiss ? await swissStartOrder(id, settings as never, table) : null;
   const sheet = roundSheet({
     sport, round, matches: table as never[], teamIds, names, pts: pointsFor(sport, (t as { settings?: unknown }).settings),
-    startNo: tpn ? new Map(tpn.map((x, i) => [x, i + 1])) : null, fed: federationOf((t as { settings?: unknown }).settings),
+    startNo: order ? trfStartNumbers(order.fixed, order.late, teamIds) : null, fed: federationOf((t as { settings?: unknown }).settings),
   });
   return res.json({ tournament: { id, name: (t as { name?: string }).name ?? 'Tournament', sport, rounds: settings.swiss?.rounds ?? null }, ...sheet });
 }

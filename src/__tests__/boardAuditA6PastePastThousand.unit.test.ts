@@ -1,0 +1,65 @@
+/**
+ * Board audit round 1, A6 (17 Dec 2026) · paste-a-team / paste-players stopped at 1000 rows in the very function the
+ * paging fix (a2b8857b) touched: the entered teams were one unpaged read and ALL their members one unbounded `.in()`,
+ * its error ignored. A tournament of 110 teams × 11 players (1,210 member rows) lost the last members, so "the captain
+ * already plays for X" was missed and the captain was entered twice. Now every read is paged (1000 a page, ids in
+ * chunks) and a failed read is an error (500), never "nobody plays for anyone". Paste players: the same reads.
+ */
+import { fakeDb } from './helpers/fakeSupabase';
+
+let failMembers = false;
+let db = fakeDb();
+jest.mock('../utils/supabase', () => ({ get supabase() { return db.client; } }));
+jest.mock('../utils/notify', () => ({ notifyUsers: jest.fn(async () => undefined) }));
+jest.mock('../utils/tournamentAuth', () => ({ ...jest.requireActual('../utils/tournamentAuth'), isTournamentOrganiser: jest.fn(async () => true) }));
+// eslint-disable-next-line import/first
+import { bulkTeams, bulkPlayers } from '../controllers/bulkAdd.controller';
+
+const T = '00000000-0000-4000-8000-00000000a006';
+const TEAM_NEW = '00000000-0000-4000-8000-00000000b006';
+const teamId = (i: number) => `team-${String(i).padStart(4, '0')}`;
+// 110 entered teams × 11 players; the captain we paste (phone 9876500109) plays for the LAST team (member row 1,200+)
+const seed = () => {
+  failMembers = false;
+  const members = Array.from({ length: 110 }, (_, t) => Array.from({ length: 11 }, (_, k) => ({ id: `tm${String(t * 11 + k).padStart(6, '0')}`, team_id: teamId(t), user_id: `u${t}-${k}`, role: k === 0 ? 'captain' : 'player' }))).flat();
+  db = fakeDb({
+    tournaments: [{ id: T, name: 'Big Cup', sport_id: 'fb', entry_code: 'CUP1', created_by: 'org' }],
+    tournament_entries: [
+      ...Array.from({ length: 110 }, (_, t) => ({ id: `e${String(t).padStart(4, '0')}`, tournament_id: T, team_id: teamId(t), status: 'approved', team: { name: `Team ${t}`, short_name: null } })),
+      { id: 'e-new', tournament_id: 'other-cup', team_id: TEAM_NEW, status: 'approved', team: { name: 'Pasted XI' } },
+    ],
+    team_members: members,
+    teams: [{ id: TEAM_NEW, name: 'Pasted XI', join_code: 'J1', deleted_at: null }],
+    users: [{ id: 'u109-5', name: 'Late Member', phone: '+919876500109', deleted_at: null }, { id: 'free', name: 'Free Agent', phone: '+919876500200', deleted_at: null }],
+  }, { maxRows: 1000, fail: (t, op) => (failMembers && t === 'team_members' && op === 'select' ? { message: 'boom' } : null) });
+};
+const call = async (fn: (req: any, res: any) => Promise<unknown>, params: Record<string, string>, body: Record<string, unknown>) => {
+  const out: { status: number; body: any } = { status: 200, body: null };
+  const res: any = { status: (s: number) => { out.status = s; return res; }, json: (b: unknown) => { out.body = b; return res; } };
+  await fn({ userId: 'org', params, body } as any, res);
+  return out;
+};
+
+test('paste a team whose captain plays for the 110th entered team (member row 1,200+): the line says so', async () => {
+  seed();
+  const out = await call(bulkTeams, { id: T }, { text: 'Pasted XI, PXI, 9876500109\nFree XI, FXI, 9876500200' });
+  expect(out.status).toBe(200);
+  expect(out.body.lines[0]).toMatchObject({ status: 'error', error: 'The captain already plays for Team 109 in this tournament.' });
+  expect(out.body.lines[1].status).toBe('new_team'); // control: a captain in no entered team
+});
+
+test('the members read fails: an error, never "nobody plays for anyone"', async () => {
+  seed();
+  failMembers = true;
+  const out = await call(bulkTeams, { id: T }, { text: 'Pasted XI, PXI, 9876500109' });
+  expect(out.status).toBe(500);
+});
+
+test('paste players into a team: a player of another entered team past the first 1000 member rows is refused by name', async () => {
+  seed();
+  db.t('tournament_entries').push({ id: 'e-mine', tournament_id: T, team_id: TEAM_NEW, status: 'approved', team: { name: 'Pasted XI' } });
+  const out = await call(bulkPlayers, { id: TEAM_NEW }, { text: 'Late Member, 9876500109\nFree Agent, 9876500200' });
+  expect(out.status).toBe(200);
+  expect(out.body.lines[0]).toMatchObject({ status: 'error', error: 'Plays for Team 109 in the same tournament.' });
+  expect(out.body.lines[1].status).toBe('add');
+});

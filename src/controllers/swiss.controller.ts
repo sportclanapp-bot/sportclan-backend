@@ -17,6 +17,7 @@
 import { deleteMatching } from '../utils/softDelete';
 import { swissProgress } from '../utils/swissFinished'; // follow-up gap 3
 import type { Request, Response } from 'express';
+import { createHash } from 'crypto';
 import { supabase } from '../utils/supabase';
 import { selectAllIn } from '../utils/selectAll';
 import { writeSettings } from '../utils/settingsKeys';
@@ -93,6 +94,7 @@ export async function getSwiss(req: Request, res: Response) {
     boards: named(ctx, sw.draft.pairs).map((b) => ({ ...b, white: { ...b.white, points: pts.get(b.white.id)?.points ?? 0 }, black: { ...b.black, points: pts.get(b.black.id)?.points ?? 0 } })),
     bye: sw.draft.bye ? { id: sw.draft.bye, name: ctx.nameOf.get(sw.draft.bye) ?? 'Player' } : null,
     warnings: warningsFor(ctx, sw.draft.round, sw.draft.pairs),
+    key: draftKey(sw.draft), // A3: sent back with Publish (`seen`)
   } : null;
   // The latest published round, and whether it can still be swapped (no game started).
   const paired = sw.paired ?? 0;
@@ -329,34 +331,70 @@ export async function swapSwissPairing(req: Request, res: Response) {
   return res.json({ ok: true, warnings: warningsFor(ctx, r, next.pairs) });
 }
 
-/** POST /tournaments/:id/swiss/publish */
+/**
+ * A3 (board audit, 17 Dec 2026) · a waiting round's fingerprint: its round, boards (White v Black, in board order) and
+ * bye. The desk sends back the one it showed (`seen`) when it publishes, so a round that changed since — re-paired
+ * after an entry came or went, a swap or a bye made on another phone — is never published unseen.
+ */
+export function draftKey(d: { round: number; pairs: ReadonlyArray<{ white: string; black: string }>; bye?: string | null } | null | undefined): string | null {
+  if (!d) return null;
+  return createHash('sha1').update(`${d.round}|${d.pairs.map((p) => `${p.white}>${p.black}`).join(',')}|${d.bye ?? ''}`).digest('hex').slice(0, 16);
+}
+
+/** POST /tournaments/:id/swiss/publish { seen? } */
 export async function publishSwissRound(req: Request, res: Response) {
   const userId = req.userId;
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
   const id = String(req.params.id);
-  if (!(await canManagePairings(id, userId))) return res.status(403).json({ error: 'Only the organiser or an arbiter can publish a round.' });
-  const found = await swissContext(id);
-  if (!found) return res.status(404).json({ error: 'This isn’t a Swiss tournament.', code: 'NOT_SWISS' });
-  const ctx = await swissRepairDraft(found, id); // N-R7-S106: never seat a player who left
-  const draft = ctx.sw.draft;
-  if (!draft) return res.status(409).json({ error: 'There’s no round waiting to be published.', code: 'NO_DRAFT' });
-  // CH-020 (a): round 1 is written as the draw would have written it (its schedule from the start date) — built first,
-  // so a schedule that no longer fits refuses here and the round keeps waiting.
-  const extras = swissPairRound(ctx, draft.round);
-  const first = draft.round === 1 ? await swissFirstRoundRows(ctx, { ...extras, round: { pairs: draft.pairs, bye: draft.bye } }) : null;
-  if (first && !first.ok) return res.status(400).json({ error: first.error, code: 'SCHEDULE_CAPACITY' });
-  // Claim it: the draft goes, the round is paired.
-  const { draft: _gone, ...rest } = ctx.sw;
-  void _gone;
-  // E64 final L3 FC-S2: beside the settings as stored when written (another write's keys kept); still one claim.
-  const claim = await writeSettings(id, (cur) => ({ ...cur, swiss: { ...rest, paired: draft.round } }), {
-    columns: { updated_at: new Date().toISOString() }, narrow: (q) => q.eq('settings->swiss->draft->>round', String(draft.round)),
-  });
-  if (!claim.ok) return res.status(409).json({ error: 'That round was just published.', code: 'ALREADY_PUBLISHED' });
-  if (first?.ok) {
-    await declineStaleByeRequests(id, 1).catch(() => 0); // requests still waiting for round 1 can't be met now
-    if (first.rows.length) await supabase.from('matches').insert(first.rows).select('id');
-  } else await swissInsertRound(ctx, draft.round, { ...extras, round: { pairs: draft.pairs, bye: draft.bye } });
-  await fillEntryLineups(id); // as after an automatic round
-  return res.json({ ok: true, round: draft.round });
+  try {
+    if (!(await canManagePairings(id, userId))) return res.status(403).json({ error: 'Only the organiser or an arbiter can publish a round.' });
+    const found = await swissContext(id);
+    if (!found) return res.status(404).json({ error: 'This isn’t a Swiss tournament.', code: 'NOT_SWISS' });
+    if (!found.sw.draft) return res.status(409).json({ error: 'There’s no round waiting to be published.', code: 'NO_DRAFT' });
+    const ctx = await swissRepairDraft(found, id); // N-R7-S106: never seat a player who left
+    const draft = ctx.sw.draft;
+    if (!draft) return res.status(409).json({ error: 'There’s no round waiting to be published.', code: 'NO_DRAFT' });
+    // A3 (board audit): Publish never re-pairs unseen. A round re-paired just now (a player entered or withdrew since the
+    // desk was read) or one that is not what the desk showed (`seen`: a swap or a bye on another phone) is not
+    // published: the desk is asked to look again (the round is saved as it now stands, nothing is published).
+    const seen = typeof req.body?.seen === 'string' ? req.body.seen : null;
+    const repaired = draftKey(found.sw.draft) !== draftKey(draft);
+    if (repaired || (seen != null && seen !== draftKey(draft))) {
+      return res.status(409).json({
+        error: repaired
+          ? `Round ${draft.round} was paired again: a player entered or withdrew while you were checking it. Check the new pairings, then publish.`
+          : `Round ${draft.round}’s pairings changed while you were checking them (a swap or a bye on another phone). Check them again, then publish.`,
+        code: 'DRAFT_CHANGED', round: draft.round, key: draftKey(draft),
+      });
+    }
+    // CH-020 (a): round 1 is written as the draw would have written it (its schedule from the start date) — built first,
+    // so a schedule that no longer fits refuses here and the round keeps waiting.
+    const extras = swissPairRound(ctx, draft.round);
+    const first = draft.round === 1 ? await swissFirstRoundRows(ctx, { ...extras, round: { pairs: draft.pairs, bye: draft.bye } }) : null;
+    if (first && !first.ok) return res.status(400).json({ error: first.error, code: 'SCHEDULE_CAPACITY' });
+    // Claim it: the draft goes, the round is paired.
+    const { draft: _gone, ...rest } = ctx.sw;
+    void _gone;
+    // E64 final L3 FC-S2: beside the settings as stored when written (another write's keys kept); still one claim.
+    const claim = await writeSettings(id, (cur) => ({ ...cur, swiss: { ...rest, paired: draft.round } }), {
+      columns: { updated_at: new Date().toISOString() }, narrow: (q) => q.eq('settings->swiss->draft->>round', String(draft.round)),
+    });
+    if (!claim.ok) return res.status(409).json({ error: 'That round was just published.', code: 'ALREADY_PUBLISHED' });
+    // A4 (board audit): a round whose games could not be written is put back on the desk (its draft and "paired" as
+    // they were) and the publish says so — never "published" with no games.
+    const written = first?.ok
+      ? (first.rows.length ? (await supabase.from('matches').insert(first.rows).select('id')).error == null : true)
+      : await swissInsertRound(ctx, draft.round, { ...extras, round: { pairs: draft.pairs, bye: draft.bye } });
+    if (!written) {
+      await writeSettings(id, (cur) => ({ ...cur, swiss: { ...rest, paired: ctx.sw.paired ?? 0, draft } }), {
+        columns: { updated_at: new Date().toISOString() }, narrow: (q) => q.eq('settings->swiss->>paired', String(draft.round)),
+      }).catch(() => undefined);
+      return res.status(503).json({ error: `Round ${draft.round} couldn’t be published — its games weren’t saved. It is still waiting here; try again.`, code: 'PUBLISH_FAILED' });
+    }
+    if (first?.ok) await declineStaleByeRequests(id, 1).catch(() => 0); // requests still waiting for round 1 can't be met now
+    await fillEntryLineups(id); // as after an automatic round
+    return res.json({ ok: true, round: draft.round });
+  } catch {
+    return res.status(500).json({ error: 'Internal server error' });
+  }
 }

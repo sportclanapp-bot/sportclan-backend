@@ -75,15 +75,19 @@ export async function bulkTeams(req: Request, res: Response) {
     const phones = lines.map((l) => normalizePhone(l.fields[2] ?? '')).filter((p): p is string => !!p);
     const found = await usersByPhone([...new Set(phones)]);
     const seen = new Set<string>();
-    const { data: entered } = await supabase.from('tournament_entries').select('team_id, team:teams!team_id(name, short_name)').eq('tournament_id', id).in('status', ['pending', 'approved', 'waitlisted']);
-    const enteredRows = (entered ?? []) as Array<{ team_id: string; team: { name?: string; short_name?: string | null } | null }>;
+    // A6 (board audit, 17 Dec 2026): every entry and every member of them, 1000 a page, the ids in chunks (a tournament of
+    // ~100 teams × 11 players is past 1000 member rows: "captain already plays for X" missed them); a failed read is an
+    // error, never "nobody".
+    const enteredRows = await selectAll<{ team_id: string; team: { name?: string; short_name?: string | null } | null }>((from, to) => supabase.from('tournament_entries')
+      .select('team_id, team:teams!team_id(name, short_name)').eq('tournament_id', id).in('status', ['pending', 'approved', 'waitlisted']).order('id').range(from, to) as never);
     const enteredNames = new Set(enteredRows.map((e) => String(e.team?.name ?? '').toLowerCase()));
     // R1 run (RL-006, AD-15): a short name already used in this tournament (or earlier in the list), and a captain who
     // already plays for an entered team, are line errors in the preview — not found out only when applying
     const shortsTaken = new Map(enteredRows.filter((e) => e.team?.short_name).map((e) => [String(e.team!.short_name).toLowerCase(), String(e.team!.name ?? '')]));
     const enteredIds = enteredRows.map((e) => e.team_id);
-    const { data: enteredMembers } = enteredIds.length ? await supabase.from('team_members').select('user_id, team_id').in('team_id', enteredIds) : { data: [] };
-    const playsFor = new Map(((enteredMembers ?? []) as Array<{ user_id: string; team_id: string }>).map((m) => [m.user_id, String(enteredRows.find((e) => e.team_id === m.team_id)?.team?.name ?? 'another team')]));
+    const enteredMembers = enteredIds.length ? await selectAllIn<{ user_id: string; team_id: string }>(enteredIds, (c, from, to) => supabase.from('team_members').select('user_id, team_id').in('team_id', c).order('id').range(from, to) as never) : [];
+    const nameOfEntered = new Map(enteredRows.map((e) => [e.team_id, String(e.team?.name ?? 'another team')]));
+    const playsFor = new Map(enteredMembers.map((m) => [m.user_id, nameOfEntered.get(m.team_id) ?? 'another team']));
     for (const l of lines) {
       const [rawName, rawShort, rawPhone] = l.fields;
       const name = cleanTeamName(rawName);
@@ -149,22 +153,24 @@ export async function bulkPlayers(req: Request, res: Response) {
     if (team.deleted_at) return res.status(410).json({ error: 'This team is disbanded.', code: 'TEAM_DISBANDED' });
     // the team's captain / co-captain, or an organiser of a tournament it's in
     let allowed = await isTeamManager(teamId, userId);
-    const { data: ents } = await supabase.from('tournament_entries').select('tournament_id').eq('team_id', teamId).in('status', ['pending', 'approved', 'waitlisted']);
-    const tids = [...new Set(((ents ?? []) as Array<{ tournament_id: string }>).map((e) => e.tournament_id))];
+    // A6 sibling (board audit): every read here paged / chunked, a failed read an error (never "nobody").
+    const ents = await selectAll<{ tournament_id: string }>((from, to) => supabase.from('tournament_entries').select('tournament_id').eq('team_id', teamId).in('status', ['pending', 'approved', 'waitlisted']).order('id').range(from, to) as never);
+    const tids = [...new Set(ents.map((e) => e.tournament_id))];
     if (!allowed) for (const tid of tids) if (await isTournamentOrganiser(tid, userId)) { allowed = true; break; }
     if (!allowed) return res.status(403).json({ error: 'Only the team’s captain or a tournament organiser can add players.' });
     const lines = pasteLines(req.body?.text);
     if (!lines.length) return res.status(400).json({ error: 'Paste one player a line: name, phone.', code: 'NOTHING_PASTED' });
     const phones = lines.map((l) => normalizePhone(l.fields[1] ?? '')).filter((p): p is string => !!p);
     const found = await usersByPhone([...new Set(phones)]);
-    const { data: mem } = await supabase.from('team_members').select('user_id').eq('team_id', teamId);
-    const members = new Set(((mem ?? []) as Array<{ user_id: string }>).map((m) => m.user_id));
+    const mem = await selectAll<{ user_id: string }>((from, to) => supabase.from('team_members').select('user_id').eq('team_id', teamId).order('id').range(from, to) as never);
+    const members = new Set(mem.map((m) => m.user_id));
     // a player on another team in the same tournament can't join this one (SC-240)
-    const others = tids.length ? ((await supabase.from('tournament_entries').select('team_id, tournament_id, team:teams!team_id(name)').in('tournament_id', tids).in('status', ['pending', 'approved', 'waitlisted']).neq('team_id', teamId)).data ?? []) as Array<{ team_id: string; team: { name?: string } | null }> : [];
+    const others = tids.length ? await selectAllIn<{ team_id: string; team: { name?: string } | null }>(tids, (c, from, to) => supabase.from('tournament_entries').select('team_id, tournament_id, team:teams!team_id(name)').in('tournament_id', c).in('status', ['pending', 'approved', 'waitlisted']).neq('team_id', teamId).order('id').range(from, to) as never) : [];
     const otherMembers = new Map<string, string>();
     if (others.length) {
-      const { data: om } = await supabase.from('team_members').select('team_id, user_id').in('team_id', others.map((o) => o.team_id));
-      for (const r of (om ?? []) as Array<{ team_id: string; user_id: string }>) otherMembers.set(r.user_id, others.find((o) => o.team_id === r.team_id)?.team?.name ?? 'another team');
+      const otherName = new Map(others.map((o) => [o.team_id, o.team?.name ?? 'another team']));
+      const om = await selectAllIn<{ team_id: string; user_id: string }>([...otherName.keys()], (c, from, to) => supabase.from('team_members').select('team_id, user_id').in('team_id', c).order('id').range(from, to) as never);
+      for (const r of om) otherMembers.set(r.user_id, otherName.get(r.team_id) ?? 'another team');
     }
     const out: Line[] = []; const seen = new Set<string>();
     for (const l of lines) {

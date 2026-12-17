@@ -20,7 +20,7 @@ export type ImpactMatch = {
   team_a_id: string | null; team_b_id: string | null; team_a_name?: string | null; team_b_name?: string | null;
   score_summary?: { bye?: boolean } | null;
 };
-export type ImpactGame = { round: number | null; board: number | null; a: string; b: string | null; status: 'not started' | 'in play' | 'finished' | 'waiting to publish' | 'knockout'; stage: 'swiss' | 'draft' | 'knockout' };
+export type ImpactGame = { round: number | null; board: number | null; a: string; b: string | null; status: 'not started' | 'in play' | 'finished' | 'abandoned' | 'cancelled' | 'waiting to publish' | 'knockout'; stage: 'swiss' | 'draft' | 'knockout' };
 export type CorrectionImpact = {
   round: number;
   later_rounds: number[];
@@ -35,7 +35,23 @@ const roundsWords = (rs: number[]): string => {
   return `Rounds ${rs.slice(0, -1).join(', ')} and ${rs[rs.length - 1]} are`;
 };
 const possessive = (n: string) => (n.endsWith('s') ? `${n}’` : `${n}’s`);
-const statusWords = (s: string | null | undefined): ImpactGame['status'] => (s === 'completed' ? 'finished' : s === 'live' || s === 'in_progress' || s === 'paused' ? 'in play' : 'not started');
+// C1 (board audit): an abandoned / cancelled later game is said so (it read "(not started)").
+const statusWords = (s: string | null | undefined): ImpactGame['status'] => (s === 'completed' ? 'finished' : s === 'live' || s === 'in_progress' || s === 'paused' ? 'in play'
+  : s === 'abandoned' ? 'abandoned' : s === 'cancelled' ? 'cancelled' : 'not started');
+const RACKET_TIES = ['badminton', 'tennis', 'tabletennis', 'pickleball'];
+/**
+ * C1 (board audit, 17 Dec 2026): the warning in the event's own words. A singles Swiss (chess, carrom) plays games on
+ * boards ("Round 2 · Board 3 · A v B", "neither player"); carrom doubles: pairs; a team Swiss plays team matches — a
+ * racket sport's team tie ("Tie 3", "neither team has a later tie paired"), team chess / carrom a match of boards
+ * ("Match 3"; its boards are inside the match).
+ */
+export function impactWords(sport: string | null, entryKind: string | null | undefined): { unit: string; game: string; games: string; side: string; sides: string } {
+  if (entryKind === 'team') {
+    return RACKET_TIES.includes(sport ?? '') ? { unit: 'Tie', game: 'tie', games: 'ties', side: 'team', sides: 'teams' } : { unit: 'Match', game: 'match', games: 'matches', side: 'team', sides: 'teams' };
+  }
+  if (entryKind === 'doubles') return { unit: 'Board', game: 'game', games: 'games', side: 'pair', sides: 'pairs' };
+  return { unit: 'Board', game: 'game', games: 'games', side: 'player', sides: 'players' };
+}
 
 /**
  * Pure: the impact of correcting `m` in a Swiss whose other matches are `ms` (not voided) and whose waiting draft is
@@ -43,7 +59,7 @@ const statusWords = (s: string | null | undefined): ImpactGame['status'] => (s =
  */
 export function correctionImpact(
   m: ImpactMatch,
-  t: { format?: string | null; settings?: unknown; tiebreaker_rules?: unknown },
+  t: { format?: string | null; settings?: unknown; tiebreaker_rules?: unknown; entry_kind?: string | null },
   sport: string | null,
   ms: ReadonlyArray<ImpactMatch>,
   nameOf: (id: string) => string,
@@ -69,8 +85,9 @@ export function correctionImpact(
   }
   for (const x of ko.filter(mine)) games.push({ round: null, board: null, a: x.team_a_name ?? 'TBD', b: x.team_b_name ?? 'TBD', status: 'knockout', stage: 'knockout' });
 
+  const w = impactWords(sport, t.entry_kind);
   const lines: string[] = [];
-  if (laterRounds.length) lines.push(`${roundsWords(laterRounds)} already paired, using this game’s old result. Those pairings stay as they are — they are not paired again.`);
+  if (laterRounds.length) lines.push(`${roundsWords(laterRounds)} already paired, using this ${w.game}’s old result. Those pairings stay as they are — they are not paired again.`);
   if (draft) lines.push(`Round ${draft.round} is waiting on the Pairings desk, paired with the old result. It is not paired again: check it there before you publish it.`);
   if (ko.length) lines.push('The knockout was drawn from the table with the old result. It stays as it is.');
   const names = [m.team_a_name ?? 'Player', m.team_b_name ?? 'Player'];
@@ -79,15 +96,16 @@ export function correctionImpact(
   lines.push(`What changes: ${possessive(names[0]!)} and ${possessive(names[1]!)} points and places in the table${tbs.length ? `, and the tie-breaks (${tbs.join(', ')}) of everyone who has played them` : ''}.`);
   const gameWords = (g: ImpactGame) => g.stage === 'knockout' ? `Knockout · ${g.a} v ${g.b}`
     : g.b == null ? `Round ${g.round} · ${g.a} · bye${g.stage === 'draft' ? ' (waiting to publish)' : ''}`
-      : `Round ${g.round} · Board ${g.board} · ${g.a} v ${g.b} (${g.status})`;
-  lines.push(games.length ? `Games affected: ${games.map(gameWords).join('; ')}.` : 'Games affected: neither player has a later game paired.');
+      : `Round ${g.round} · ${w.unit} ${g.board} · ${g.a} v ${g.b} (${g.status})`;
+  const Games = `${w.games[0]!.toUpperCase()}${w.games.slice(1)}`;
+  lines.push(games.length ? `${Games} affected: ${games.map(gameWords).join('; ')}.` : `${Games} affected: neither ${w.side} has a later ${w.game} paired.`);
   return { round: r, later_rounds: laterRounds, draft_round: draft ? Number(draft.round) : null, knockout: ko.length > 0, games, lines };
 }
 
 /** The impact for a match id (null: not a Swiss round game, or nothing later is paired). */
 export async function correctionImpactOf(match: ImpactMatch & { tournament_id?: string | null }): Promise<CorrectionImpact | null> {
   if (!match.tournament_id || match.bracket === 'ko' || match.round == null) return null;
-  const { data: t } = await supabase.from('tournaments').select('id, format, settings, tiebreaker_rules, sport_id').eq('id', match.tournament_id).maybeSingle();
+  const { data: t } = await supabase.from('tournaments').select('id, format, settings, tiebreaker_rules, sport_id, entry_kind').eq('id', match.tournament_id).maybeSingle();
   if (!t || (t as { format?: string }).format !== 'swiss') return null;
   const ms = (await allRows(() => supabase.from('matches')
     .select('id, round, match_no, bracket, status, team_a_id, team_b_id, team_a_name, team_b_name, score_summary')
@@ -101,4 +119,19 @@ export async function correctionImpactOf(match: ImpactMatch & { tournament_id?: 
     for (const x of (teams ?? []) as Array<{ id: string; name: string }>) names.set(x.id, x.name);
   }
   return correctionImpact(match, t as never, await sportSlugOf((t as { sport_id?: string }).sport_id), ms, (id) => names.get(id) ?? 'Player');
+}
+
+/**
+ * A2 (board audit, 17 Dec 2026) · what the organiser was shown, as a key: the later rounds paired, a waiting round, the
+ * knockout, and each affected game (round, board, who) — not the games' states (a later game finishing is not a new
+ * pairing). Stored with the open correction (`before.later_key`) and compared at the save.
+ */
+export function impactKey(x: CorrectionImpact): string {
+  return JSON.stringify([x.later_rounds, x.draft_round, x.knockout, x.games.map((g) => [g.round, g.board, g.a, g.b, g.stage])]);
+}
+/** Was this impact the one shown when the correction was opened? (No warning stored = nothing was shown.) */
+export function impactSeen(now: CorrectionImpact, before: { later?: string[] | null; later_key?: string | null } | null | undefined): boolean {
+  if (!before?.later?.length) return false;
+  if (before.later_key) return before.later_key === impactKey(now);
+  return before.later.join('\n') === now.lines.join('\n'); // a correction opened before the key was kept
 }

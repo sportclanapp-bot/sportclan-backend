@@ -3324,9 +3324,14 @@ export function decidedBy(m: { result_type?: string | null; score_summary?: any 
   return null;
 }
 /** BG-P1 (CH-102): how a chess game ended (checkmate, resignation, an agreed draw…), for the results export. */
-export function chessReasonField(slug: string, ss: { chess?: { reason?: unknown } } | null | undefined): { chess_reason?: string } {
+/** A8 (board audit, 17 Dec 2026): and a knockout game drawn over the board, decided by a tie-break (Armageddon, or the
+ *  organiser's call) — `chess_tiebreak` — so the export says ½–½ with the winner, as the result sheet does. */
+export function chessReasonField(slug: string, ss: { chess?: { reason?: unknown }; chess_tiebreak?: { method?: unknown } | null } | null | undefined): { chess_reason?: string; chess_tiebreak?: 'armageddon' | 'organiser' | 'decided' } {
+  if (slug !== 'chess') return {};
   const r = ss?.chess?.reason;
-  return slug === 'chess' && typeof r === 'string' && r ? { chess_reason: r } : {};
+  const tb = ss?.chess_tiebreak;
+  const m = tb && typeof tb === 'object' ? (tb.method === 'armageddon' || tb.method === 'organiser' ? tb.method : 'decided') : null;
+  return { ...(typeof r === 'string' && r ? { chess_reason: r } : {}), ...(m ? { chess_tiebreak: m } : {}) };
 }
 
 /** N-R7-75: the bracket card's 'how it ended' — decided_by (walkover / default / awarded) or retired. */
@@ -4634,6 +4639,11 @@ export type SwissByeKind = 'half' | 'zero' | 'absent';
  * entries in pairing-number order (fixed at the draw, late entrants after),
  * every result so far, and who asked for a bye.
  */
+/** The order late entrants are numbered in (after the draw's numbers): the seeding's, as the desk pairs them. */
+export function swissLateOrder<T extends { team_id: string; seed?: number | null; entered_at?: string | null }>(settings: { seeding?: string | null }, late: T[]): string[] {
+  return drawOrder(late as never[], settings.seeding === 'random' ? null : settings.seeding === 'rating' ? 'manual' : (settings.seeding ?? null) as never).map((e) => (e as T).team_id);
+}
+
 export async function swissContext(tournamentId: string) {
   const { data: t } = await supabase
     .from('tournaments').select('id, name, sport_id, venue, city_id, created_by, settings, tiebreaker_rules, match_rules, match_duration_minutes, buffer_minutes, format, entry_kind, daily_start_time, daily_end_time, ground_count')
@@ -4648,7 +4658,7 @@ export async function swissContext(tournamentId: string) {
   // Pairing numbers: fixed at the draw (settings.swiss.tpn); late entrants after, by the seeding.
   const fixed = (sw.tpn ?? []).filter((id) => entries.some((e) => e.team_id === id));
   // BD-7: a rating draw's order is its written seeds (late entrants have none: entry time)
-  const rest = drawOrder(entries.filter((e) => !fixed.includes(e.team_id)), settings.seeding === 'random' ? null : settings.seeding === 'rating' ? 'manual' : settings.seeding ?? null).map((e) => e.team_id);
+  const rest = swissLateOrder(settings, entries.filter((e) => !fixed.includes(e.team_id)));
   const ids = [...fixed, ...rest];
   const nameOf = new Map(entries.map((e) => [e.team_id, e.team?.name ?? 'Player']));
   const clubOfTeam = new Map(entries.map((e) => [e.team_id, e.club?.trim() || null]));
@@ -4738,10 +4748,11 @@ export async function swissRepairDraft(ctx: NonNullable<Awaited<ReturnType<typeo
   return { ...ctx, settings, sw };
 }
 
-/** Stage 12 · CH2 · write a paired round (and its byes) as match rows, timed after the round before. */
-export async function swissInsertRound(ctx: NonNullable<Awaited<ReturnType<typeof swissContext>>>, roundNo: number, paired: ReturnType<typeof swissPairRound>): Promise<void> {
-  // Stage 12 follow-up: requests still waiting for this round can't be met now.
-  await declineStaleByeRequests(ctx.t.id as string, roundNo).catch(() => 0);
+/**
+ * Stage 12 · CH2 · write a paired round (and its byes) as match rows, timed after the round before. A4 sibling (board
+ * audit, 17 Dec 2026): false when the rows could not be written (the caller puts the round back), true otherwise.
+ */
+export async function swissInsertRound(ctx: NonNullable<Awaited<ReturnType<typeof swissContext>>>, roundNo: number, paired: ReturnType<typeof swissPairRound>): Promise<boolean> {
   const rules = stageRules(ctx.slug, (ctx.t as { match_rules?: unknown }).match_rules ?? null, 'group');
   const legacy = legacyFromRules(ctx.slug, rules);
   const rows = swissRoundRows(paired.round, roundNo, ctx.nameOf, {
@@ -4753,7 +4764,13 @@ export async function swissInsertRound(ctx: NonNullable<Awaited<ReturnType<typeo
   // Audit #77: inside the day's hours (IST) — not at night; past them, the next morning.
   const at = withinPlayingHours(lastAt + gap, buildTournamentScheduleConfig(ctx.t, ymd(new Date(lastAt + gap)), undefined, ctx.slug));
   for (const r of rows) r.scheduled_at = new Date(at).toISOString();
-  if (rows.length) await supabase.from('matches').insert(rows).select('id');
+  if (rows.length) {
+    const { error } = await supabase.from('matches').insert(rows).select('id');
+    if (error) return false;
+  }
+  // Stage 12 follow-up: requests still waiting for this round can't be met now (once it is written).
+  await declineStaleByeRequests(ctx.t.id as string, roundNo).catch(() => 0);
+  return true;
 }
 
 /**
@@ -4941,7 +4958,15 @@ export async function swissAfterResult(tournamentId: string): Promise<void> {
     await notifyUsers(who, { type: 'tournament_updated', title: `Round ${next} pairings are ready`, body: 'Check them, swap if needed, then publish.', data: { tournamentId } }).catch(() => undefined);
     return;
   }
-  await swissInsertRound(ctx, next, result);
+  // A4 sibling (board audit): the round's games not written → "paired" goes back, so the next result pairs it again
+  // (a Swiss is never left paired with no games for the round).
+  if (!(await swissInsertRound(ctx, next, result))) {
+    await writeSettings(tournamentId, (cur) => ({ ...cur, swiss: { ...(cur.swiss ?? sw), paired } }), {
+      columns: { updated_at: new Date().toISOString() }, narrow: (q) => q.eq('settings->swiss->>paired', String(next)),
+    }).catch(() => undefined);
+    // eslint-disable-next-line no-console
+    console.error('[swiss] round not written; paired put back', tournamentId, next);
+  }
 }
 
 export async function advanceTournamentWinner(matchId: string): Promise<void> {
@@ -6558,13 +6583,12 @@ export async function createLadderChallenge(req: Request, res: Response) {
 async function boxRoundRows(
   order: Array<{ entryId: string; teamId: string }>, size: number, round: number, nameOf: Map<string, string>,
   base: { sport_id: unknown; tournament_id: string; venue: unknown; city_id: unknown; created_by: string; fixtureDefaults: Record<string, unknown> },
+  labelsLater = false, // A4 sibling: the next round writes the boxes only once its games are saved (writeBoxLabels)
 ): Promise<any[]> {
   const rows: any[] = [];
   const boxes = boxesOf(order, size);
-  let place = 0; let mno = 0;
-  for (let b = 0; b < boxes.length; b++) {
-    for (const e of boxes[b]!) await supabase.from('tournament_entries').update({ group_label: String(b + 1), seed: ++place }).eq('id', e.entryId);
-  }
+  let mno = 0;
+  if (!labelsLater) await writeBoxLabels(order, size);
   // Stage 10 · TT7: each box in seeded order (its top players meet last), boxes interleaved.
   const boxChess = normSportSlug((await getSport(String(base.sport_id)))?.slug) === 'chess';
   const boxGames = seededGroupFixtures(boxes);
@@ -6578,6 +6602,15 @@ async function boxRoundRows(
     });
   }
   return rows;
+}
+
+/** Each entry's box and place for a round (box 1 first, top first). */
+async function writeBoxLabels(order: Array<{ entryId: string; teamId: string }>, size: number): Promise<void> {
+  const boxes = boxesOf(order, size);
+  let place = 0;
+  for (let b = 0; b < boxes.length; b++) {
+    for (const e of boxes[b]!) await supabase.from('tournament_entries').update({ group_label: String(b + 1), seed: ++place }).eq('id', e.entryId);
+  }
 }
 
 /** Each box's table for the current round, box 1 first (team ids, top first). */
@@ -6640,20 +6673,31 @@ export async function nextBoxRound(req: Request, res: Response) {
   const rules = fixtureRulesFor(sportSlug, t.match_rules ?? null, 'group', t.entry_kind);
   const legacy = legacyFromRules(sportSlug, rules);
   const fixtureDefaults = { format: legacy.format, ...(sportSlug === 'cricket' ? { overs: legacy.overs } : {}), rules };
-  const rows = await boxRoundRows(order.filter((x) => byTeam.has(x)).map((x) => ({ entryId: byTeam.get(x)!.id, teamId: x })), bx.size, round + 1,
+  const placed = order.filter((x) => byTeam.has(x)).map((x) => ({ entryId: byTeam.get(x)!.id, teamId: x }));
+  const rows = await boxRoundRows(placed, bx.size, round + 1,
     new Map(entries.map((e) => [e.team_id, e.team?.name ?? 'Player'])),
-    { sport_id: t.sport_id, tournament_id: String(id), venue: t.venue ?? null, city_id: t.city_id ?? null, created_by: userId, fixtureDefaults });
+    { sport_id: t.sport_id, tournament_id: String(id), venue: t.venue ?? null, city_id: t.city_id ?? null, created_by: userId, fixtureDefaults }, true);
   // The next round's days: from tomorrow (or the start date, if that's later).
   const tomorrow = ymdIn(1); // audit #77: India's tomorrow
   const startYmd = t.start_date && t.start_date > tomorrow ? t.start_date : tomorrow;
   const schedCfg = buildTournamentScheduleConfig({ ...t, start_date: startYmd }, startYmd, await loadDayWindows(String(id)), sportSlug);
   const sched = applyScheduleToRows(rows, schedCfg, new Date(`${startYmd}T00:00:00.000Z`).toISOString());
   if (!sched.ok) for (const r of rows) r.scheduled_at = new Date(`${startYmd}T00:00:00.000Z`).toISOString();
-  if (rows.length) await supabase.from('matches').insert(rows);
+  // A4 sibling (board audit, 17 Dec 2026): a round whose games weren't written is not started (the round goes back).
+  if (rows.length) {
+    const { error: insErr } = await supabase.from('matches').insert(rows).select('id');
+    if (insErr) {
+      await writeSettings(String(id), (cur) => ({ ...cur, box: { ...(cur.box ?? bx), round } }), {
+        columns: { updated_at: new Date().toISOString() }, narrow: (q) => q.eq('settings->box->>round', String(round + 1)),
+      }).catch(() => undefined);
+      return res.status(503).json({ error: `Round ${round + 1} couldn’t be started — its matches weren’t saved. Try again.`, code: 'ROUND_NOT_SAVED' });
+    }
+  }
+  await writeBoxLabels(placed, bx.size); // the boxes move only with a round that is saved
   try { await fillEntryLineups(String(id)); } catch { /* best effort */ }
   // Tell whoever moved box.
-  const { data: now } = await supabase.from('tournament_entries').select('team_id, group_label').eq('tournament_id', id).eq('status', 'approved');
-  for (const e of (now ?? []) as Array<{ team_id: string; group_label: string | null }>) {
+  const now = await allRows<{ team_id: string; group_label: string | null }>(() => supabase.from('tournament_entries').select('team_id, group_label').eq('tournament_id', id).eq('status', 'approved')).catch(() => []); // no quantity caps
+  for (const e of now) {
     const was = before.get(e.team_id) ?? null;
     if (!e.group_label || was === e.group_label) continue;
     const up = was != null && Number(e.group_label) < Number(was);

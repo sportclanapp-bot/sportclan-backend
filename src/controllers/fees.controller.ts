@@ -10,11 +10,11 @@
  */
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
-import { isTournamentOrganiser, tournamentOrganiserIds } from '../utils/tournamentAuth';
+import { isTournamentOrganiserStrict, tournamentOrganiserIds } from '../utils/tournamentAuth';
 import { notifyUsers } from '../utils/notify';
 import { settingsOf } from '../utils/tournamentSettings';
 import { isUuid } from '../utils/uuid';
-import { allRows, selectAllIn } from '../utils/selectAll';
+import { allRows, selectAll, selectAllIn } from '../utils/selectAll';
 
 /** The teams the user captains / co-captains. N-j (Dipak, 16 Dec 2026): a failed read THROWS — it is never an empty list
  *  (that read as "no team here": the fee card vanished silently and "I've paid" said NOT_CAPTAIN). */
@@ -67,11 +67,18 @@ export async function feeClaims(req: Request, res: Response) {
   const userId = req.userId;
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
   const tid = String(req.params.id);
-  if (!(await isTournamentOrganiser(tid, userId))) return res.status(403).json({ error: 'Only an organiser sees payments.' });
-  const { data, error } = await supabase.from('tournament_entries').select('id, team_id, fee_claimed_at, fee_claim_ref, team:teams!team_id(name)')
-    .eq('tournament_id', tid).not('fee_claimed_at', 'is', null).is('fee_paid_at', null).order('fee_claimed_at', { ascending: true });
-  if (error) return res.json({ claims: [], unavailable: true });
-  return res.json({ claims: ((data ?? []) as Array<Record<string, any>>).map((e) => ({ entry_id: e.id, team_id: e.team_id, team_name: e.team?.name ?? 'A team', claimed_at: e.fee_claimed_at, ref: e.fee_claim_ref ?? null })) });
+  // A5 (board audit; N-j): a failed organiser read is a failed read (503, the card says so with a Retry), never a
+  // 403 "not an organiser" — the app hides the card on that.
+  let organiser: boolean;
+  try { organiser = await isTournamentOrganiserStrict(tid, userId); } catch { return res.status(503).json(FEE_READ_FAILED); }
+  if (!organiser) return res.status(403).json({ error: 'Only an organiser sees payments.' });
+  // no quantity caps: every claim, 1000 a page (the card counted only the first 1000)
+  let data: Array<Record<string, any>>;
+  try {
+    data = await selectAll<Record<string, any>>((from, to) => supabase.from('tournament_entries').select('id, team_id, fee_claimed_at, fee_claim_ref, team:teams!team_id(name)')
+      .eq('tournament_id', tid).not('fee_claimed_at', 'is', null).is('fee_paid_at', null).order('fee_claimed_at', { ascending: true }).order('id', { ascending: true }).range(from, to) as unknown as PromiseLike<{ data: Array<Record<string, any>> | null; error: unknown }>);
+  } catch { return res.json({ claims: [], unavailable: true }); }
+  return res.json({ claims: data.map((e) => ({ entry_id: e.id, team_id: e.team_id, team_name: e.team?.name ?? 'A team', claimed_at: e.fee_claimed_at, ref: e.fee_claim_ref ?? null })) });
 }
 
 export async function claimPaid(req: Request, res: Response) {
@@ -105,7 +112,9 @@ async function organiserEntry(req: Request, res: Response) {
   const userId = req.userId;
   if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return null; }
   const tid = String(req.params.id); const entryId = String(req.params.entryId);
-  if (!(await isTournamentOrganiser(tid, userId))) { res.status(403).json({ error: 'Only an organiser confirms payments.' }); return null; }
+  let organiser: boolean;
+  try { organiser = await isTournamentOrganiserStrict(tid, userId); } catch { res.status(503).json(FEE_READ_FAILED); return null; } // A5: not "not an organiser"
+  if (!organiser) { res.status(403).json({ error: 'Only an organiser confirms payments.' }); return null; }
   const e = await entryOf(tid, entryId);
   if (!e) { res.status(404).json({ error: 'Entry not found' }); return null; }
   const { data: t } = await supabase.from('tournaments').select('name, entry_fee').eq('id', tid).maybeSingle();
@@ -114,7 +123,8 @@ async function organiserEntry(req: Request, res: Response) {
 
 export async function confirmPaid(req: Request, res: Response) {
   const x = await organiserEntry(req, res); if (!x) return;
-  await supabase.from('tournament_entries').update({ fee_paid_at: new Date().toISOString(), fee_marked_by: x.userId }).eq('id', x.entryId);
+  const { error } = await supabase.from('tournament_entries').update({ fee_paid_at: new Date().toISOString(), fee_marked_by: x.userId }).eq('id', x.entryId);
+  if (error) return res.status(503).json({ error: 'Couldn’t mark it paid. Try again.', code: 'FEE_SAVE_FAILED' }); // A5 sibling: never "ok" unsaved
   try { await notifyUsers(await captainsOf(x.e.team_id), { type: 'entry_fee_confirmed', title: 'Entry fee received', body: `The organiser has your ₹${Number(x.t?.entry_fee ?? 0)} for ${x.t?.name ?? 'the tournament'}.`, data: { tournamentId: x.tid } }, { actorId: x.userId }); } catch { /* best effort */ }
   return res.json({ ok: true });
 }
@@ -123,7 +133,8 @@ export async function rejectPaid(req: Request, res: Response) {
   const x = await organiserEntry(req, res); if (!x) return;
   if (!x.e.fee_claimed_at) return res.status(409).json({ error: 'The team hasn’t said it paid.', code: 'NO_CLAIM' });
   const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 120) : '';
-  await supabase.from('tournament_entries').update({ fee_claimed_at: null, fee_claim_ref: null }).eq('id', x.entryId);
+  const { error } = await supabase.from('tournament_entries').update({ fee_claimed_at: null, fee_claim_ref: null }).eq('id', x.entryId);
+  if (error) return res.status(503).json({ error: 'Couldn’t save that. Try again.', code: 'FEE_SAVE_FAILED' }); // A5 sibling
   try { await notifyUsers(await captainsOf(x.e.team_id), { type: 'entry_fee_not_received', title: 'Entry fee not received', body: `The organiser hasn’t received your payment for ${x.t?.name ?? 'the tournament'}${note ? ` — ${note}` : ''}. Check with them, then say it’s paid again.`, data: { tournamentId: x.tid } }, { actorId: x.userId }); } catch { /* best effort */ }
   return res.json({ ok: true });
 }

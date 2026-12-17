@@ -79,7 +79,13 @@ export async function createDecider(req: Request, res: Response) {
     if (t.entry_kind === 'singles' || t.entry_kind === 'doubles') {
       const { data: mem } = await supabase.from('team_members').select('team_id, user_id').in('team_id', teamIds);
       const rows = ((mem ?? []) as Array<{ team_id: string; user_id: string }>).map((r) => ({ match_id: matchId, user_id: r.user_id, team_side: r.team_id === teamIds[0] ? 'A' : 'B' }));
-      if (rows.length) await supabase.from('match_participants').upsert(rows, { onConflict: 'match_id,user_id' });
+      // Closing check B1 (the class: a follow-on write after the match is made): the decider stands only with its line-up
+      // — else it is taken back out, as when its settings write fails below (never a decider nobody is in)
+      const { error: luErr } = rows.length ? await supabase.from('match_participants').upsert(rows, { onConflict: 'match_id,user_id' }) : { error: null };
+      if (luErr) {
+        await deleteWithReason('matches', [matchId], userId, 'decider match not saved: its line-up wasn’t').catch(() => undefined);
+        return res.status(500).json({ error: 'Couldn’t set the decider match. Try again.' });
+      }
     }
     // E64 final L3 FC-S2: added to the deciders as stored when written (another write's keys kept).
     let next: ReturnType<typeof settingsOf> | null = null;

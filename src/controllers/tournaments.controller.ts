@@ -100,6 +100,9 @@ export async function sweepStalledDraws(): Promise<{ retried: number }> {
         // Decision 2: a round claimed ("paired") whose games were never written (a restart between the two) — put back,
         // so it is paired again (never skipped: the next pairing would have taken the round after it)
         const pairedNow = sw.paired ?? 1;
+        // closing check B1 (the class): round 1 marked paired with no games (a publish whose put-back failed) is never
+        // paired on from — it is drawn again by the organiser ("Make the draw again", the publish's answer said so)
+        if (pairedNow === 1 && (await mustCount(supabase.from('matches').select('id', { count: 'exact', head: true }).eq('tournament_id', t.id).is('bracket', null).eq('round', 1), 'round 1\u2019s games')) === 0) continue;
         if (pairedNow >= 2) {
           const games = await mustCount(supabase.from('matches').select('id', { count: 'exact', head: true }).eq('tournament_id', t.id).is('bracket', null).eq('round', pairedNow), 'the round\u2019s games');
           if (games === 0) {
@@ -156,22 +159,101 @@ export async function sweepStalledDraws(): Promise<{ retried: number }> {
 }
 
 /**
- * Decision 2 (Dipak, 17 Dec 2026) · a knockout's first-round byes that were never moved on (the draw's games were written,
- * then the server restarted before its byes went through): each moves its player on now. Returns how many.
+ * Closing check B1 (18 Dec 2026, decision 2) · the byes of a draw, settled: what is still to do. A bye is a match with one
+ * side and a BYE (no team). Settled = every bye completed with its side as the winner, that side in the slot of the match
+ * it leads to, a double elimination's BYE in its losers' slot (the bye's "loser"), a semi-final bye's BYE in the
+ * third-place match, and a match of two BYEs cancelled with its BYE moved on. Read off the rows only (pure), so a draw
+ * checks itself before it says "saved", and the hourly sweep finds a bye a draw left behind and moves it on.
+ */
+export type DrawByeRow = {
+  id: string; status: string; round: number | null; match_no?: number | null; group_label?: string | null; bracket?: string | null; third_place?: boolean | null; voided_at?: string | null;
+  team_a_id: string | null; team_b_id: string | null; team_a_name: string | null; team_b_name: string | null; winner_team_id: string | null;
+  next_match_id: string | null; next_slot: string | null; loser_next_match_id?: string | null; loser_next_slot?: string | null;
+};
+export type DrawByeProblem = { kind: 'waiting' | 'not_moved_on' | 'loser_bye' | 'third_place_bye' | 'double_bye' | 'double_bye_not_moved_on'; id: string; words: string };
+export const DRAW_BYE_COLS = 'id, status, round, match_no, group_label, bracket, third_place, voided_at, team_a_id, team_b_id, team_a_name, team_b_name, winner_team_id, next_match_id, next_slot, loser_next_match_id, loser_next_slot';
+export function drawByeProblems(all: DrawByeRow[]): DrawByeProblem[] {
+  const rows = all.filter((m) => !m.voided_at && !m.group_label);
+  const byId = new Map(rows.map((m) => [m.id, m]));
+  const byeSide = (m: DrawByeRow): 'a' | 'b' | 'both' | null => {
+    const aBye = !m.team_a_id && m.team_a_name === 'BYE'; const bBye = !m.team_b_id && m.team_b_name === 'BYE';
+    if (aBye && bBye) return 'both';
+    if (aBye && m.team_b_id) return 'a';
+    if (bBye && m.team_a_id) return 'b';
+    return null;
+  };
+  const slotOf = (m: DrawByeRow, s: string | null) => (s === 'A' ? { id: m.team_a_id, name: m.team_a_name } : { id: m.team_b_id, name: m.team_b_name });
+  const isByeSlot = (x: { id: string | null; name: string | null }) => !x.id && x.name === 'BYE';
+  const words = (m: DrawByeRow) => `${m.team_a_name ?? 'TBD'} v ${m.team_b_name ?? 'TBD'}`;
+  const out: DrawByeProblem[] = [];
+  const third = rows.find((x) => x.third_place);
+  for (const m of rows) {
+    const side = byeSide(m);
+    if (!side) continue;
+    if (side === 'both') {
+      if (m.status === 'scheduled') { out.push({ kind: 'double_bye', id: m.id, words: words(m) }); continue; }
+      const nx = m.next_match_id ? byId.get(m.next_match_id) : undefined;
+      if (m.status === 'cancelled' && nx && !isByeSlot(slotOf(nx, m.next_slot))) out.push({ kind: 'double_bye_not_moved_on', id: m.id, words: words(m) });
+      continue;
+    }
+    const player = side === 'a' ? m.team_b_id : m.team_a_id;
+    if (m.status === 'scheduled') { out.push({ kind: 'waiting', id: m.id, words: words(m) }); continue; }
+    if (m.status !== 'completed' || m.winner_team_id !== player) continue; // a bye taken by a late team, a decided one: not a draw's bye now
+    const nx = m.next_match_id ? byId.get(m.next_match_id) : undefined;
+    if (nx && slotOf(nx, m.next_slot).id !== player) out.push({ kind: 'not_moved_on', id: m.id, words: words(m) });
+    const ln = m.loser_next_match_id ? byId.get(m.loser_next_match_id) : undefined;
+    if (ln && m.loser_next_slot && !isByeSlot(slotOf(ln, m.loser_next_slot))) out.push({ kind: 'loser_bye', id: m.id, words: words(m) });
+    // BUILD 4.12: a semi-final bye has no loser — the third-place match reads BYE on its side (placeSemiLoser)
+    if (third && nx && !nx.next_match_id && !nx.third_place && !m.loser_next_match_id && !isByeSlot(slotOf(third, (m.match_no ?? 0) % 2 === 0 ? 'A' : 'B'))) out.push({ kind: 'third_place_bye', id: m.id, words: words(m) });
+  }
+  return out;
+}
+
+/** Closing check B1 · a draw says "saved" only with its byes settled (read back; a failed read is no proof: it throws). */
+async function assertDrawByesSettled(tournamentId: string, scope: (q: any) => any): Promise<void> { // eslint-disable-line @typescript-eslint/no-explicit-any
+  const rows = await allRows<DrawByeRow>(() => scope(supabase.from('matches').select(DRAW_BYE_COLS).eq('tournament_id', tournamentId)));
+  const left = drawByeProblems(rows);
+  if (left.length) throw new Error(`The draw’s byes weren’t all moved on (${left.map((p) => `${p.kind}: ${p.words}`).join('; ')}).`);
+}
+
+/**
+ * Decision 2 (Dipak, 17 Dec 2026) · a knockout's byes that were never moved on — the draw's games were written, then the
+ * server restarted before its byes went through — and (closing check B1, 18 Dec 2026) a bye marked done whose player never
+ * reached the next match (a draw made before the bye's move on was checked): each is moved on now. Only an empty place is
+ * filled, in a match not begun. Returns how many.
  */
 async function resolveWaitingByes(tournamentId: string, format: string): Promise<number> {
-  const waiting = await allRows<{ id: string; team_a_id: string | null; team_b_id: string | null; team_a_name: string | null; team_b_name: string | null; bracket: string | null; group_label: string | null }>(() => supabase.from('matches')
-    .select('id, team_a_id, team_b_id, team_a_name, team_b_name, bracket, group_label').eq('tournament_id', tournamentId).eq('round', 1).eq('status', 'scheduled').is('voided_at', null)
-    .or('team_a_name.eq.BYE,team_b_name.eq.BYE').order('id'));
+  const rows = await allRows<DrawByeRow>(() => {
+    const q = supabase.from('matches').select(DRAW_BYE_COLS).eq('tournament_id', tournamentId).is('group_label', null).is('voided_at', null);
+    // a Swiss's knockout only (its rounds' byes are written decided)
+    return format === 'swiss' ? q.eq('bracket', 'ko') : q;
+  });
+  const byId = new Map(rows.map((m) => [m.id, m]));
+  const open = (id: string | null | undefined, slot: string | null | undefined) => {
+    const x = id ? byId.get(id) : undefined;
+    return !!x && x.status === 'scheduled' && !(slot === 'A' ? x.team_a_id : x.team_b_id);
+  };
   let n = 0;
-  for (const m of waiting) {
-    if (m.group_label) continue; // a group's game is never a bye
-    // the knockout's first round only: a Swiss's knockout ('ko'; its rounds' byes are written decided), a draw's main
-    // bracket (a double elimination's back draw moves its own byes)
-    if (format === 'swiss' ? m.bracket !== 'ko' : m.bracket != null) continue;
-    const one = m.team_a_id && !m.team_b_id && m.team_b_name === 'BYE' ? m.team_a_id : m.team_b_id && !m.team_a_id && m.team_a_name === 'BYE' ? m.team_b_id : null;
-    if (!one) continue;
-    await resolveMatchWinner(m.id, one);
+  for (const p of drawByeProblems(rows)) {
+    const m = byId.get(p.id)!;
+    if (p.kind === 'waiting') {
+      // a player facing a BYE that was never played out (any round, either draw: a BYE in a place means that place is
+      // settled) — moved on now
+      await resolveMatchWinner(m.id, (m.team_a_id ?? m.team_b_id) as string, true);
+    } else if (p.kind === 'third_place_bye') {
+      // the bye's player is already in the final (the move on stops there): the third-place match's BYE is put directly
+      await placeSemiLoser({ ...m, tournament_id: tournamentId } as unknown as SemiRow, m.winner_team_id as string, true);
+    } else if (p.kind === 'not_moved_on' || p.kind === 'loser_bye') {
+      if (p.kind === 'not_moved_on' && !open(m.next_match_id, m.next_slot)) continue; // a place already filled is never overwritten here
+      if (p.kind === 'loser_bye' && !open(m.loser_next_match_id, m.loser_next_slot)) continue;
+      await advanceTournamentWinner(m.id, { strict: true });
+    } else if (p.kind === 'double_bye') {
+      await drawWrite(true, supabase.from('matches').update({ status: 'cancelled' }).eq('id', m.id).eq('status', 'scheduled'), 'A match of two byes');
+      if (m.next_match_id && m.next_slot) await placeDeTeam(m.next_match_id, m.next_slot as 'A' | 'B', null, null, true);
+    } else if (p.kind === 'double_bye_not_moved_on') {
+      if (!open(m.next_match_id, m.next_slot)) continue;
+      await placeDeTeam(m.next_match_id!, m.next_slot as 'A' | 'B', null, null, true);
+    }
     n += 1;
   }
   return n;
@@ -220,7 +302,7 @@ async function finishPartSeeding(tournamentId: string): Promise<number> {
       team_a_name: p.a?.name ?? (p.b ? 'BYE' : 'TBD'), team_b_name: p.b?.name ?? (p.a ? 'BYE' : 'TBD'),
     }).eq('id', k.id).is('team_a_id', null).is('team_b_id', null).eq('status', 'scheduled');
     if (error) throw new Error(error.message);
-    if (!!p.a?.id !== !!p.b?.id) await resolveMatchWinner(k.id, (p.a?.id ?? p.b?.id) as string);
+    if (!!p.a?.id !== !!p.b?.id) await resolveMatchWinner(k.id, (p.a?.id ?? p.b?.id) as string, true); // closing check B1: checked all the way
     n += 1;
   }
   return n;
@@ -758,7 +840,10 @@ export async function createTournament(req: Request, res: Response) {
     // Board audit round 2 (the S1 class): the parent row (with the request's key) is what a retry replays — a tournament
     // made of events whose events aren't all written (a refusal, a throw) takes the parent back out, so the retry makes
     // it whole (never a replayed tournament with no events).
-    const takeBackParent = async () => { if (withEvents) await supabase.from('tournaments').delete().eq('id', tournament.id); };
+    // Closing check B1 (the class): the take-back checked — one that didn't land is said (never a 400 / 500 that reads as
+    // "nothing was made" with the parent left for the retry to replay with no events)
+    const PARENT_LEFT = { error: 'The tournament wasn’t fully made and couldn’t be taken back just now. If it shows with no events, delete it, then make it again.', code: 'EVENTS_NOT_SAVED', partial: true };
+    const takeBackParent = async (): Promise<boolean> => { if (!withEvents) return true; const { error: dErr } = await supabase.from('tournaments').delete().eq('id', tournament.id); return !dErr; };
     try {
       // Auto-create tournament group chat (best-effort). Store the chat reference
       // on the tournament — a loose metadata link, there's no FK column for it.
@@ -775,13 +860,13 @@ export async function createTournament(req: Request, res: Response) {
       if (withEvents) {
         // The events share the parent's chat (one chat for the whole tournament).
         const made = await eventRowsFor(tournament as Record<string, any>, events, 0);
-        if ('refusal' in made) { await takeBackParent(); return res.status(400).json(made.refusal); }
+        if ('refusal' in made) { if (!(await takeBackParent())) return res.status(503).json(PARENT_LEFT); return res.status(400).json(made.refusal); }
         // N-R7-104: one insert for every event; a key one event leaves out (e.g. qualifiers_per_group
         // set on the groups event only) takes the column default, not NULL.
         const { data: eventRows, error: evErr } = await supabase.from('tournaments').insert(made.rows, { defaultToNull: false }).select('*');
         if (evErr || !eventRows) {
           // All or nothing: an event that won't insert takes the parent with it.
-          await supabase.from('tournaments').delete().eq('id', tournament.id);
+          if (!(await takeBackParent())) return res.status(503).json(PARENT_LEFT);
           if ((evErr as { code?: string } | null)?.code === '23514') return res.status(409).json({ error: 'A tournament can’t have more than 100 events yet. Try again later.', code: 'EVENTS_LIMIT_DB' });
           return res.status(500).json({ error: sanitizeError(evErr) || 'Failed to create the events' });
         }
@@ -789,7 +874,7 @@ export async function createTournament(req: Request, res: Response) {
         return res.json({ tournament: { ...tournament, events: sorted } });
       }
     } catch (e) {
-      await takeBackParent().catch(() => undefined);
+      if (!(await takeBackParent().catch(() => false))) return res.status(503).json(PARENT_LEFT);
       throw e;
     }
 
@@ -1763,7 +1848,7 @@ async function fitLateTeamInner(id: string, teamId: string, userId: string): Pro
   const overlap = await rosterOverlapConflict(id, teamId);
   if (overlap) return { status: 409, body: { error: rosterOverlapWords(overlap.playerName, overlap.teamName), code: 'ROSTER_OVERLAP' } };
   const ms = (await allRows(() => supabase.from('matches')
-    .select('id, round, match_no, group_label, team_a_id, team_b_id, team_a_name, team_b_name, status, winner_team_id, scheduled_at, ground_label, next_match_id, next_slot, voided_at, score_summary, bracket')
+    .select('id, round, match_no, group_label, team_a_id, team_b_id, team_a_name, team_b_name, status, winner_team_id, result_type, scheduled_at, ground_label, next_match_id, next_slot, voided_at, score_summary, bracket')
     .eq('tournament_id', id))) as Array<Record<string, any>>;
   if (drawStarted(ms as never)) return { status: 409, body: { error: `A match has started, so the draw is fixed. A ${who} can only take a withdrawn ${who}’s place now.`, code: 'DRAW_STARTED' } };
   const { data: team } = await supabase.from('teams').select('id, name').eq('id', teamId).maybeSingle();
@@ -1884,18 +1969,35 @@ async function fitLateTeamInner(id: string, teamId: string, userId: string): Pro
     : await supabase.from('tournament_entries').insert({ tournament_id: id, team_id: teamId, ...entryRow }).select('*').single();
   if (isEntryCapError(eErr)) return { status: 400, body: ENTRY_CAP_BODY as Record<string, unknown> };
   if (eErr || !entry) return { status: 500, body: { error: sanitizeError(eErr as never) } };
-  const undoEntry = async () => { await supabase.from('tournament_entries').update({ status: existing ? existing.status : 'rejected' }) /* review: never in, so not a withdrawal */.eq('id', (entry as { id: string }).id); };
+  // closing check B1 (the class): the take-back checked — false when the entry couldn't be put back (the answer says so)
+  const undoEntry = async (): Promise<boolean> => { const { error } = await supabase.from('tournament_entries').update({ status: existing ? existing.status : 'rejected' }) /* review: never in, so not a withdrawal */.eq('id', (entry as { id: string }).id); return !error; };
   if (bye) {
     const side = bye.team_a_id ? 'b' : 'a';
     // the bye taken only if still a bye (a second late team at once finds it gone)
     const { data: took } = await supabase.from('matches').update({ [`team_${side}_id`]: teamId, [`team_${side}_name`]: name, status: 'scheduled', winner_team_id: null, result_type: null, score_summary: {}, ...byeSlot })
       .eq('id', bye.id).is(`team_${side}_id`, null).select('id');
-    if (!took?.length) { await undoEntry(); return { status: 409, body: { error: 'The draw changed meanwhile — try again.', code: 'LATE_BUSY' } }; }
+    if (!took?.length) {
+      if (!(await undoEntry())) return { status: 503, body: { error: `The draw changed meanwhile, and the late ${who} couldn’t be taken back out just now. Remove the entry, or try again in a minute.`, code: 'LATE_NOT_SAVED', partial: true } }; // closing check B1 (class)
+      return { status: 409, body: { error: 'The draw changed meanwhile — try again.', code: 'LATE_BUSY' } };
+    }
     // the bye's team had gone through: back out of the next round (no match has started), its line-up there too
     if (bye.next_match_id && bye.winner_team_id) {
       const col = bye.next_slot === 'A' ? 'team_a' : 'team_b';
-      await supabase.from('matches').update({ [`${col}_id`]: null, [`${col}_name`]: 'TBD' }).eq('id', bye.next_match_id).eq(`${col}_id`, bye.winner_team_id).eq('status', 'scheduled');
-      await deleteMatching('match_participants', (q) => q.eq('match_id', bye!.next_match_id).eq('team_side', bye!.next_slot === 'A' ? 'A' : 'B'), userId, 'a late team took a bye: the next round waits for its winner');
+      // Closing check B1 (the class: a follow-on write after a claim): the bye taken (the claim above) stands only with its
+      // team out of the next round — else that team would sit in round 1 AND round 2. Not saved: the bye and the entry
+      // go back as they were, and the organiser is told to try again.
+      const { error: outErr } = await supabase.from('matches').update({ [`${col}_id`]: null, [`${col}_name`]: 'TBD' }).eq('id', bye.next_match_id).eq(`${col}_id`, bye.winner_team_id).eq('status', 'scheduled');
+      const { error: lineupErr } = outErr ? { error: null } : await deleteMatching('match_participants', (q) => q.eq('match_id', bye!.next_match_id).eq('team_side', bye!.next_slot === 'A' ? 'A' : 'B'), userId, 'a late team took a bye: the next round waits for its winner');
+      if (outErr || lineupErr) {
+        const b0 = bye;
+        const { error: backErr } = await supabase.from('matches').update({ [`team_${side}_id`]: null, [`team_${side}_name`]: 'BYE', status: b0.status, winner_team_id: b0.winner_team_id ?? null, result_type: b0.result_type ?? null, score_summary: b0.score_summary ?? {}, scheduled_at: b0.scheduled_at ?? null, ground_label: b0.ground_label ?? null })
+          .eq('id', b0.id).eq(`team_${side}_id`, teamId);
+        const { error: reErr } = outErr ? { error: null } : await supabase.from('matches').update({ [`${col}_id`]: b0.winner_team_id, [`${col}_name`]: nameOf.get(b0.winner_team_id) ?? 'Winner' }).eq('id', b0.next_match_id).is(`${col}_id`, null).eq('status', 'scheduled');
+        const entryBack = await undoEntry();
+        return backErr || reErr || !entryBack
+          ? { status: 503, body: { error: `The late ${who} wasn’t fitted in, and the draw couldn’t all be put back just now. Make the draw again, or try again in a minute.`, code: 'LATE_NOT_SAVED', partial: true } }
+          : { status: 503, body: { error: `The late ${who} wasn’t fitted in, so nothing changed. Try again.`, code: 'LATE_NOT_SAVED' } };
+      }
       const nm = ms.find((m) => m.id === bye!.next_match_id);
       const other = nm ? (bye.next_slot === 'A' ? nm.team_b_id : nm.team_a_id) : null;
       if (other) opponents.push(other); // that match's other side is told its opponent is now to be decided
@@ -1903,7 +2005,11 @@ async function fitLateTeamInner(id: string, teamId: string, userId: string): Pro
   }
   if (rows.length) {
     const { error } = await supabase.from('matches').insert(rows.map((r) => ({ ...r, city_id: t.city_id ?? null }))).select('id'); // E64-002: the tournament's city
-    if (error) { await undoEntry(); return { status: 500, body: { error: 'The new fixtures couldn’t be saved.' } }; }
+    if (error) {
+      // closing check B1 (the class): the entry's take-back checked — never "nothing changed" with the entry left in
+      if (!(await undoEntry())) return { status: 503, body: { error: `The new fixtures couldn’t be saved, and the late ${who} couldn’t be taken back out just now. Remove the entry, or try again in a minute.`, code: 'LATE_NOT_SAVED', partial: true } };
+      return { status: 500, body: { error: 'The new fixtures couldn’t be saved.' } };
+    }
   }
   if (t.entry_kind === 'singles' || t.entry_kind === 'doubles') await fillEntryLineups(id); // BD-2: a player event's line-ups are its entries' players
   inBackground(awardTournamentBadges(teamId), 'awardTournamentBadges'); // SC-316
@@ -2067,14 +2173,20 @@ export async function replaceWithdrawnTeam(req: Request, res: Response) {
         moved.push(m);
       }
     } catch (e) {
+      // closing check B1 (the class): every put-back checked — "nothing changed" only when it all went back
+      let back = true;
       for (const m of moved) {
         const side = m.team_a_id === out.team_id ? 'a' : 'b';
-        await supabase.from('matches').update({ [`team_${side}_id`]: out.team_id, [`team_${side}_name`]: side === 'a' ? m.team_a_name : m.team_b_name,
+        const { error: mErr } = await supabase.from('matches').update({ [`team_${side}_id`]: out.team_id, [`team_${side}_name`]: side === 'a' ? m.team_a_name : m.team_b_name,
           status: m.status, winner_team_id: (m as { winner_team_id?: string | null }).winner_team_id ?? null, score_summary: m.score_summary ?? {}, result_type: (m as { result_type?: string | null }).result_type ?? null }).eq('id', m.id).eq(`team_${side}_id`, team_id!);
+        if (mErr) back = false;
       }
-      if (existing) await supabase.from('tournament_entries').update({ status: existing.status }).eq('id', existing.id);
-      else await supabase.from('tournament_entries').update({ status: 'rejected' }).eq('tournament_id', id).eq('team_id', team_id!).eq('status', 'approved');
+      const { error: eBack } = existing
+        ? await supabase.from('tournament_entries').update({ status: existing.status }).eq('id', existing.id)
+        : await supabase.from('tournament_entries').update({ status: 'rejected' }).eq('tournament_id', id).eq('team_id', team_id!).eq('status', 'approved');
+      if (eBack) back = false;
       await takeBack();
+      if (!back) return res.status(503).json({ error: `The ${who}\u2019s matches couldn\u2019t all be handed over, and what was handed over couldn\u2019t all be put back just now. Try the replacement again.`, code: 'REPLACE_NOT_SAVED', partial: true });
       if (e instanceof ReadFailed) return res.status(503).json({ ...READ_FAILED_BODY, code: e.code });
       return res.status(503).json({ error: `The ${who}\u2019s matches couldn\u2019t all be handed over, so nothing changed. Try again.`, code: 'REPLACE_NOT_SAVED' });
     }
@@ -4300,7 +4412,7 @@ async function insertSingleElim(
   rowExtra: ((round: number, matchNo: number, roundsCount: number) => Record<string, unknown>) | null = null,
   /** Decision 2: the rows are added here (a bigger draw writes them with its own); none → written here, in one statement. */
   collect: Array<Record<string, unknown>> | null = null,
-): Promise<{ byeMatchIds: string[] }> {
+): Promise<{ byeMatchIds: string[]; byeWinner: Record<string, string> }> {
   const all: Array<Record<string, unknown>> = collect ?? [];
   const bracketSize = round1.length * 2;
   // Stage 9 · T7: a qualifying draw stops after its rounds; each last-round winner qualifies.
@@ -4395,11 +4507,12 @@ async function insertSingleElim(
   if (!collect) await insertDrawRows(all); // decision 2: the whole bracket, or nothing
 
   const byeMatchIds: string[] = [];
+  const byeWinner: Record<string, string> = {}; // closing check B1: each bye's player, from the draw itself
   for (let m = 0; m < round1.length; m++) {
     const { a, b } = round1[m];
-    if (!!a?.id !== !!b?.id) byeMatchIds.push(created[`1:${m}`]);
+    if (!!a?.id !== !!b?.id) { byeMatchIds.push(created[`1:${m}`]); byeWinner[created[`1:${m}`]] = (a?.id ?? b?.id) as string; }
   }
-  return { byeMatchIds };
+  return { byeMatchIds, byeWinner };
 }
 
 /**
@@ -4418,7 +4531,7 @@ async function insertDoubleElim(
   byes?: Map<string, 'bye' | 'empty'>,
   /** Decision 2: the rows are added here (groups + knockout write them together); none → written here, in one statement. */
   collect: Array<Record<string, unknown>> | null = null,
-): Promise<{ byeMatchIds: string[] }> {
+): Promise<{ byeMatchIds: string[]; byeWinner: Record<string, string> }> {
   const all: Array<Record<string, unknown>> = collect ?? [];
   const k = Math.max(1, Math.round(Math.log2(round1.length * 2)));
   // The back draw, the final and the reset follow the main draw: each back round
@@ -4484,7 +4597,7 @@ async function insertDoubleElim(
  * is filled. The reset crowns its winner. A withdrawn team drops in as a BYE.
  */
 type DeRow = { id: string; tournament_id: string; winner_team_id: string | null; next_match_id: string | null; next_slot: string | null; team_a_id: string | null; team_b_id: string | null; team_a_name: string | null; team_b_name: string | null; bracket?: string | null; loser_next_match_id?: string | null; loser_next_slot?: string | null };
-async function advanceDoubleElim(m: DeRow): Promise<void> {
+async function advanceDoubleElim(m: DeRow, strict = false): Promise<void> {
   const winnerId = m.winner_team_id;
   const nameOf = (id: string | null) => (id && id === m.team_a_id ? m.team_a_name : id && id === m.team_b_id ? m.team_b_name : null);
   const loserId = winnerId === m.team_a_id ? m.team_b_id : winnerId === m.team_b_id ? m.team_a_id : null;
@@ -4506,55 +4619,73 @@ async function advanceDoubleElim(m: DeRow): Promise<void> {
   if (m.loser_next_match_id && m.loser_next_slot) {
     const gone = loserId ? await withdrawnTeamIds(m.tournament_id) : [];
     const drop = loserId && !gone.includes(loserId) ? loserId : null;
-    await placeDeTeam(m.loser_next_match_id, m.loser_next_slot as 'A' | 'B', drop, drop ? nameOf(drop) : null);
+    await placeDeTeam(m.loser_next_match_id, m.loser_next_slot as 'A' | 'B', drop, drop ? nameOf(drop) : null, strict);
   }
-  if (m.next_match_id && m.next_slot) await placeDeTeam(m.next_match_id, m.next_slot as 'A' | 'B', winnerId, nameOf(winnerId));
+  if (m.next_match_id && m.next_slot) await placeDeTeam(m.next_match_id, m.next_slot as 'A' | 'B', winnerId, nameOf(winnerId), strict);
+}
+
+/**
+ * Closing check B1 (18 Dec 2026, decision 2) · a bye's move on is part of its draw. In a draw (`strict`: the draw, a
+ * Swiss's knockout, the knockout seeded after the groups, the hourly repair) a failed read or write on the way throws, so
+ * the draw is taken back whole (or the repair tried again) — never "saved" with a bye left behind. A result recorded
+ * later (not strict) moves on as before.
+ */
+const DRAW_ROW_COLS = 'id, tournament_id, status, team_a_id, team_b_id, team_a_name, team_b_name, next_match_id, next_slot';
+async function drawRead<T>(strict: boolean, q: PromiseLike<{ data: T; error: unknown }>, what: string): Promise<T> {
+  const { data, error } = await q;
+  if (error && strict) throw new ReadFailed(what, error as { message?: string });
+  return data;
+}
+async function drawWrite(strict: boolean, q: PromiseLike<{ error: unknown }>, what: string): Promise<void> {
+  const { error } = await q;
+  if (error && strict) throw new Error(`${what} wasn’t saved (${(error as { message?: string }).message ?? 'error'}).`);
 }
 
 /** Put a team (or, null, a BYE) in a slot of a double-elimination match, then play out a bye there. */
-async function placeDeTeam(matchId: string, slot: 'A' | 'B', teamId: string | null, name: string | null): Promise<void> {
-  const { data: row } = await supabase.from('matches').select('id, tournament_id, status, team_a_id, team_b_id, team_a_name, team_b_name, next_match_id, next_slot').eq('id', matchId).maybeSingle();
+async function placeDeTeam(matchId: string, slot: 'A' | 'B', teamId: string | null, name: string | null, strict = false): Promise<void> {
+  const row = await drawRead(strict, supabase.from('matches').select(DRAW_ROW_COLS).eq('id', matchId).maybeSingle(), 'the next match');
   if (!row) return;
-  await placeDeTeamInner(row, slot, teamId, name);
+  await placeDeTeamInner(row, slot, teamId, name, strict);
   // N-R7-S40: the side already waiting there has withdrawn (it lost once, then withdrew while this
   // opponent wasn't known) — it becomes a BYE, as a withdrawn loser does when it drops in after
   // withdrawing, so the arriving side goes on without play.
-  const { data: now } = await supabase.from('matches').select('id, tournament_id, status, team_a_id, team_b_id, team_a_name, team_b_name, next_match_id, next_slot').eq('id', matchId).maybeSingle();
+  const now = await drawRead(strict, supabase.from('matches').select(DRAW_ROW_COLS).eq('id', matchId).maybeSingle(), 'the next match');
   const tId = (row as { tournament_id?: string | null }).tournament_id;
   const otherSlot: 'A' | 'B' = slot === 'A' ? 'B' : 'A';
   const other = teamId && tId && now && (now as { status: string }).status === 'scheduled' ? (otherSlot === 'B' ? (now as { team_b_id: string | null }).team_b_id : (now as { team_a_id: string | null }).team_a_id) : null;
   if (other && tId) {
-    const { data: gone } = await supabase.from('tournament_entries').select('team_id').eq('tournament_id', tId).eq('team_id', other).eq('status', 'withdrawn').maybeSingle();
-    if (gone) await placeDeTeamInner(now, otherSlot, null, null);
+    const gone = await drawRead(strict, supabase.from('tournament_entries').select('team_id').eq('tournament_id', tId).eq('team_id', other).eq('status', 'withdrawn').maybeSingle(), 'the waiting side’s entry');
+    if (gone) await placeDeTeamInner(now, otherSlot, null, null, strict);
   }
 }
 
-async function placeDeTeamInner(row: unknown, slot: 'A' | 'B', teamId: string | null, name: string | null): Promise<void> {
+async function placeDeTeamInner(row: unknown, slot: 'A' | 'B', teamId: string | null, name: string | null, strict = false): Promise<void> {
   const r = row as { id: string; status: string; team_a_id: string | null; team_b_id: string | null; team_a_name: string | null; team_b_name: string | null; next_match_id: string | null; next_slot: string | null };
   const col = slot === 'A' ? 'a' : 'b';
   const had = r[`team_${col}_id`];
   if (had === teamId && (teamId || r[`team_${col}_name`] === 'BYE')) return;
   if (had && r.status !== 'scheduled') return; // started: frozen (as SC-87)
-  await supabase.from('matches').update({ [`team_${col}_id`]: teamId, [`team_${col}_name`]: teamId ? name ?? 'Winner' : 'BYE' }).eq('id', r.id);
+  await drawWrite(strict, supabase.from('matches').update({ [`team_${col}_id`]: teamId, [`team_${col}_name`]: teamId ? name ?? 'Winner' : 'BYE' }).eq('id', r.id), 'A place in the next match');
   const a = col === 'a' ? teamId : r.team_a_id; const b = col === 'b' ? teamId : r.team_b_id;
   const aBye = col === 'a' ? !teamId : !r.team_a_id && r.team_a_name === 'BYE';
   const bBye = col === 'b' ? !teamId : !r.team_b_id && r.team_b_name === 'BYE';
-  if (a && bBye) { await resolveMatchWinner(r.id, a); return; }
-  if (b && aBye) { await resolveMatchWinner(r.id, b); return; }
+  if (a && bBye) { await resolveMatchWinner(r.id, a, strict); return; }
+  if (b && aBye) { await resolveMatchWinner(r.id, b, strict); return; }
   if (aBye && bBye) {
     // Nobody to play: not played, and the BYE moves on.
-    await supabase.from('matches').update({ status: 'cancelled' }).eq('id', r.id).eq('status', 'scheduled');
-    if (r.next_match_id && r.next_slot) await placeDeTeam(r.next_match_id, r.next_slot as 'A' | 'B', null, null);
+    await drawWrite(strict, supabase.from('matches').update({ status: 'cancelled' }).eq('id', r.id).eq('status', 'scheduled'), 'A match of two byes');
+    if (r.next_match_id && r.next_slot) await placeDeTeam(r.next_match_id, r.next_slot as 'A' | 'B', null, null, strict);
   }
 }
 
 // Mark a bye/decided match completed and propagate its winner forward.
-async function resolveMatchWinner(matchId: string, winnerTeamId: string): Promise<void> {
+async function resolveMatchWinner(matchId: string, winnerTeamId: string, strict = false): Promise<void> {
   // Decision 2 (Dipak, 17 Dec 2026): a bye not moved on is said (a draw then takes its games back out) — never a draw
   // reported made with its byes still waiting
   const { error } = await supabase.from('matches').update({ status: 'completed', winner_team_id: winnerTeamId }).eq('id', matchId);
-  if (error) throw new Error(`The bye wasn\u2019t moved on (${error.message}).`);
-  await advanceTournamentWinner(matchId);
+  if (error) throw new Error(`The bye wasn’t moved on (${error.message}).`);
+  // Closing check B1: and its player into the next match — every read and write on the way checked in a draw
+  await advanceTournamentWinner(matchId, { strict });
 }
 
 // Propagate a resolved match's winner into its parent fixture slot; complete the
@@ -5111,12 +5242,11 @@ async function swissDrawKnockout(tournamentId: string, ctx: NonNullable<Awaited<
     created_by: ctx.t.created_by as string, fallbackStartIso: new Date(lastAt + gap).toISOString(),
   };
   const thirdPlace = !!ctx.settings.thirdPlace;
-  const { byeMatchIds } = await insertSingleElim(base, round1, () => undefined, thirdPlace, null, (r) => ({ bracket: 'ko', scheduled_at: new Date(lastAt + r * gap).toISOString() }));
-  for (const byeId of byeMatchIds) {
-    const { data: bm } = await supabase.from('matches').select('team_a_id, team_b_id').eq('id', byeId).maybeSingle();
-    const winnerId = bm?.team_a_id ?? bm?.team_b_id;
-    if (winnerId) await resolveMatchWinner(byeId, winnerId);
-  }
+  const { byeMatchIds, byeWinner } = await insertSingleElim(base, round1, () => undefined, thirdPlace, null, (r) => ({ bracket: 'ko', scheduled_at: new Date(lastAt + r * gap).toISOString() }));
+  // Closing check B1 (decision 2): each bye moved on with every read and write checked, then the knockout read back — a
+  // bye left behind throws, and swissSeedKnockout takes the whole knockout back out to be drawn again
+  for (const byeId of byeMatchIds) await resolveMatchWinner(byeId, byeWinner[byeId]!, true);
+  await assertDrawByesSettled(tournamentId, (q) => q.eq('bracket', 'ko'));
   await notifyUsers([ctx.t.created_by as string], { type: 'tournament_updated', title: 'The knockout is drawn', body: `The top ${top.length} of the Swiss go through.`, data: { tournamentId } }).catch(() => undefined);
 }
 
@@ -5259,25 +5389,26 @@ export async function swissAfterResult(tournamentId: string): Promise<void> {
   }
 }
 
-export async function advanceTournamentWinner(matchId: string): Promise<void> {
+export async function advanceTournamentWinner(matchId: string, opts: { strict?: boolean } = {}): Promise<void> {
   // E64 decisions L3 DC-1: a result recorded (or corrected, or decided) in a tournament that had already
   // completed changes its leader boards — its stored computed awards are worked out again. (A tournament
   // this result completes stores them where it's crowned.)
   const { data: tm } = await supabase.from('matches').select('tournament_id').eq('id', matchId).maybeSingle();
   const tid = (tm as { tournament_id?: string } | null)?.tournament_id ?? null;
   const { data: before } = tid ? await supabase.from('tournaments').select('status').eq('id', tid).maybeSingle() : { data: null };
-  await advanceTournamentWinnerInner(matchId);
+  await advanceTournamentWinnerInner(matchId, !!opts.strict);
   if (tid && (before as { status?: string } | null)?.status === 'completed') await storeAwardsAtCompletion(tid);
   // Badminton gap 7: whoever moved on is in the next fixture's line-up.
   if (tid) await fillEntryLineups(tid);
 }
 
-async function advanceTournamentWinnerInner(matchId: string): Promise<void> {
-  const { data: m } = await supabase
+async function advanceTournamentWinnerInner(matchId: string, strict = false): Promise<void> {
+  // Closing check B1: in a draw (`strict`) a failed read here is never "nothing to move on" (drawRead / drawWrite)
+  const m = await drawRead(strict, supabase
     .from('matches')
     .select('id, tournament_id, winner_team_id, next_match_id, next_slot, group_label, round, match_no, team_a_id, team_b_id, team_a_name, team_b_name, third_place, bracket, loser_next_match_id, loser_next_slot')
     .eq('id', matchId)
-    .maybeSingle();
+    .maybeSingle(), 'the bye');
   if (!m || !m.tournament_id) return;
 
   // Group-stage match → the group stage may now be complete; seed the KO.
@@ -5293,8 +5424,8 @@ async function advanceTournamentWinnerInner(matchId: string): Promise<void> {
   // to a standings-based crown instead (leaving `round` alone — it's load-bearing
   // for maybeSeedKnockout / getBracket). Bracket formats (knockout,
   // groups_knockout) don't match here and fall through to the unchanged logic.
-  const { data: fmtRow } = await supabase
-    .from('tournaments').select('format, settings').eq('id', m.tournament_id).maybeSingle();
+  const fmtRow = await drawRead(strict, supabase
+    .from('tournaments').select('format, settings').eq('id', m.tournament_id).maybeSingle(), 'the draw\u2019s format');
   const fmt = (fmtRow as any)?.format;
   if ((fmt === 'round_robin' || fmt === 'league') && (m as { bracket?: string | null }).bracket !== 'ko') { // P2C-13: a play-off match advances as a bracket
     await crownLeagueChampion(m.tournament_id);
@@ -5314,7 +5445,7 @@ async function advanceTournamentWinnerInner(matchId: string): Promise<void> {
   if (m.round == null) return;
   // Stage 11 · PB4: a double-elimination draw moves losers as well as winners.
   if (settingsOf(fmtRow as { settings?: unknown }).doubleElim && (fmt === 'knockout' || fmt === 'groups_knockout')) {
-    await advanceDoubleElim(m as DeRow);
+    await advanceDoubleElim(m as DeRow, strict);
     return;
   }
 
@@ -5341,11 +5472,11 @@ async function advanceTournamentWinnerInner(matchId: string): Promise<void> {
     winnerId === m.team_a_id ? m.team_a_name : winnerId === m.team_b_id ? m.team_b_name : null;
   const slotIdCol = m.next_slot === 'A' ? 'team_a_id' : 'team_b_id';
   const slotNameCol = m.next_slot === 'A' ? 'team_a_name' : 'team_b_name';
-  const { data: parent } = await supabase
+  const parent = await drawRead(strict, supabase
     .from('matches')
     .select(`id, ${slotIdCol}, status`)
     .eq('id', m.next_match_id)
-    .maybeSingle();
+    .maybeSingle(), 'the next match');
   if (!parent) return;
   const existing = (parent as any)[slotIdCol];
   if (existing) {
@@ -5360,12 +5491,12 @@ async function advanceTournamentWinnerInner(matchId: string): Promise<void> {
   }
   // Fill an empty slot (first record) OR overwrite it in-place with the new
   // winner (same slot, swapped team — never a duplicate).
-  await supabase
+  await drawWrite(strict, supabase
     .from('matches')
     .update({ [slotIdCol]: winnerId, [slotNameCol]: winnerName ?? 'Winner' })
-    .eq('id', m.next_match_id);
+    .eq('id', m.next_match_id), 'The bye\u2019s player in the next match');
   // BUILD 4.12: a semi-final's loser goes to the third-place match.
-  await placeSemiLoser(m as SemiRow, winnerId);
+  await placeSemiLoser(m as SemiRow, winnerId, strict);
   // P2C-13: Qualifier 1's loser goes to Qualifier 2 (its loser_next link); a withdrawn one gives it a walkover.
   const ln = m as { loser_next_match_id?: string | null; loser_next_slot?: string | null };
   if (ln.loser_next_match_id && (fmt === 'league' || fmt === 'round_robin')) {
@@ -5379,11 +5510,11 @@ async function advanceTournamentWinnerInner(matchId: string): Promise<void> {
     }
   }
   // F117: the side already waiting there has withdrawn — the arriving winner takes it by walkover.
-  const { data: next } = await supabase.from('matches').select('team_a_id, team_b_id, status').eq('id', m.next_match_id).maybeSingle();
+  const next = await drawRead(strict, supabase.from('matches').select('team_a_id, team_b_id, status').eq('id', m.next_match_id).maybeSingle(), 'the next match');
   const other = next && next.status === 'scheduled' ? (m.next_slot === 'A' ? next.team_b_id : next.team_a_id) as string | null : null;
   if (other) {
-    const { data: gone } = await supabase.from('tournament_entries').select('team_id')
-      .eq('tournament_id', m.tournament_id).eq('team_id', other).eq('status', 'withdrawn').maybeSingle();
+    const gone = await drawRead(strict, supabase.from('tournament_entries').select('team_id')
+      .eq('tournament_id', m.tournament_id).eq('team_id', other).eq('status', 'withdrawn').maybeSingle(), 'the waiting side\u2019s entry');
     if (gone) await walkoverOnWithdraw(m.tournament_id, other);
   }
   // E64-025: the winners hear their next match — who, when and where (a bye's winner isn't told;
@@ -5523,10 +5654,10 @@ type SemiRow = { tournament_id: string; next_match_id: string | null; match_no: 
  * re-decided semi overwrites it while that match is still scheduled. A loser
  * who has withdrawn gives its opponent a walkover once both are there.
  */
-async function placeSemiLoser(m: SemiRow, winnerId: string): Promise<void> {
+async function placeSemiLoser(m: SemiRow, winnerId: string, strict = false): Promise<void> {
   if (!m.next_match_id) return;
-  const { data: final } = await supabase
-    .from('matches').select('id, next_match_id, third_place').eq('id', m.next_match_id).maybeSingle();
+  const final = await drawRead(strict, supabase
+    .from('matches').select('id, next_match_id, third_place').eq('id', m.next_match_id).maybeSingle(), 'the next match');
   if (!final || final.next_match_id || (final as { third_place?: boolean }).third_place) return;
   const tps = await allRows(() => supabase
     .from('matches').select('id, status, team_a_id, team_b_id, team_a_name, team_b_name, third_place')
@@ -5541,12 +5672,12 @@ async function placeSemiLoser(m: SemiRow, winnerId: string): Promise<void> {
   const current = tp[`team_${slot}_id`] ?? null;
   if (current === loserId && (loserId || tp[`team_${slot}_name`] === 'BYE')) return;
   if (current && tp.status !== 'scheduled') return; // started: frozen, as SC-87
-  await supabase.from('matches').update({ [`team_${slot}_id`]: loserId, [`team_${slot}_name`]: loserName ?? 'Loser' }).eq('id', tp.id);
+  await drawWrite(strict, supabase.from('matches').update({ [`team_${slot}_id`]: loserId, [`team_${slot}_name`]: loserName ?? 'Loser' }).eq('id', tp.id), 'A place in the third-place match');
   const otherId = (tp[`team_${oth}_id`] ?? null) as string | null;
   const otherBye = !otherId && tp[`team_${oth}_name`] === 'BYE';
   // One side a bye → the other takes third without playing.
-  if (loserId && otherBye) { await resolveMatchWinner(tp.id, loserId); return; }
-  if (!loserId && otherId) { await resolveMatchWinner(tp.id, otherId); return; }
+  if (loserId && otherBye) { await resolveMatchWinner(tp.id, loserId, strict); return; }
+  if (!loserId && otherId) { await resolveMatchWinner(tp.id, otherId, strict); return; }
   if (!loserId || !otherId) return;
   // A withdrawn team can't play for third: its opponent takes it by walkover.
   const { data: gone } = await supabase
@@ -5856,33 +5987,58 @@ export async function maybeSeedKnockout(
     : crossed;
 
   if (opts.plan) return ko1.map((k, i) => ({ id: k.id as string, a: round1[i]?.a ?? null, b: round1[i]?.b ?? null }));
-  // Board audit round 2 (the S1 class): a seeded slot is this draw's claim ("already seeded" above). Every slot is written
-  // first; one that isn't saved puts the slots written so far back as they were (their place names), so the next result
-  // seeds the knockout whole — never part-seeded and read as done. The byes go through once every slot is in.
-  const written: typeof ko1 = [];
-  for (let m = 0; m < ko1.length; m++) {
-    const mu = round1[m] ?? { a: null, b: null };
-    const { error: slotErr } = await supabase
-      .from('matches')
-      .update({
-        team_a_id: mu.a?.id ?? null,
-        team_b_id: mu.b?.id ?? null,
-        team_a_name: mu.a?.name ?? (mu.b ? 'BYE' : 'TBD'),
-        team_b_name: mu.b?.name ?? (mu.a ? 'BYE' : 'TBD'),
-      })
-      .eq('id', ko1[m].id);
-    if (slotErr) {
-      for (const k of written) await supabase.from('matches').update({ team_a_id: null, team_b_id: null, team_a_name: k.team_a_name ?? 'TBD', team_b_name: k.team_b_name ?? 'TBD' }).eq('id', k.id);
-      await drawNotSavedNotice(tournamentId, 'The knockout'); // decision 2: said plainly, with the retry
-      throw new Error(`The knockout wasn\u2019t seeded (${slotErr.message}); put back to be seeded again.`);
+  // Board audit round 2 (the S1 class): a seeded slot is this draw's claim ("already seeded" above). Closing check B1
+  // (18 Dec 2026, decision 2): the seeding is all or nothing — its slots AND its byes (each moved on with every read and
+  // write checked, then the knockout read back). Anything that fails puts the whole knockout back as it was before this
+  // seeding (its place names; no bye decided), the organisers are told, and the next result or the hourly sweep seeds it
+  // whole — never part-seeded, never a bye left behind and read as done.
+  const before = await allRows<KoSnap>(() => supabase.from('matches').select(KO_SNAP_COLS).eq('tournament_id', tournamentId).is('group_label', null));
+  try {
+    for (let m = 0; m < ko1.length; m++) {
+      const mu = round1[m] ?? { a: null, b: null };
+      await drawWrite(true, supabase
+        .from('matches')
+        .update({
+          team_a_id: mu.a?.id ?? null,
+          team_b_id: mu.b?.id ?? null,
+          team_a_name: mu.a?.name ?? (mu.b ? 'BYE' : 'TBD'),
+          team_b_name: mu.b?.name ?? (mu.a ? 'BYE' : 'TBD'),
+        })
+        .eq('id', ko1[m].id), 'A knockout place');
     }
-    written.push(ko1[m]);
-  }
-  for (let m = 0; m < ko1.length; m++) {
-    const mu = round1[m] ?? { a: null, b: null };
-    if (!!mu.a?.id !== !!mu.b?.id) await resolveMatchWinner(ko1[m].id, (mu.a?.id ?? mu.b?.id) as string);
+    for (let m = 0; m < ko1.length; m++) {
+      const mu = round1[m] ?? { a: null, b: null };
+      if (!!mu.a?.id !== !!mu.b?.id) await resolveMatchWinner(ko1[m].id, (mu.a?.id ?? mu.b?.id) as string, true);
+    }
+    await assertDrawByesSettled(tournamentId, (q) => q.is('group_label', null));
+  } catch (e) {
+    const back = await putKnockoutBack(tournamentId, before);
+    await drawNotSavedNotice(tournamentId, 'The knockout'); // decision 2: said plainly, with the retry
+    throw new Error(`The knockout wasn\u2019t seeded (${e instanceof Error ? e.message : String(e)}); ${back ? 'put back to be seeded again' : 'not all put back just now (the hourly sweep finishes it)'}.`);
   }
   return null;
+}
+
+/** Closing check B1 · the knockout's rows as they stood before a seeding (what a failed seeding puts back). */
+type KoSnap = { id: string; status: string; team_a_id: string | null; team_b_id: string | null; team_a_name: string | null; team_b_name: string | null; winner_team_id: string | null };
+const KO_SNAP_COLS = 'id, status, team_a_id, team_b_id, team_a_name, team_b_name, winner_team_id';
+/** Each knockout row a failed seeding changed, back as it was. true when every one landed (each write checked). */
+async function putKnockoutBack(tournamentId: string, before: KoSnap[]): Promise<boolean> {
+  try {
+    const now = new Map((await allRows<KoSnap>(() => supabase.from('matches').select(KO_SNAP_COLS).eq('tournament_id', tournamentId).is('group_label', null))).map((r) => [r.id, r]));
+    let ok = true;
+    for (const b of before) {
+      const n = now.get(b.id);
+      if (!n || (['status', 'team_a_id', 'team_b_id', 'team_a_name', 'team_b_name', 'winner_team_id'] as const).every((k) => n[k] === b[k])) continue;
+      const { error } = await supabase.from('matches').update({ status: b.status, team_a_id: b.team_a_id, team_b_id: b.team_b_id, team_a_name: b.team_a_name, team_b_name: b.team_b_name, winner_team_id: b.winner_team_id }).eq('id', b.id);
+      if (error) ok = false;
+    }
+    if (!ok) console.error('[draw] a failed knockout seeding not all put back', tournamentId); // eslint-disable-line no-console
+    return ok;
+  } catch (e) {
+    console.error('[draw] a failed knockout seeding not put back', tournamentId, e instanceof Error ? e.message : e); // eslint-disable-line no-console
+    return false;
+  }
 }
 
 /**
@@ -5921,23 +6077,47 @@ export async function knockoutChangeFor(tournamentId: string, override?: Map<str
 
 /** P2C-24 · re-fill the changed first-round matches (a bye's moved team taken back first); both sides are told. */
 export async function applyKnockoutChange(tournamentId: string, change: { plan: KoPlan | null; changed: string[] }, actorId: string | null = null, cause = 'a group result changed'): Promise<void> {
+  // Closing check B1 (the class: a follow-on write's error ignored): the re-fill is all or nothing — each write checked, a
+  // bye moved on with every step checked; anything that fails puts the knockout back as it was and says so (throws)
+  const before = change.changed.length ? await allRows<KoSnap>(() => supabase.from('matches').select(KO_SNAP_COLS).eq('tournament_id', tournamentId).is('group_label', null)) : [];
+  try {
+    await applyKnockoutChangeRows(tournamentId, change);
+  } catch (e) {
+    const back = await putKnockoutBack(tournamentId, before);
+    if (back && e instanceof ReadFailed) throw e; // a failed read, all put back: its route answers 503 READ_FAILED as before
+    throw new Error(`The knockout wasn\u2019t changed (${e instanceof Error ? e.message : String(e)})${back ? '' : '; not all put back just now'}.`);
+  }
+  await tellKnockoutChange(tournamentId, change, before, actorId, cause);
+}
+
+async function applyKnockoutChangeRows(tournamentId: string, change: { plan: KoPlan | null; changed: string[] }): Promise<void> {
   for (const id of change.changed) {
     const k = await mustRead(supabase.from('matches').select('id, team_a_id, team_b_id, team_a_name, team_b_name, status, winner_team_id, next_match_id, next_slot').eq('id', id).maybeSingle(), 'the knockout match');
     if (!k) continue;
-    const was = [k.team_a_id, k.team_b_id].filter(Boolean) as string[];
     // a bye that moved its team on: take it back out of the next round (that match hasn't started — checked)
     if (!!k.team_a_id !== !!k.team_b_id && k.next_match_id && k.winner_team_id) {
       const col = k.next_slot === 'A' ? 'team_a' : 'team_b';
-      await supabase.from('matches').update({ [`${col}_id`]: null, [`${col}_name`]: 'TBD' }).eq('id', k.next_match_id).eq(`${col}_id`, k.winner_team_id).eq('status', 'scheduled');
+      await drawWrite(true, supabase.from('matches').update({ [`${col}_id`]: null, [`${col}_name`]: 'TBD' }).eq('id', k.next_match_id).eq(`${col}_id`, k.winner_team_id).eq('status', 'scheduled'), 'The bye\u2019s team, out of the next round,');
     }
     const p = change.plan?.find((x) => x.id === id);
     const a = p?.a ?? null; const b = p?.b ?? null;
-    await supabase.from('matches').update({
+    await drawWrite(true, supabase.from('matches').update({
       team_a_id: a?.id ?? null, team_b_id: b?.id ?? null,
       team_a_name: a?.name ?? (b ? 'BYE' : 'TBD'), team_b_name: b?.name ?? (a ? 'BYE' : 'TBD'),
       status: 'scheduled', winner_team_id: null, score_summary: {}, result_type: null,
-    }).eq('id', id);
-    if (!!a?.id !== !!b?.id) await resolveMatchWinner(id, (a?.id ?? b?.id) as string);
+    }).eq('id', id), 'A knockout match\u2019s new teams');
+    if (!!a?.id !== !!b?.id) await resolveMatchWinner(id, (a?.id ?? b?.id) as string, true);
+  }
+}
+
+/** P2C-24 · audit A7: each knockout match whose teams changed is logged, and both sides are told (after the change stands). */
+async function tellKnockoutChange(tournamentId: string, change: { plan: KoPlan | null; changed: string[] }, before: KoSnap[], actorId: string | null, cause: string): Promise<void> {
+  for (const id of change.changed) {
+    const k = before.find((x) => x.id === id);
+    if (!k) continue;
+    const was = [k.team_a_id, k.team_b_id].filter(Boolean) as string[];
+    const p = change.plan?.find((x) => x.id === id);
+    const a = p?.a ?? null; const b = p?.b ?? null;
     // audit A7 (P2C-8 B): the knockout fixture's teams changed — a fixture change everyone sees
     // (the cause in its own field, not as a quoted reason — it isn't the organiser's words; nothing logged if the names stand)
     const was2 = { team_a_name: (k as { team_a_name?: string | null }).team_a_name ?? null, team_b_name: (k as { team_b_name?: string | null }).team_b_name ?? null };
@@ -6158,11 +6338,13 @@ function applyScheduleToRows(
  * Add team. Every early return after the claim releases it.
  */
 async function releaseFixtureClaim(tournamentId: string): Promise<void> {
-  await supabase.from('tournaments').update({ fixtures_generated: false }).eq('id', tournamentId);
+  // Closing check B1 (the class: a follow-on write's error ignored): the take-back is checked too — one that didn't land
+  // throws, so the draw answers "couldn't all be taken back" (partial), never "nothing changed"
+  await drawWrite(true, supabase.from('tournaments').update({ fixtures_generated: false }).eq('id', tournamentId), 'The draw\u2019s claim, given back,');
   // BD-7 review SF-2: a random / rating draw writes its order as seeds before the fixtures — a draw that fails takes them back
-  const { data: t } = await supabase.from('tournaments').select('settings').eq('id', tournamentId).maybeSingle();
+  const t = await mustRead(supabase.from('tournaments').select('settings').eq('id', tournamentId).maybeSingle(), 'the draw\u2019s settings');
   const seeding = settingsOf(t as { settings?: unknown }).seeding;
-  if (seeding === 'random' || seeding === 'rating') await supabase.from('tournament_entries').update({ seed: null }).eq('tournament_id', tournamentId);
+  if (seeding === 'random' || seeding === 'rating') await drawWrite(true, supabase.from('tournament_entries').update({ seed: null }).eq('tournament_id', tournamentId), 'The seeds, taken back,');
 }
 
 export async function generateFixtures(req: Request, res: Response) {
@@ -6325,7 +6507,7 @@ export async function generateFixtures(req: Request, res: Response) {
     // made can be seen (and explained) after the draw.
     if (seeding === 'random' || seeding === 'rating') { // BD-7: a rating order is written down as seeds too
       for (let i = 0; i < entries.length; i++) {
-        await supabase.from('tournament_entries').update({ seed: i + 1 }).eq('id', entries[i]!.id);
+        await drawWrite(true, supabase.from('tournament_entries').update({ seed: i + 1 }).eq('id', entries[i]!.id), 'A seed of the draw'); // closing check B1 (class)
       }
     }
 
@@ -6386,22 +6568,17 @@ export async function generateFixtures(req: Request, res: Response) {
       if (!sched.ok) { await releaseFixtureClaim(id); return res.status(400).json({ error: sched.error, code: 'SCHEDULE_CAPACITY' }); }
       const slotFor = (r: number, m: number): SlotAssign | undefined => sched.assignments.get(keyOf(r, m));
       // Stage 11 · PB4: double elimination — a back draw, the final and a reset beside the main draw.
-      const { byeMatchIds } = doubleElim ? await insertDoubleElim(base, round1, slotFor, deByes) : await insertSingleElim(base, round1, slotFor, thirdPlace, qualRounds);
-      for (const byeId of byeMatchIds) {
-        const { data: bm } = await supabase
-          .from('matches')
-          .select('team_a_id, team_b_id')
-          .eq('id', byeId)
-          .maybeSingle();
-        const winnerId = bm?.team_a_id ?? bm?.team_b_id;
-        if (winnerId) await resolveMatchWinner(byeId, winnerId);
-      }
+      const { byeMatchIds, byeWinner } = doubleElim ? await insertDoubleElim(base, round1, slotFor, deByes) : await insertSingleElim(base, round1, slotFor, thirdPlace, qualRounds);
+      // Closing check B1 (decision 2): each bye moved on with every read and write checked (its player is known from the
+      // draw — no read), then the draw read back; a bye left behind throws and the catch below takes the draw back out
+      for (const byeId of byeMatchIds) await resolveMatchWinner(byeId, byeWinner[byeId]!, true);
+      await assertDrawByesSettled(id, (q) => q);
       // F-52: drawing the fixtures is preparation, not a start whistle. This goes
       // live only if the start date has arrived; otherwise the hourly sweep
       // (sweepTournamentsDue) flips it on the day.
-      await supabase.from('tournaments')
+      await drawWrite(true, supabase.from('tournaments')
         .update({ status: statusAfterFixtures(tournament.start_date as string | null) })
-        .eq('id', id);
+        .eq('id', id), 'The draw\u2019s status');
       const { count } = await supabase
         .from('matches')
         .select('id', { count: 'exact', head: true })
@@ -6413,8 +6590,9 @@ export async function generateFixtures(req: Request, res: Response) {
 
     // Stage 9 · T16: a ladder's first order (positions 1…N, the draw's order); no matches until a challenge.
     if (format === 'ladder') {
-      for (let i = 0; i < entries.length; i++) await supabase.from('tournament_entries').update({ seed: i + 1 }).eq('id', entries[i]!.id);
-      await supabase.from('tournaments').update({ status: statusAfterFixtures(tournament.start_date as string | null) }).eq('id', id);
+      // closing check B1 (class): each place and the status checked — a ladder with no order is no ladder (taken back)
+      for (let i = 0; i < entries.length; i++) await drawWrite(true, supabase.from('tournament_entries').update({ seed: i + 1 }).eq('id', entries[i]!.id), 'A place on the ladder');
+      await drawWrite(true, supabase.from('tournaments').update({ status: statusAfterFixtures(tournament.start_date as string | null) }).eq('id', id), 'The ladder\u2019s status');
       return res.json({ success: true, matchesCreated: 0, format });
     }
     // Stage 9 · T16: a box league's first round — boxes of the size, a round robin in each.
@@ -6425,7 +6603,8 @@ export async function generateFixtures(req: Request, res: Response) {
       const sched = applyScheduleToRows(rows, schedCfg, fallbackStartIso);
       if (!sched.ok) { await releaseFixtureClaim(id); return res.status(400).json({ error: sched.error, code: 'SCHEDULE_CAPACITY' }); }
       if (rows.length) { const { error } = await supabase.from('matches').insert(rows).select('id'); if (error) throw new Error('fixture insert failed'); }
-      await writeSettings(id, (cur) => ({ ...cur, box: { ...bx, round: 1 } }), { columns: { status: statusAfterFixtures(tournament.start_date as string | null) } });
+      const boxSet = await writeSettings(id, (cur) => ({ ...cur, box: { ...bx, round: 1 } }), { columns: { status: statusAfterFixtures(tournament.start_date as string | null) } });
+      if (!boxSet.ok) throw new Error('The boxes\u2019 round wasn\u2019t saved.'); // closing check B1 (class): taken back below
       return res.json({ success: true, matchesCreated: rows.length, format });
     }
 
@@ -6455,14 +6634,17 @@ export async function generateFixtures(req: Request, res: Response) {
       // arbiter publishes it (publishSwissRound writes it as the draw would have: swissFirstRoundRows). The schedule was
       // checked above, so a draw that can't fit is still refused here.
       if (swSet?.check === true) {
-        await writeSettings(id, (cur) => ({ ...cur, swiss: { ...(swSet ?? {}), rounds, paired: 0, tpn, draft: { round: 1, pairs: r1.pairs, bye: r1.bye } } }), { columns: { status: statusAfterFixtures(tournament.start_date as string | null) } });
+        const drafted = await writeSettings(id, (cur) => ({ ...cur, swiss: { ...(swSet ?? {}), rounds, paired: 0, tpn, draft: { round: 1, pairs: r1.pairs, bye: r1.bye } } }), { columns: { status: statusAfterFixtures(tournament.start_date as string | null) } });
+        if (!drafted.ok) throw new Error('Round 1\u2019s pairings weren\u2019t saved.'); // closing check B1 (class): never "waiting" with no round
         const desk = (await swissDeskPeople(id).catch(() => [] as string[])).filter((u) => u !== userId);
         if (desk.length) await notifyUsers(desk, { type: 'tournament_updated', title: 'Round 1 pairings are ready', body: 'Check them, swap if needed, then publish.', data: { tournamentId: id } }, { actorId: userId }).catch(() => undefined);
         return res.json({ success: true, matchesCreated: 0, format, waiting_round: 1 });
       }
       const { error } = await supabase.from('matches').insert(rows).select('id');
       if (error) throw new Error('fixture insert failed');
-      await writeSettings(id, (cur) => ({ ...cur, swiss: { ...(swSet ?? {}), rounds, paired: 1, tpn } }), { columns: { status: statusAfterFixtures(tournament.start_date as string | null) } });
+      // closing check B1 (class): round 1 counts as paired, with its pairing numbers, only once this lands — else taken back
+      const pairedSet = await writeSettings(id, (cur) => ({ ...cur, swiss: { ...(swSet ?? {}), rounds, paired: 1, tpn } }), { columns: { status: statusAfterFixtures(tournament.start_date as string | null) } });
+      if (!pairedSet.ok) throw new Error('Round 1 wasn\u2019t marked paired.');
       // Stage 12 follow-up: requests still waiting for round 1 can't be met now.
       await declineStaleByeRequests(id, 1).catch(() => 0);
       return res.json({ success: true, matchesCreated: rows.length, format });
@@ -6513,10 +6695,10 @@ export async function generateFixtures(req: Request, res: Response) {
       }
       // F-52: drawing the fixtures is preparation, not a start whistle. This goes
       // live only if the start date has arrived; otherwise the hourly sweep
-      // (sweepTournamentsDue) flips it on the day.
-      await supabase.from('tournaments')
+      // (sweepTournamentsDue) flips it on the day. Closing check B1 (class): checked — taken back when it doesn't land.
+      await drawWrite(true, supabase.from('tournaments')
         .update({ status: statusAfterFixtures(tournament.start_date as string | null) })
-        .eq('id', id);
+        .eq('id', id), 'The draw\u2019s status');
       return res.json({ success: true, matchesCreated: matchRows.length, format });
     }
 
@@ -6547,7 +6729,8 @@ export async function generateFixtures(req: Request, res: Response) {
       for (let g = 0; g < groups.length; g++) {
         const label = plan.groups[g]!.label;
         for (const t of groups[g]) {
-          await supabase.from('tournament_entries').update({ group_label: label }).eq('tournament_id', id).eq('team_id', t.id);
+          // closing check B1 (class): a team's group is the draw — never games drawn with a team in no group (taken back)
+          await drawWrite(true, supabase.from('tournament_entries').update({ group_label: label }).eq('tournament_id', id).eq('team_id', t.id), 'A team\u2019s group');
         }
       }
       // Stage 10 · TT7: each group in seeded order (the top seeds meet last), the
@@ -6578,7 +6761,7 @@ export async function generateFixtures(req: Request, res: Response) {
       // Stage 8: room for the best next-placed teams the organiser chose too.
       const koSize = groupsKnockoutSize(numGroups, qualsPerGroup, settingsOf(tournament as { settings?: unknown }).bestNext, directN);
       // The seeds straight through: no group; in seed order.
-      for (const tid of directIds) await supabase.from('tournament_entries').update({ group_label: null }).eq('tournament_id', id).eq('team_id', tid);
+      for (const tid of directIds) await drawWrite(true, supabase.from('tournament_entries').update({ group_label: null }).eq('tournament_id', id).eq('team_id', tid), 'A seed straight into the knockout'); // closing check B1 (class)
       const koRound1 = Array.from({ length: koSize / 2 }, () => ({ a: null as TeamSlot | null, b: null as TeamSlot | null }));
       // Schedule the group stage (round 0) AND the KO bracket (rounds 1..R)
       // together so the group stage entirely precedes the knockout in time.
@@ -6616,10 +6799,10 @@ export async function generateFixtures(req: Request, res: Response) {
 
       // F-52: drawing the fixtures is preparation, not a start whistle. This goes
       // live only if the start date has arrived; otherwise the hourly sweep
-      // (sweepTournamentsDue) flips it on the day.
-      await supabase.from('tournaments')
+      // (sweepTournamentsDue) flips it on the day. Closing check B1 (class): checked — taken back when it doesn't land.
+      await drawWrite(true, supabase.from('tournaments')
         .update({ status: statusAfterFixtures(tournament.start_date as string | null) })
-        .eq('id', id);
+        .eq('id', id), 'The draw\u2019s status');
       const { count } = await supabase
         .from('matches')
         .select('id', { count: 'exact', head: true })
@@ -6648,8 +6831,9 @@ export async function generateFixtures(req: Request, res: Response) {
       undone = false;
       console.error('[draw] a failed draw was not fully taken back', req.params.id, undoErr instanceof Error ? undoErr.message : undoErr); // eslint-disable-line no-console
     }
-    if (e instanceof ReadFailed) return res.status(503).json({ ...READ_FAILED_BODY, code: e.code });
-    // Decision 2 (Dipak, 17 Dec 2026): a draw that failed is said plainly — nothing of it is kept — with a retry.
+    // Decision 2 (Dipak, 17 Dec 2026): a draw that failed is said plainly — nothing of it is kept — with a retry. Closing
+    // check B1: after the claim that holds for a failed read too (a bye's next match unread): the draw was taken back.
+    if (!drawnHere && e instanceof ReadFailed) return res.status(503).json({ ...READ_FAILED_BODY, code: e.code });
     if (drawnHere) {
       console.error('[draw] not saved', req.params.id, e instanceof Error ? e.message : e); // eslint-disable-line no-console -- why, for the logs
       return res.status(503).json(undone
@@ -6957,7 +7141,8 @@ async function writeBoxLabels(order: Array<{ entryId: string; teamId: string }>,
   const boxes = boxesOf(order, size);
   let place = 0;
   for (let b = 0; b < boxes.length; b++) {
-    for (const e of boxes[b]!) await supabase.from('tournament_entries').update({ group_label: String(b + 1), seed: ++place }).eq('id', e.entryId);
+    // closing check B1 (class): each box place checked — a round's boxes are part of it (its caller takes the round back)
+    for (const e of boxes[b]!) await drawWrite(true, supabase.from('tournament_entries').update({ group_label: String(b + 1), seed: ++place }).eq('id', e.entryId), 'A box place');
   }
 }
 
@@ -7011,10 +7196,13 @@ export async function nextBoxRound(req: Request, res: Response) {
   if (!claimed.ok) return res.status(409).json({ error: 'The next round has already started.', code: 'BOX_ROUND_STARTED' });
   // A4 sibling (board audit) · round 2 (the S1 class): anything that fails between the claim and the saved games — a
   // read, the schedule, the insert — puts the round back, so the next tap starts it (never a round with no games).
+  // closing check B1 (the class): the put-back checked (a claim left standing is put back by the hourly sweep: said so)
   const putBack = () => writeSettings(String(id), (cur) => ({ ...cur, box: { ...(cur.box ?? bx), round } }), {
     columns: { updated_at: new Date().toISOString() }, narrow: (q) => q.eq('settings->box->>round', String(round + 1)),
-  }).catch(() => undefined);
-  let placed: Array<{ entryId: string; teamId: string }>; let before: Map<string, string | null>; let made = 0; let boxCount = 0;
+  }).then((w) => w.ok, () => false);
+  let placed: Array<{ entryId: string; teamId: string }> = []; let before: Map<string, string | null>; let made = 0; let boxCount = 0; let madeIds: string[] = [];
+  /** each entry's box and place before this round moved them (put back when the round isn't saved) */
+  let placesBefore = new Map<string, { group_label: string | null; seed: number | null }>();
   try {
     const tables = await boxTables(String(id), t);
     const joiners = await allRows<{ id: string; team_id: string }>(() => supabase.from('tournament_entries').select('id, team_id, entered_at')
@@ -7022,9 +7210,10 @@ export async function nextBoxRound(req: Request, res: Response) {
     const order = nextBoxOrder(tables, bx.up, bx.down, joiners.map((j) => j.team_id));
     boxCount = boxesOf(order, bx.size).length;
     const entries = await allRows<{ id: string; team_id: string; group_label: string | null; team: { name?: string } | null }>(() => supabase
-      .from('tournament_entries').select('id, team_id, group_label, team:teams!team_id(name)').eq('tournament_id', id).eq('status', 'approved'));
+      .from('tournament_entries').select('id, team_id, group_label, seed, team:teams!team_id(name)').eq('tournament_id', id).eq('status', 'approved'));
     const byTeam = new Map(entries.map((e) => [e.team_id, e]));
     before = new Map(entries.map((e) => [e.team_id, e.group_label]));
+    placesBefore = new Map(entries.map((e) => [e.id, { group_label: e.group_label, seed: (e as { seed?: number | null }).seed ?? null }]));
     const sportSlug = normSportSlug((await getSport(t.sport_id as string))?.slug);
     const rules = fixtureRulesFor(sportSlug, t.match_rules ?? null, 'group', t.entry_kind);
     const legacy = legacyFromRules(sportSlug, rules);
@@ -7041,15 +7230,34 @@ export async function nextBoxRound(req: Request, res: Response) {
     if (!sched.ok) for (const r of rows) r.scheduled_at = new Date(`${startYmd}T00:00:00.000Z`).toISOString();
     // A4 sibling (board audit, 17 Dec 2026): a round whose games weren't written is not started (the round goes back).
     if (rows.length) {
-      const { error: insErr } = await supabase.from('matches').insert(rows).select('id');
+      const { data: ins, error: insErr } = await supabase.from('matches').insert(rows).select('id');
       if (insErr) throw new Error(insErr.message);
+      madeIds = ((ins ?? []) as Array<{ id: string }>).map((r) => r.id);
     }
     made = rows.length;
+    // the boxes move only with a round that is saved — and (closing check B1, the class) the round stands only with its
+    // boxes moved: a box place not saved takes the round's games back out and the round back
+    await writeBoxLabels(placed, bx.size);
   } catch {
-    await putBack();
+    if (madeIds.length) {
+      const d = await deleteWithReason('matches', madeIds, userId, 'box round not saved: its boxes didn\u2019t move').catch((e) => ({ error: e instanceof Error ? e.message : String(e) }));
+      if (d.error) return res.status(503).json({ error: `Round ${round + 1}’s matches are saved but the boxes didn’t all move just now. They move automatically within the hour.`, code: 'ROUND_NOT_SAVED', partial: true }); // the sweep: boxLabelsFromRound
+      // closing check B1 (the class): the box places written so far put back too (the round's games are out)
+      let placesBack = true;
+      for (const e of placed) {
+        const was = placesBefore.get(e.entryId);
+        if (!was) continue;
+        const { error: pErr } = await supabase.from('tournament_entries').update({ group_label: was.group_label, seed: was.seed }).eq('id', e.entryId);
+        if (pErr) placesBack = false;
+      }
+      if (!placesBack) {
+        await putBack();
+        return res.status(503).json({ error: `Round ${round + 1} couldn’t be started, and some players’ boxes couldn’t be put back just now. Check the boxes, then start the round again.`, code: 'ROUND_NOT_SAVED', partial: true });
+      }
+    }
+    if (!(await putBack())) return res.status(503).json({ error: `Round ${round + 1} couldn’t be started — its matches weren’t saved. It can be started again within the hour.`, code: 'ROUND_NOT_SAVED', partial: true }); // the sweep puts the round back
     return res.status(503).json({ error: `Round ${round + 1} couldn’t be started — its matches weren’t saved. Try again.`, code: 'ROUND_NOT_SAVED' });
   }
-  await writeBoxLabels(placed, bx.size); // the boxes move only with a round that is saved
   try { await fillEntryLineups(String(id)); } catch { /* best effort */ }
   // Tell whoever moved box.
   const now = await allRows<{ team_id: string; group_label: string | null }>(() => supabase.from('tournament_entries').select('team_id, group_label').eq('tournament_id', id).eq('status', 'approved')).catch(() => []); // no quantity caps

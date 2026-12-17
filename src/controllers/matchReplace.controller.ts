@@ -52,10 +52,11 @@ export async function laterMatchesFedBy(m: Row): Promise<Row[]> {
 }
 const played = (c: Row) => c.status !== 'scheduled' && c.status !== 'cancelled' && !c.voided_at;
 
-/** Point every match that fed `from` (as winner or loser) at `to`. */
-async function moveFeeders(tournamentId: string, from: string, to: string): Promise<void> {
-  await supabase.from('matches').update({ next_match_id: to }).eq('tournament_id', tournamentId).eq('next_match_id', from).neq('id', to);
-  await supabase.from('matches').update({ loser_next_match_id: to }).eq('tournament_id', tournamentId).eq('loser_next_match_id', from).neq('id', to);
+/** Point every match that fed `from` (as winner or loser) at `to`. Closing check B1 (the class): false when a write failed. */
+async function moveFeeders(tournamentId: string, from: string, to: string): Promise<boolean> {
+  const { error: a } = await supabase.from('matches').update({ next_match_id: to }).eq('tournament_id', tournamentId).eq('next_match_id', from).neq('id', to);
+  const { error: b } = await supabase.from('matches').update({ loser_next_match_id: to }).eq('tournament_id', tournamentId).eq('loser_next_match_id', from).neq('id', to);
+  return !a && !b;
 }
 
 export async function replaceVoidedMatch(req: Request, res: Response) {
@@ -94,9 +95,13 @@ export async function replaceVoidedMatch(req: Request, res: Response) {
     const row: Row = { id: newId, status: 'scheduled', created_by: userId, scheduled_at: now, is_open: false, created_at: now, updated_at: now };
     for (const k of COPY) if (k in m) row[k] = m[k];
     const { data: made, error: iErr } = await supabase.from('matches').insert(row).select('*').single();
+    // closing check B1 (the class): the claim's put-back checked — a claim left standing is said, never "try again" (the
+    // next tap would only find "already replaced" with no copy)
+    const freeClaim = async () => !(await supabase.from('matches').update({ replaced_by: null }).eq('id', id).eq('replaced_by', newId)).error;
+    const NOT_FREED = { error: 'The fixture wasn’t replaced, and it couldn’t be freed for another try just now. Restore the match, then void it again.', code: 'REPLACE_NOT_SAVED', partial: true };
     if (iErr || !made) {
       console.error('replace insert failed:', iErr?.message);
-      await supabase.from('matches').update({ replaced_by: null }).eq('id', id).eq('replaced_by', newId);
+      if (!(await freeClaim())) return res.status(503).json(NOT_FREED);
       return res.status(500).json({ error: 'The fixture wasn’t replaced. Try again.' });
     }
     // The line-ups come along (the rating and record go to the same players).
@@ -105,17 +110,29 @@ export async function replaceVoidedMatch(req: Request, res: Response) {
     const { data: parts, error: pErr } = await supabase.from('match_participants').select('*').eq('match_id', id);
     const copies = ((parts ?? []) as Row[]).map((p) => { const r: Row = { match_id: newId }; for (const k of PART_COPY) if (k in p) r[k] = p[k]; return r; });
     const cErr2 = pErr ?? (copies.length ? (await supabase.from('match_participants').insert(copies)).error : null);
+    // Closing check B1 (the class: follow-on writes after the claim): the copy stands only with its line-up, the matches
+    // that fed the voided fixture pointed at it, and its tournament live again — anything not saved takes the copy back out
+    // (feeders pointed back, line-up and copy out, the claim freed); a take-back that fails is said.
+    const takeCopyBack = async (feedersMoved: boolean): Promise<boolean> => {
+      const fb = feedersMoved ? await moveFeeders(m.tournament_id as string, newId, id) : true;
+      const dp = await deleteMatching('match_participants', (q) => q.eq('match_id', newId), userId, 'replacement not made: taken back');
+      const dm = await deleteWithReason('matches', [newId], userId, 'replacement not made: taken back');
+      return fb && !dp.error && !dm.error && (await freeClaim());
+    };
     if (cErr2) {
       console.error('replace line-up copy failed:', cErr2.message);
-      await deleteMatching('match_participants', (q) => q.eq('match_id', newId), userId, 'replacement not made: its line-up wasn’t copied');
-      await deleteWithReason('matches', [newId], userId, 'replacement not made: its line-up wasn’t copied');
-      await supabase.from('matches').update({ replaced_by: null }).eq('id', id).eq('replaced_by', newId);
+      if (!(await takeCopyBack(false))) return res.status(503).json(NOT_FREED);
       return res.status(503).json({ error: 'The fixture wasn’t replaced (its line-ups weren’t copied). Try again.', code: 'REPLACE_NOT_SAVED' });
     }
-    await moveFeeders(m.tournament_id, id, newId);
+    const fedOk = await moveFeeders(m.tournament_id, id, newId);
     // A tournament with a fixture to play is live again (the void un-crowned a finished one), so the
     // copy's result crowns and finishes it the usual way.
-    await supabase.from('tournaments').update({ status: 'live', updated_at: now }).eq('id', m.tournament_id).eq('status', 'completed');
+    const liveOk = fedOk && !(await supabase.from('tournaments').update({ status: 'live', updated_at: now }).eq('id', m.tournament_id).eq('status', 'completed')).error;
+    if (!fedOk || !liveOk) {
+      console.error('replace follow-on write failed:', fedOk ? 'the tournament status' : 'the feeding matches');
+      if (!(await takeCopyBack(true))) return res.status(503).json(NOT_FREED);
+      return res.status(503).json({ error: 'The fixture wasn’t replaced (the draw couldn’t be linked to it just now). Try again.', code: 'REPLACE_NOT_SAVED' });
+    }
     return res.json({ success: true, match: made, replaces: id });
   } catch (e) {
     if (e instanceof ReadFailed) return res.status(503).json({ ...READ_FAILED_BODY, code: e.code });
@@ -143,8 +160,20 @@ export async function undoReplacement(match: Row): Promise<{ status: number; bod
       return { status: 409, body: { error: 'The corrected fixture has been played. Void that one instead.', code: 'REPLACEMENT_PLAYED' } };
     }
   }
-  await supabase.from('matches').update({ replaced_by: null }).eq('id', match.id);
-  if (match.tournament_id) await moveFeeders(match.tournament_id, copyId, match.id);
+  // Closing check B1 (the class: follow-on writes after a claim): the restore stands only with the original freed and the
+  // earlier rounds feeding it again — else the copy is put back as it was (uncancelled, the feeders on it) and it is said
+  const freed = !(await supabase.from('matches').update({ replaced_by: null }).eq('id', match.id)).error;
+  const fed = freed && (match.tournament_id ? await moveFeeders(match.tournament_id, copyId, match.id) : true);
+  if (!freed || !fed) {
+    const back = [
+      fed || !match.tournament_id ? true : await moveFeeders(match.tournament_id, match.id, copyId),
+      !(await supabase.from('matches').update({ replaced_by: copyId }).eq('id', match.id)).error,
+      !(await supabase.from('matches').update({ status: 'scheduled', replaced_by: null }).eq('id', copyId).eq('status', 'cancelled').eq('replaced_by', match.id)).error,
+    ].every(Boolean);
+    return { status: 503, body: back
+      ? { error: 'The match wasn’t restored (the draw couldn’t be linked back to it just now), so nothing changed. Try again.', code: 'RESTORE_NOT_SAVED' }
+      : { error: 'The match wasn’t restored, and the corrected fixture couldn’t all be put back just now. Try again in a minute.', code: 'RESTORE_NOT_SAVED', partial: true } };
+  }
   return null;
 }
 

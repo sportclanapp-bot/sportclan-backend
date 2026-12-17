@@ -5099,6 +5099,11 @@ async function bracketSlotsFilledBy(matchId: string): Promise<{ played: boolean;
   return out;
 }
 
+/** Closing check B1 (the class) · the void stands but its winner is still in the next round: voiding it again finishes it. */
+const VOID_SLOTS_LEFT = { error: 'The match is voided, but its winner couldn’t be taken out of the next round just now. Void it again to finish.', code: 'VOID_NOT_FINISHED', partial: true };
+
+const RESTORE_NOT_MOVED_ON = { error: 'The match is restored, but its winner couldn’t be put into the next round just now. Restore it again to finish.', code: 'RESTORE_NOT_FINISHED', partial: true };
+
 export async function voidMatch(req: Request, res: Response) {
   const userId = req.userId;
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
@@ -5126,6 +5131,16 @@ export async function voidMatch(req: Request, res: Response) {
     // Idempotent: voiding an already-voided match is a no-op success, so a retry
     // can never double-subtract somebody's record.
     if (match.voided_at) {
+      // Closing check B1 (the class): a void whose winner wasn't taken out of the next round (that write failed — the
+      // answer said "void it again") finishes here; never for a fixture replaced since (its copy fills that place now)
+      const full = match.tournament_id ? (await mustRead(supabase.from('matches').select('*').eq('id', id).maybeSingle(), 'the match')) as { replaced_by?: string | null } | null : null;
+      if (full && !full.replaced_by && match.tournament_id) {
+        const left = await bracketSlotsFilledBy(id);
+        for (const sl of left.slots) {
+          const { error: sErr } = await supabase.from('matches').update(sl.col === 'a' ? { team_a_id: null, team_a_name: 'TBD' } : { team_b_id: null, team_b_name: 'TBD' }).eq('id', sl.id).in('status', ['scheduled', 'cancelled']);
+          if (sErr) return res.status(503).json(VOID_SLOTS_LEFT);
+        }
+      }
       return res.json({ success: true, already_voided: true, match });
     }
     // E-114 (Round 6): only a match that was played has anything to void (the
@@ -5221,9 +5236,12 @@ export async function voidMatch(req: Request, res: Response) {
     // Veteran / Winner / Champion. Silent, best-effort.
     for (const d of deltas) void revokeRecordBadgesSafe(d.user_id);
 
-    // N-R7-S26: its winner (and a back-draw / third-place loser) leaves the later round.
+    // N-R7-S26: its winner (and a back-draw / third-place loser) leaves the later round. Closing check B1 (the class): each
+    // checked — one not saved is said (the void stands; voiding it again finishes the move, above)
+    let slotsLeft = false;
     for (const sl of bracketSlots.slots) {
-      await supabase.from('matches').update(sl.col === 'a' ? { team_a_id: null, team_a_name: 'TBD' } : { team_b_id: null, team_b_name: 'TBD' }).eq('id', sl.id);
+      const { error: sErr } = await supabase.from('matches').update(sl.col === 'a' ? { team_a_id: null, team_a_name: 'TBD' } : { team_b_id: null, team_b_name: 'TBD' }).eq('id', sl.id);
+      if (sErr) slotsLeft = true;
     }
 
     // audit A7 review: the void's own line first, then the knockout fixture it changed (the history reads newest first)
@@ -5254,6 +5272,7 @@ export async function voidMatch(req: Request, res: Response) {
       }
     } catch { /* best-effort */ }
 
+    if (slotsLeft) return res.status(503).json(VOID_SLOTS_LEFT);
     return res.json({ success: true, match: updated, reversed_players: deltas.length });
   } catch (e) {
     console.error('voidMatch error:', e instanceof Error ? e.message : e);
@@ -5321,7 +5340,10 @@ export async function getCorrectionImpact(req: Request, res: Response) {
     if (!match) return res.status(404).json({ error: 'Match not found' });
     if (!match.tournament_id) return res.json({ impact: null });
     if (!(await isTournamentOrganiser(match.tournament_id, userId)) && !(await isAdminUser(userId))) return res.status(403).json({ error: 'Only an organiser can correct a result.' });
-    return res.json({ impact: await correctionImpactOf(match as never) });
+    // Closing check N1 (18 Dec 2026): with its key — the sheet's "… anyway" sends it back, so a round paired while it is
+    // open is asked about again (the other decision-1 paths take theirs from the 409)
+    const impact = await correctionImpactOf(match as never);
+    return res.json({ impact, key: impact ? impactKey(impact) : null });
   } catch (e) {
     if (e instanceof ReadFailed) return res.status(503).json(IMPACT_READ_FAILED); // board audit round 2 · R1: never "nothing later"
     return res.status(500).json({ error: 'Internal server error' });
@@ -5352,7 +5374,10 @@ export async function startCorrection(req: Request, res: Response) {
     // CH-020 (b) (Dipak, 16 Dec 2026): a Swiss game corrected after a later round is paired — the organiser sees what
     // changes and which games are affected before it is saved (the app's warning; `later_rounds_ok` = seen).
     const impact = await correctionImpactOf(match);
-    if (impact && req.body?.later_rounds_ok !== true) return res.status(409).json({ error: impact.lines.join(' '), code: 'LATER_ROUNDS_PAIRED', impact });
+    // Closing check N1 (18 Dec 2026): the warning seen is the one that stands now — a client that sends back the key it was
+    // shown (`later_rounds_key`) is asked again when a round was paired while it was reading (as laterRoundsGate asks)
+    const shownKey = typeof req.body?.later_rounds_key === 'string' ? req.body.later_rounds_key : null;
+    if (impact && (req.body?.later_rounds_ok !== true || (shownKey !== null && shownKey !== impactKey(impact)))) return res.status(409).json({ error: impact.lines.join(' '), code: 'LATER_ROUNDS_PAIRED', impact, key: impactKey(impact) });
     const events = (await allRows(() => supabase.from('match_events').select('*').eq('match_id', id), 'id')) as Array<Record<string, any>>;
     const rh = await mustRead(supabase.from('rating_history').select('*').eq('match_id', id), 'the rating rows'); // round 2: Cancel puts back what this snapshot holds
     const { data: row, error: insErr } = await supabase.from('tournament_changes').insert({
@@ -5482,6 +5507,11 @@ export async function unvoidMatch(req: Request, res: Response) {
       return res.status(403).json({ error: voidRefusal(match, 'restore') });
     }
     if (!match.voided_at) {
+      // Closing check B1 (the class): a restore whose winner wasn't moved on again (that step failed — the answer said
+      // "restore it again") finishes here: only an empty place of a next match not started is filled (idempotent)
+      if (match.tournament_id && !match.group_label && match.status === 'completed') {
+        try { await advanceTournamentWinner(id, { strict: true }); } catch { return res.status(503).json(RESTORE_NOT_MOVED_ON); }
+      }
       return res.json({ success: true, already_active: true, match });
     }
     if (match.tournament_id) {
@@ -5526,11 +5556,13 @@ export async function unvoidMatch(req: Request, res: Response) {
     for (const d of deltas) void awardBadgesSafe(d.user_id);
 
     // N-R7-S26: a restored knockout result moves its teams on again.
+    let restoreNotMoved = false;
     if (match.tournament_id) {
       const { data: link } = await supabase.from('matches').select('next_match_id, loser_next_match_id, group_label').eq('id', id).maybeSingle();
       const l = link as { next_match_id: string | null; loser_next_match_id: string | null; group_label: string | null } | null;
       if (l && !l.group_label && (l.next_match_id || l.loser_next_match_id)) {
-        try { await advanceTournamentWinner(id); } catch (e) { console.error('restore advance failed:', e instanceof Error ? e.message : e); }
+        // closing check B1 (the class): checked — the restore stands; one not moved on is said (restoring it again finishes it)
+        try { await advanceTournamentWinner(id, { strict: true }); } catch (e) { console.error('restore advance failed:', e instanceof Error ? e.message : e); restoreNotMoved = true; }
       }
     }
 
@@ -5555,6 +5587,7 @@ export async function unvoidMatch(req: Request, res: Response) {
       }
     } catch { /* best-effort */ }
 
+    if (restoreNotMoved) return res.status(503).json(RESTORE_NOT_MOVED_ON);
     return res.json({ success: true, match: updated, restored_players: deltas.length });
   } catch (e) {
     console.error('unvoidMatch error:', e instanceof Error ? e.message : e);

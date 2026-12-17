@@ -51,5 +51,5 @@ test('a restore puts the result back into the bracket', async () => {
   mockAdvance.mockClear(); const r = res();
   await unvoidMatch({ userId: 'org', params: { id: M } } as any, r);
   expect(r.statusCode).toBe(200);
-  expect(mockAdvance).toHaveBeenCalledWith(M);
+  expect(mockAdvance).toHaveBeenCalledWith(M, { strict: true }); // closing check B1 (class): the restore's move on checked
 });

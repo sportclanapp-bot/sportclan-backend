@@ -96,7 +96,7 @@ test('Restore still works while the copy is unplayed: the copy is cancelled, the
   expect(row(M).replaced_by).toBeNull();
   expect([row(cp.id).status, row(cp.id).replaced_by]).toEqual(['cancelled', M]); // kept, hidden from the bracket
   expect(row(S1).next_match_id).toBe(M);
-  expect(mockAdvance).toHaveBeenCalledWith(M);
+  expect(mockAdvance).toHaveBeenCalledWith(M, { strict: true }); // closing check B1 (class): the restore's move on checked
   expect(await replacedMatchIds(T)).toEqual(new Set([cp.id]));
 });
 

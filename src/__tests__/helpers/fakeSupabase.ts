@@ -65,7 +65,7 @@ export const fakeId = () => `00000000-0000-4000-8000-${String(++seq).padStart(12
 export function fakeDb(seed: Record<string, Row[]> = {}, opts: {
   maxRows?: number;
   /** Board audit (17 Dec 2026): a request that fails — return its error (e.g. `{ message: 'boom' }`), or null to run it. */
-  fail?: (table: string, op: 'select' | 'insert' | 'update' | 'delete', q: { cols: string | null; ins: string[] }) => { message: string; code?: string } | null;
+  fail?: (table: string, op: 'select' | 'insert' | 'update' | 'delete', q: { cols: string | null; ins: string[]; set?: any }) => { message: string; code?: string } | null;
   /** Board audit (17 Dec 2026): a plain column list in `.select('a, b')` answers those columns only (as PostgREST does). */
   selectCols?: boolean;
   /** Board audit OWN-4: rows with NO `.order()` come back in a different order each request (as Postgres may), so a
@@ -184,7 +184,8 @@ export function fakeDb(seed: Record<string, Row[]> = {}, opts: {
       return { data: head ? null : copy, error: null, ...(wantCount ? { count: total } : {}) };
     }
     function run() {
-      const failed = opts.fail?.(name, op, { cols, ins }) ?? null;
+      // closing-check fix (18 Dec 2026): an update's / insert's payload too (`set`), so a test can fail one write by what it writes
+      const failed = opts.fail?.(name, op, { cols, ins, set: op === 'update' || op === 'insert' ? payload : undefined }) ?? null;
       if (failed) return { data: null, error: failed };
       const rows = t(name);
       if (op === 'insert') {

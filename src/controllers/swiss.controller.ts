@@ -323,16 +323,36 @@ export async function swapSwissPairing(req: Request, res: Response) {
   const inRound = [...next.pairs.flatMap((p) => [p.white, p.black]), ...(next.bye ? [next.bye] : [])];
   if (!inRound.includes(a) || !inRound.includes(b)) return res.status(400).json({ error: 'Both players must be in this round’s pairings.', code: 'NOT_IN_ROUND' });
   const name = (x: string) => ctx.nameOf.get(x) ?? 'Player';
-  for (let i = 0; i < games.length; i++) {
+  // Closing check B1 (the class: follow-on writes of a pairing): the swap is all or nothing — each game's write (and its
+  // line-up cleared, and the bye) checked; one that fails puts the games swapped so far back as they were, and says so
+  // (never a round with a player on two boards).
+  const done: typeof games = [];
+  let failed = false;
+  for (let i = 0; i < games.length && !failed; i++) {
     const g = games[i]!; const p = next.pairs[i]!;
     if (g.white === p.white && g.black === p.black) continue;
-    await supabase.from('matches').update({ team_a_id: p.white, team_b_id: p.black, team_a_name: name(p.white), team_b_name: name(p.black) }).eq('id', g.row.id);
+    const { error: gErr } = await supabase.from('matches').update({ team_a_id: p.white, team_b_id: p.black, team_a_name: name(p.white), team_b_name: name(p.black) }).eq('id', g.row.id);
+    if (gErr) { failed = true; break; }
+    done.push(g);
     // The game's line-up was its old players': cleared, then filled from the new entries.
-    await deleteMatching('match_participants', (q) => q.eq('match_id', g.row.id), userId, 'Swiss pairing swapped'); // audit #25
+    const d = await deleteMatching('match_participants', (q) => q.eq('match_id', g.row.id), userId, 'Swiss pairing swapped'); // audit #25
+    if (d.error) failed = true;
   }
-  await fillEntryLineups(id);
-  if (byeRow && next.bye && byeRow.team_a_id !== next.bye) {
-    await supabase.from('matches').update({ team_a_id: next.bye, team_a_name: name(next.bye), winner_team_id: next.bye, score_summary: { ...byeRow.score_summary, result: `${name(next.bye)} has a bye (a win)` } }).eq('id', byeRow.id);
+  if (!failed) await fillEntryLineups(id);
+  if (!failed && byeRow && next.bye && byeRow.team_a_id !== next.bye) {
+    const { error: bErr } = await supabase.from('matches').update({ team_a_id: next.bye, team_a_name: name(next.bye), winner_team_id: next.bye, score_summary: { ...byeRow.score_summary, result: `${name(next.bye)} has a bye (a win)` } }).eq('id', byeRow.id);
+    if (bErr) failed = true;
+  }
+  if (failed) {
+    let back = true;
+    for (const g of done) {
+      const { error: uErr } = await supabase.from('matches').update({ team_a_id: g.white, team_b_id: g.black, team_a_name: name(g.white), team_b_name: name(g.black) }).eq('id', g.row.id);
+      if (uErr) back = false;
+    }
+    await fillEntryLineups(id).catch(() => { back = false; });
+    return res.status(503).json(back
+      ? { error: 'The swap wasn’t saved, so the pairings are as they were. Try again.', code: 'SWAP_NOT_SAVED' }
+      : { error: 'The swap wasn’t saved, and the boards couldn’t all be put back just now. Check this round’s pairings, then swap again.', code: 'SWAP_NOT_SAVED', partial: true });
   }
   return res.json({ ok: true, warnings: warningsFor(ctx, r, next.pairs) });
 }
@@ -397,9 +417,14 @@ export async function publishSwissRound(req: Request, res: Response) {
       ? (first.rows.length ? (await supabase.from('matches').insert(first.rows).select('id')).error == null : true)
       : await swissInsertRound(ctx, draft.round, { ...extras, round: { pairs: draft.pairs, bye: draft.bye } });
     if (!written) {
-      await writeSettings(id, (cur) => ({ ...cur, swiss: { ...rest, paired: ctx.sw.paired ?? 0, draft } }), {
+      // closing check B1 (the class): the put-back checked — "still waiting here" only when it landed (else a later round
+      // comes back to the desk with the hourly sweep, sweepStalledDraws; round 1 is drawn again)
+      const back = await writeSettings(id, (cur) => ({ ...cur, swiss: { ...rest, paired: ctx.sw.paired ?? 0, draft } }), {
         columns: { updated_at: new Date().toISOString() }, narrow: (q) => q.eq('settings->swiss->>paired', String(draft.round)),
-      }).catch(() => undefined);
+      }).then((w) => w.ok, () => false);
+      if (!back) return res.status(503).json({ error: draft.round === 1
+        ? 'Round 1 couldn’t be published — its games weren’t saved, and it couldn’t be put back on this desk just now. Make the draw again.'
+        : `Round ${draft.round} couldn’t be published — its games weren’t saved. It comes back to this desk to check within the hour.`, code: 'PUBLISH_FAILED', partial: true });
       return res.status(503).json({ error: `Round ${draft.round} couldn’t be published — its games weren’t saved. It is still waiting here; try again.`, code: 'PUBLISH_FAILED' });
     }
     if (first?.ok) await declineStaleByeRequests(id, 1).catch(() => 0); // requests still waiting for round 1 can't be met now

@@ -111,6 +111,12 @@ export async function decideMatch(req: Request, res: Response) {
     // row, in a match that isn't ranked (a ranked singles decision keeps what it stored before).
     const typedCasual = (s: 'A' | 'B') => !m.is_ranked && !(s === 'A' ? m.team_a_id : m.team_b_id);
     let update: Record<string, unknown>;
+    // Closing check B1 (the class: follow-on writes of a decision): the replay's slots taken back in the next round are
+    // checked, and put back if the decision itself isn't saved — never a winner gone from the next round with the match
+    // still decided
+    const slotsCleared: Array<{ id: string; back: Record<string, unknown> }> = [];
+    const putSlotsBack = async () => { let ok = true; for (const x of slotsCleared) { const { error: bErr } = await supabase.from('matches').update(x.back).eq('id', x.id); if (bErr) ok = false; } return ok; };
+    const NOT_SAVED = { error: 'Couldn’t save the decision. Try again.', code: 'DECISION_NOT_SAVED' };
 
     if (body.decision === 'replay') {
       if (m.status === 'scheduled') return res.status(409).json({ error: 'This match hasn’t been played yet.', code: 'NOT_STARTED' });
@@ -139,11 +145,20 @@ export async function decideMatch(req: Request, res: Response) {
         const lc = m.loser_next_match_id && m.loser_next_slot ? await mustRead(supabase.from('matches').select('id, status').eq('id', m.loser_next_match_id).maybeSingle(), 'the losers\u2019 next match') : null;
         const l = lc as { id: string; status: string } | null;
         if ((c && c.status !== 'scheduled') || (l && l.status !== 'scheduled')) return res.status(409).json({ error: 'The next round has already started — it can’t be replayed now.', code: 'NEXT_ROUND_STARTED' });
+        const winName = m.winner_team_id === m.team_a_id ? m.team_a_name : m.team_b_name;
+        const loserId = m.winner_team_id === m.team_a_id ? m.team_b_id : m.team_a_id;
+        const loserName = m.winner_team_id === m.team_a_id ? m.team_b_name : m.team_a_name;
         if (c) {
           const slotA = m.next_slot === 'A' || (m.next_slot == null && c.team_a_id === m.winner_team_id);
-          await supabase.from('matches').update(slotA ? { team_a_id: null, team_a_name: 'TBD' } : { team_b_id: null, team_b_name: 'TBD' }).eq('id', c.id);
+          const { error: cErr } = await supabase.from('matches').update(slotA ? { team_a_id: null, team_a_name: 'TBD' } : { team_b_id: null, team_b_name: 'TBD' }).eq('id', c.id);
+          if (cErr) return res.status(503).json(NOT_SAVED);
+          slotsCleared.push({ id: c.id, back: slotA ? { team_a_id: m.winner_team_id, team_a_name: winName ?? null } : { team_b_id: m.winner_team_id, team_b_name: winName ?? null } });
         }
-        if (l) await supabase.from('matches').update(m.loser_next_slot === 'A' ? { team_a_id: null, team_a_name: 'TBD' } : { team_b_id: null, team_b_name: 'TBD' }).eq('id', l.id).eq('status', 'scheduled');
+        if (l) {
+          const { error: lErr } = await supabase.from('matches').update(m.loser_next_slot === 'A' ? { team_a_id: null, team_a_name: 'TBD' } : { team_b_id: null, team_b_name: 'TBD' }).eq('id', l.id).eq('status', 'scheduled');
+          if (lErr) return res.status(503).json((await putSlotsBack()) ? NOT_SAVED : { ...NOT_SAVED, error: 'The decision wasn’t saved, and the next round couldn’t be put back just now. Check the next round, then decide again.', partial: true });
+          slotsCleared.push({ id: l.id, back: m.loser_next_slot === 'A' ? { team_a_id: loserId, team_a_name: loserName ?? null } : { team_b_id: loserId, team_b_name: loserName ?? null } });
+        }
       }
     } else if (body.decision === 'stands') {
       const sc = scoreNow(ss);
@@ -201,7 +216,10 @@ export async function decideMatch(req: Request, res: Response) {
       }
     }
     const { data: updated, error } = await supabase.from('matches').update({ ...update, updated_at: now }).eq('id', id).select('*').single();
-    if (error) return res.status(500).json({ error: 'Couldn’t save the decision.' });
+    if (error) {
+      if (slotsCleared.length && !(await putSlotsBack())) return res.status(503).json({ ...NOT_SAVED, error: 'The decision wasn’t saved, and the next round couldn’t be put back just now. Check the next round, then decide again.', partial: true });
+      return res.status(500).json({ error: 'Couldn’t save the decision.' });
+    }
     // N-R7-S174 (SIDE-B18-1): a LIVE match sent to 'Replay the rest' stopped here as if abandoned, with no
     // abandon line in its log — the app's clock (N-R7-706/708) stops only at that line, so the replay counted
     // the time it stood. The line, with the decision's reason, as the pad's Abandon writes it.

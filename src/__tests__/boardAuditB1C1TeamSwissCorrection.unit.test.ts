@@ -36,7 +36,7 @@ const later = [g('m2', 1, 1, 'netkings', 'lobbers', 'completed'), g('m3', 2, 0, 
 const swissT = (entry_kind: string) => ({ format: 'swiss', entry_kind, settings: { v: 1, swiss: { rounds: 4, paired: 2 } }, tiebreaker_rules: ['buchholz'] });
 
 describe('the warning in the event’s own words', () => {
-  test.each(['badminton', 'tennis', 'tabletennis', 'pickleball'])('%s team Swiss: ties, teams', (sport) => {
+  test.each(['badminton', 'tennis', 'table-tennis', 'tabletennis', 'pickleball'])('%s team Swiss: ties, teams', (sport) => {
     const x = correctionImpact(r1, swissT('team'), sport, [r1, ...later], (id) => id)!;
     expect(x.lines[0]).toBe('Round 2 is already paired, using this tie’s old result. Those pairings stay as they are — they are not paired again.');
     expect(x.lines[x.lines.length - 1]).toBe('Ties affected: Round 2 · Tie 1 · SMASHERS v NETKINGS (in play); Round 2 · Tie 2 · LOBBERS v DROPSHOTS (not started).');
@@ -69,7 +69,7 @@ describe('the warning in the event’s own words', () => {
 });
 
 describe('B1 · the server refuses a racket team-Swiss correction until the warning is seen', () => {
-  test.each(['badminton', 'tennis', 'tabletennis', 'pickleball'])('%s: 409 LATER_ROUNDS_PAIRED in its words; with later_rounds_ok it opens and keeps the warning', async (sport) => {
+  test.each(['badminton', 'tennis', 'table-tennis', 'tabletennis', 'pickleball'])('%s: 409 LATER_ROUNDS_PAIRED in its words; with later_rounds_ok it opens and keeps the warning', async (sport) => {
     mockSport = sport;
     db = fakeDb({
       tournaments: [{ id: T, name: 'Club Cup', sport_id: 's', created_by: ORG, ...swissT('team') }],

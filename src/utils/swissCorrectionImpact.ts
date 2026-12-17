@@ -14,6 +14,7 @@ import { supabase } from './supabase';
 import { allRows } from './selectAll';
 import { settingsOf, tiebreakLabel, tiebreakToken } from './tournamentSettings';
 import { sportSlugOf } from './sportSlug';
+import { normSportSlug } from './sportCache';
 
 export type ImpactMatch = {
   id: string; round: number | null; match_no?: number | null; bracket?: string | null; status?: string | null;
@@ -47,7 +48,8 @@ const RACKET_TIES = ['badminton', 'tennis', 'tabletennis', 'pickleball'];
  */
 export function impactWords(sport: string | null, entryKind: string | null | undefined): { unit: string; game: string; games: string; side: string; sides: string } {
   if (entryKind === 'team') {
-    return RACKET_TIES.includes(sport ?? '') ? { unit: 'Tie', game: 'tie', games: 'ties', side: 'team', sides: 'teams' } : { unit: 'Match', game: 'match', games: 'matches', side: 'team', sides: 'teams' };
+    // the stored slug is 'table-tennis' (found by the B1 kit, 17 Dec 2026): compared normalised
+    return RACKET_TIES.includes(normSportSlug(sport)) ? { unit: 'Tie', game: 'tie', games: 'ties', side: 'team', sides: 'teams' } : { unit: 'Match', game: 'match', games: 'matches', side: 'team', sides: 'teams' };
   }
   if (entryKind === 'doubles') return { unit: 'Board', game: 'game', games: 'games', side: 'pair', sides: 'pairs' };
   return { unit: 'Board', game: 'game', games: 'games', side: 'player', sides: 'players' };

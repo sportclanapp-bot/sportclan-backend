@@ -76,14 +76,40 @@ export async function sweepTournamentsDue(): Promise<{ started: number }> {
  */
 export async function sweepStalledDraws(): Promise<{ retried: number }> {
   const rows = await allRows(() => supabase.from('tournaments').select('id, format, settings, status, fixtures_generated')
-    .in('status', ['upcoming', 'live']).eq('fixtures_generated', true).in('format', ['swiss', 'league', 'round_robin', 'groups_knockout', 'knockout']).order('id'));
+    .in('status', ['upcoming', 'live']).eq('fixtures_generated', true).in('format', ['swiss', 'league', 'round_robin', 'groups_knockout', 'knockout', 'box']).order('id'));
   let retried = 0;
   for (const t of rows as Array<{ id: string; format: string; settings: unknown }>) {
     try {
       const st = settingsOf(t);
+      // Decision 2 (Dipak, 17 Dec 2026) · a draw interrupted between its games and its byes (a restart mid-draw): a
+      // first-round bye still waiting is moved on now (every knockout: a draw, a Swiss's, the groups' once seeded).
+      if (t.format === 'knockout' || t.format === 'groups_knockout' || t.format === 'swiss') retried += await resolveWaitingByes(t.id, t.format);
+      if (t.format === 'box') {
+        // a round claimed (box.round) whose games were never written — put back, so the next tap starts it
+        const round = st.box?.round ?? 1;
+        if (round < 2) continue;
+        const games = await mustCount(supabase.from('matches').select('id', { count: 'exact', head: true }).eq('tournament_id', t.id).eq('round', round), 'the round\u2019s games');
+        if (games > 0) { retried += await boxLabelsFromRound(t.id, round); continue; }
+        const back = await writeSettings(t.id, (cur) => (cur.box?.round === round ? { ...cur, box: { ...cur.box, round: round - 1 } } : null), { columns: { updated_at: new Date().toISOString() }, narrow: (q) => q.eq('settings->box->>round', String(round)) });
+        if (back.ok) retried += 1;
+        continue;
+      }
       if (t.format === 'swiss') {
         const sw = st.swiss;
         if (!sw || sw.draft) continue;
+        // Decision 2: a round claimed ("paired") whose games were never written (a restart between the two) — put back,
+        // so it is paired again (never skipped: the next pairing would have taken the round after it)
+        const pairedNow = sw.paired ?? 1;
+        if (pairedNow >= 2) {
+          const games = await mustCount(supabase.from('matches').select('id', { count: 'exact', head: true }).eq('tournament_id', t.id).is('bracket', null).eq('round', pairedNow), 'the round\u2019s games');
+          if (games === 0) {
+            const back = await writeSettings(t.id, (cur) => (cur.swiss && (cur.swiss.paired ?? 1) === pairedNow && !cur.swiss.draft ? { ...cur, swiss: { ...cur.swiss, paired: pairedNow - 1 } } : null), {
+              columns: { updated_at: new Date().toISOString() }, narrow: (q) => q.eq('settings->swiss->>paired', String(pairedNow)).is('settings->swiss->draft', null),
+            });
+            if (!back.ok) continue;
+            sw.paired = pairedNow - 1;
+          }
+        }
         const koDue = (sw.knockout ?? 0) >= 2 && (sw.paired ?? 0) >= sw.rounds;
         if (!((sw.paired ?? 0) < sw.rounds || koDue)) continue;
         if (sw.koDrawn) {
@@ -109,7 +135,7 @@ export async function sweepStalledDraws(): Promise<{ retried: number }> {
         if (open > 0) continue;
         const seeded = await mustCount(supabase.from('matches').select('id', { count: 'exact', head: true }).eq('tournament_id', t.id).is('group_label', null).is('bracket', null)
           .eq('round', 1).or('team_a_id.not.is.null,team_b_id.not.is.null'), 'the knockout');
-        if (seeded > 0) continue;
+        if (seeded > 0) { retried += await finishPartSeeding(t.id); continue; }
         await maybeSeedKnockout(t.id);
         retried += 1;
       } else if (playoffsOn(t)) {
@@ -127,6 +153,77 @@ export async function sweepStalledDraws(): Promise<{ retried: number }> {
     }
   }
   return { retried };
+}
+
+/**
+ * Decision 2 (Dipak, 17 Dec 2026) · a knockout's first-round byes that were never moved on (the draw's games were written,
+ * then the server restarted before its byes went through): each moves its player on now. Returns how many.
+ */
+async function resolveWaitingByes(tournamentId: string, format: string): Promise<number> {
+  const waiting = await allRows<{ id: string; team_a_id: string | null; team_b_id: string | null; team_a_name: string | null; team_b_name: string | null; bracket: string | null; group_label: string | null }>(() => supabase.from('matches')
+    .select('id, team_a_id, team_b_id, team_a_name, team_b_name, bracket, group_label').eq('tournament_id', tournamentId).eq('round', 1).eq('status', 'scheduled').is('voided_at', null)
+    .or('team_a_name.eq.BYE,team_b_name.eq.BYE').order('id'));
+  let n = 0;
+  for (const m of waiting) {
+    if (m.group_label) continue; // a group's game is never a bye
+    // the knockout's first round only: a Swiss's knockout ('ko'; its rounds' byes are written decided), a draw's main
+    // bracket (a double elimination's back draw moves its own byes)
+    if (format === 'swiss' ? m.bracket !== 'ko' : m.bracket != null) continue;
+    const one = m.team_a_id && !m.team_b_id && m.team_b_name === 'BYE' ? m.team_a_id : m.team_b_id && !m.team_a_id && m.team_a_name === 'BYE' ? m.team_b_id : null;
+    if (!one) continue;
+    await resolveMatchWinner(m.id, one);
+    n += 1;
+  }
+  return n;
+}
+
+/**
+ * Decision 2 · a box round whose games were written but whose boxes weren't moved (a restart between the two): each
+ * entry's box is set from the round's own games. Returns how many entries moved.
+ */
+async function boxLabelsFromRound(tournamentId: string, round: number): Promise<number> {
+  const games = await allRows<{ team_a_id: string | null; team_b_id: string | null; group_label: string | null }>(() => supabase.from('matches')
+    .select('team_a_id, team_b_id, group_label').eq('tournament_id', tournamentId).eq('round', round).is('voided_at', null).order('id'));
+  const boxOf = new Map<string, string>();
+  for (const g of games) for (const x of [g.team_a_id, g.team_b_id]) if (x && g.group_label) boxOf.set(x, g.group_label);
+  const ents = await allRows<{ id: string; team_id: string; group_label: string | null }>(() => supabase.from('tournament_entries')
+    .select('id, team_id, group_label').eq('tournament_id', tournamentId).eq('status', 'approved').order('id'));
+  let n = 0;
+  for (const e of ents) {
+    const box = boxOf.get(e.team_id);
+    if (!box || box === e.group_label) continue;
+    const { error } = await supabase.from('tournament_entries').update({ group_label: box }).eq('id', e.id);
+    if (error) throw new Error(error.message);
+    n += 1;
+  }
+  return n;
+}
+
+/**
+ * Decision 2 · a groups → knockout whose seeding was interrupted part-way (a restart between its first-round writes): the
+ * first-round matches left with no one in them are filled as the seeding plans them — only those (a seeded match is
+ * never changed here: a withdrawal since, or a corrected group result, is the walkover / P2C-24 rule's). Returns how many.
+ */
+async function finishPartSeeding(tournamentId: string): Promise<number> {
+  const ko1 = await allRows<{ id: string; team_a_id: string | null; team_b_id: string | null; status: string }>(() => supabase.from('matches')
+    .select('id, team_a_id, team_b_id, status').eq('tournament_id', tournamentId).is('group_label', null).is('bracket', null).eq('round', 1).is('voided_at', null), 'match_no');
+  const empty = ko1.filter((k) => !k.team_a_id && !k.team_b_id && k.status === 'scheduled');
+  if (!empty.length) return 0;
+  const plan = await maybeSeedKnockout(tournamentId, { plan: true });
+  if (!plan) return 0;
+  let n = 0;
+  for (const k of empty) {
+    const p = plan.find((x) => x.id === k.id);
+    if (!p || (!p.a && !p.b)) continue; // planned empty too (a double bye)
+    const { error } = await supabase.from('matches').update({
+      team_a_id: p.a?.id ?? null, team_b_id: p.b?.id ?? null,
+      team_a_name: p.a?.name ?? (p.b ? 'BYE' : 'TBD'), team_b_name: p.b?.name ?? (p.a ? 'BYE' : 'TBD'),
+    }).eq('id', k.id).is('team_a_id', null).is('team_b_id', null).eq('status', 'scheduled');
+    if (error) throw new Error(error.message);
+    if (!!p.a?.id !== !!p.b?.id) await resolveMatchWinner(k.id, (p.a?.id ?? p.b?.id) as string);
+    n += 1;
+  }
+  return n;
 }
 
 import { resolveSportId } from '../utils/sportId';
@@ -4179,6 +4276,18 @@ export function byeSlot(
   return times[0] ? { scheduled_at: times[0], ground_label: null } : undefined;
 }
 
+/**
+ * Decision 2 (Dipak, 17 Dec 2026) · a draw is all or nothing: its games are written in ONE statement — Postgres saves a
+ * multi-row insert whole or not at all, and checks the links between its rows (next match, loser's next match) at its
+ * end — so a failed or interrupted draw never leaves part of a bracket. Each game's id is made here, so the links are
+ * known before anything is written.
+ */
+async function insertDrawRows(rows: Array<Record<string, unknown>>): Promise<void> {
+  if (!rows.length) return;
+  const { error } = await supabase.from('matches').insert(rows).select('id');
+  if (error) throw new Error(error.message);
+}
+
 async function insertSingleElim(
   base: BracketBase,
   round1: Array<{ a: TeamSlot | null; b: TeamSlot | null }>,
@@ -4187,7 +4296,10 @@ async function insertSingleElim(
   maxRounds: number | null = null,
   /** Stage 11 · PB4: more columns for a main-draw match (a double elimination's loser links; the main final's link to the final). */
   rowExtra: ((round: number, matchNo: number, roundsCount: number) => Record<string, unknown>) | null = null,
+  /** Decision 2: the rows are added here (a bigger draw writes them with its own); none → written here, in one statement. */
+  collect: Array<Record<string, unknown>> | null = null,
 ): Promise<{ byeMatchIds: string[] }> {
+  const all: Array<Record<string, unknown>> = collect ?? [];
   const bracketSize = round1.length * 2;
   // Stage 9 · T7: a qualifying draw stops after its rounds; each last-round winner qualifies.
   const fullRounds = Math.max(1, Math.round(Math.log2(bracketSize)));
@@ -4215,7 +4327,10 @@ async function insertSingleElim(
       // first match (as a Swiss bye is) and has no court.
       const isBye = r === 1 && !!a?.id !== !!b?.id;
       const slot = isBye ? byeSlot(round1, slotFor) : slotFor(r, r === roundsCount && withThird ? 1 : m);
+      const rowId = randomUUID(); // decision 2: made here, so the draw is written in one statement
+      created[`${r}:${m}`] = rowId;
       rows.push({
+        id: rowId,
         sport_id: base.sport_id,
         tournament_id: base.tournament_id,
         team_a_id: a?.id ?? null,
@@ -4244,14 +4359,13 @@ async function insertSingleElim(
         ...(rowExtra ? rowExtra(r, m, roundsCount) : {}), // Stage 11 · PB4
       });
     }
-    const { data, error } = await supabase.from('matches').insert(rows).select('id, match_no');
-    if (error) throw new Error(error.message);
-    for (const d of data ?? []) created[`${r}:${d.match_no}`] = d.id as string;
+    all.push(...rows);
     // BUILD 4.12: the third-place match sits in the final's round, flagged, with
     // no next match; the semi-final losers fill it (advanceTournamentWinner).
     if (r === roundsCount && withThird) {
       const slot = slotFor(r, 0);
-      const { error: tpErr } = await supabase.from('matches').insert({
+      all.push({
+        id: randomUUID(),
         sport_id: base.sport_id,
         tournament_id: base.tournament_id,
         team_a_id: null,
@@ -4274,9 +4388,9 @@ async function insertSingleElim(
         ...(base.stageDefaults ? base.stageDefaults('qf') : (base.fixtureDefaults ?? {})), // gap 4: played with the semi-finals
         ...(rowExtra ? rowExtra(r, 1, roundsCount) : {}), // Stage 13 · CR9: the Swiss knockout's mark
       });
-      if (tpErr) throw new Error(tpErr.message);
     }
   }
+  if (!collect) await insertDrawRows(all); // decision 2: the whole bracket, or nothing
 
   const byeMatchIds: string[] = [];
   for (let m = 0; m < round1.length; m++) {
@@ -4300,7 +4414,10 @@ async function insertDoubleElim(
   round1: Array<{ a: TeamSlot | null; b: TeamSlot | null }>,
   slotFor: (round: number, matchNo: number) => { scheduled_at: string; ground_label: string } | undefined,
   byes?: Map<string, 'bye' | 'empty'>,
+  /** Decision 2: the rows are added here (groups + knockout write them together); none → written here, in one statement. */
+  collect: Array<Record<string, unknown>> | null = null,
 ): Promise<{ byeMatchIds: string[] }> {
+  const all: Array<Record<string, unknown>> = collect ?? [];
   const k = Math.max(1, Math.round(Math.log2(round1.length * 2)));
   // The back draw, the final and the reset follow the main draw: each back round
   // a round's gap after the main final's slot (courts left to the organiser).
@@ -4327,13 +4444,10 @@ async function insertDoubleElim(
     created_by: base.created_by, round, match_no: matchNo, next_match_id: next?.id ?? null, next_slot: next?.slot ?? null, is_ranked: true, bracket,
     ...(base.stageDefaults ? base.stageDefaults(stage) : (base.fixtureDefaults ?? {})),
   });
-  const one = async (row: Record<string, unknown>): Promise<string> => {
-    const { data, error } = await supabase.from('matches').insert(row).select('id').single();
-    if (error || !data) throw new Error(error?.message ?? 'Could not make the draw.');
-    return (data as { id: string }).id;
-  };
-  await one(shell(k + 2, 0, 'reset', 'final', null));
-  const finalId = await one(shell(k + 1, 0, 'final', 'final', null));
+  // decision 2: each game's id made here; the whole draw is written in one statement (below)
+  const one = (row: Record<string, unknown>): string => { const rowId = randomUUID(); all.push({ id: rowId, ...row }); return rowId; };
+  one(shell(k + 2, 0, 'reset', 'final', null));
+  const finalId = one(shell(k + 1, 0, 'final', 'final', null));
   const back: Record<string, string> = {}; // `${round}:${matchNo}` → id
   const counts = backRounds(k);
   for (let r = counts.length; r >= 1; r--) {
@@ -4342,11 +4456,9 @@ async function insertDoubleElim(
       const next = nx.bracket === 'final' ? { id: finalId, slot: nx.slot } : { id: back[`${nx.round}:${nx.matchNo}`]!, slot: nx.slot };
       return shell(r, m, 'back', r === counts.length ? 'qf' : 'knockout', next);
     });
-    const { data, error } = await supabase.from('matches').insert(rows).select('id, match_no');
-    if (error) throw new Error(error.message);
-    for (const d of data ?? []) back[`${r}:${(d as { match_no: number }).match_no}`] = (d as { id: string }).id;
+    rows.forEach((row, m) => { back[`${r}:${m}`] = one(row); });
   }
-  return insertSingleElim(base, round1, slotFor, false, null, (r, m, roundsCount) => {
+  const out = await insertSingleElim(base, round1, slotFor, false, null, (r, m, roundsCount) => {
     const t = loserTarget(k, r, m);
     const loserId = t.bracket === 'final' ? finalId : back[`${t.round}:${t.matchNo}`];
     return {
@@ -4355,7 +4467,9 @@ async function insertDoubleElim(
       // rounds before the final, as the back-draw final does, not the final stage's rules.
       ...(r === roundsCount ? { next_match_id: finalId, next_slot: 'A', ...(base.stageDefaults ? base.stageDefaults('qf') : {}) } : {}),
     };
-  });
+  }, all);
+  if (!collect) await insertDrawRows(all); // decision 2: the whole double-elimination draw, or nothing
+  return out;
 }
 
 /**
@@ -4434,7 +4548,10 @@ async function placeDeTeamInner(row: unknown, slot: 'A' | 'B', teamId: string | 
 
 // Mark a bye/decided match completed and propagate its winner forward.
 async function resolveMatchWinner(matchId: string, winnerTeamId: string): Promise<void> {
-  await supabase.from('matches').update({ status: 'completed', winner_team_id: winnerTeamId }).eq('id', matchId);
+  // Decision 2 (Dipak, 17 Dec 2026): a bye not moved on is said (a draw then takes its games back out) — never a draw
+  // reported made with its byes still waiting
+  const { error } = await supabase.from('matches').update({ status: 'completed', winner_team_id: winnerTeamId }).eq('id', matchId);
+  if (error) throw new Error(`The bye wasn\u2019t moved on (${error.message}).`);
   await advanceTournamentWinner(matchId);
 }
 
@@ -4942,8 +5059,23 @@ async function swissSeedKnockout(tournamentId: string): Promise<void> {
     await undoClaimedDraw(tournamentId, (q) => q.eq('tournament_id', tournamentId).eq('bracket', 'ko'), ctx.t.created_by as string | null,
       'Swiss knockout not fully written: taken out to be drawn again',
       (cur) => { if (!cur.swiss?.koDrawn) return null; const { koDrawn: _was, ...rest } = cur.swiss; void _was; return { ...cur, swiss: rest }; });
+    await drawNotSavedNotice(tournamentId, 'The knockout'); // decision 2: said plainly, with the retry
     throw e;
   }
+}
+
+/**
+ * Decision 2 (Dipak, 17 Dec 2026) · a draw made on its own (a last result drew the knockout / the play-offs) that wasn't
+ * saved: nothing of it is kept, and the organisers are told so — it is drawn again within the hour (sweepStalledDraws),
+ * or at once by a result corrected, voided or entered.
+ */
+async function drawNotSavedNotice(tournamentId: string, what: 'The knockout' | 'The play-offs'): Promise<void> {
+  const were = what === 'The play-offs' ? 'weren’t' : 'wasn’t';
+  await tellOrganisers(tournamentId, null, {
+    type: 'tournament_updated', title: `${what} ${were} drawn`,
+    body: `${what} couldn’t be saved just now, so nothing changed. ${what === 'The play-offs' ? 'They are' : 'It is'} drawn again automatically within the hour.`,
+    data: { tournamentId },
+  }).catch(() => undefined);
 }
 
 /** Board audit round 2 (S1 class) · a draw claimed before its games were written, put back: the rows written so far
@@ -5007,6 +5139,7 @@ export async function seedPlayoffs(tournamentId: string, top4: string[], nameOf:
     await undoClaimedDraw(tournamentId, made.length ? (q) => q.in('id', made) : null, null,
       'IPL play-offs not fully written: taken out to be drawn again',
       (cur) => { if (!cur.playoffs?.drawn) return null; const { drawn: _was, ...rest } = cur.playoffs; void _was; return { ...cur, playoffs: rest } as TournamentSettings; });
+    await drawNotSavedNotice(tournamentId, 'The play-offs'); // decision 2: said plainly, with the retry
     throw e;
   }
 }
@@ -5031,16 +5164,16 @@ async function insertPlayoffs(tournamentId: string, top4: string[], nameOf: Reco
     scheduled_at: new Date(lastAt + gap * (round + matchNo)).toISOString(), ground_label: null, venue: t.venue ?? null, city_id: t.city_id ?? null,
     status: 'scheduled', score_summary: {}, created_by: t.created_by, round, match_no: matchNo, bracket: 'ko', is_ranked: true, ...stage(st), ...extra,
   });
-  const ins = async (r: Record<string, unknown>) => {
-    const { data, error } = await supabase.from('matches').insert(r).select('id').single();
-    if (error) throw new Error(error.message);
-    made.push(data.id as string);
-    return data.id as string;
-  };
-  const finalId = await ins(row(3, 0, null, null, 'final'));
-  const q2Id = await ins(row(2, 0, null, null, 'qf', { next_match_id: finalId, next_slot: 'B' }));
-  await ins(row(1, 0, top4[0], top4[1], 'qf', { next_match_id: finalId, next_slot: 'A', loser_next_match_id: q2Id, loser_next_slot: 'A' }));
-  await ins(row(1, 1, top4[2], top4[3], 'qf', { next_match_id: q2Id, next_slot: 'B' }));
+  // Decision 2 (Dipak, 17 Dec 2026; cricket's IPL play-offs are live): the four matches in ONE statement — all four or
+  // none (they were written one at a time: an error or a restart between them left part of the play-offs).
+  const rows: Array<Record<string, unknown>> = [];
+  const ins = (r: Record<string, unknown>): string => { const rowId = randomUUID(); rows.push({ id: rowId, ...r }); return rowId; };
+  const finalId = ins(row(3, 0, null, null, 'final'));
+  const q2Id = ins(row(2, 0, null, null, 'qf', { next_match_id: finalId, next_slot: 'B' }));
+  ins(row(1, 0, top4[0], top4[1], 'qf', { next_match_id: finalId, next_slot: 'A', loser_next_match_id: q2Id, loser_next_slot: 'A' }));
+  ins(row(1, 1, top4[2], top4[3], 'qf', { next_match_id: q2Id, next_slot: 'B' }));
+  made.push(...rows.map((r) => r.id as string)); // taken out again if anything after fails (seedPlayoffs)
+  await insertDrawRows(rows);
   try {
     const { data: members } = await supabase.from('team_members').select('user_id').in('team_id', top4);
     const ids = [...new Set([t.created_by as string, ...((members ?? []) as Array<{ user_id: string }>).map((x) => x.user_id)])];
@@ -5738,6 +5871,7 @@ export async function maybeSeedKnockout(
       .eq('id', ko1[m].id);
     if (slotErr) {
       for (const k of written) await supabase.from('matches').update({ team_a_id: null, team_b_id: null, team_a_name: k.team_a_name ?? 'TBD', team_b_name: k.team_b_name ?? 'TBD' }).eq('id', k.id);
+      await drawNotSavedNotice(tournamentId, 'The knockout'); // decision 2: said plainly, with the retry
       throw new Error(`The knockout wasn\u2019t seeded (${slotErr.message}); put back to be seeded again.`);
     }
     written.push(ko1[m]);
@@ -6458,21 +6592,25 @@ export async function generateFixtures(req: Request, res: Response) {
         r.scheduled_at = slot?.scheduled_at ?? fallbackStartIso;
         r.ground_label = slot?.ground_label ?? null;
       }
-      if (matchRows.length > 0) {
-        const { error } = await supabase.from('matches').insert(matchRows);
-        if (error) throw new Error('fixture insert failed');
-      }
-      if (doubleElim) await insertDoubleElim(base, koRound1, (r, m) => schedGK.assignments.get(keyOf(r, m))); // Stage 11 · PB4
-      else await insertSingleElim(base, koRound1, (r, m) => schedGK.assignments.get(keyOf(r, m)), thirdPlace);
+      // Decision 2 (Dipak, 17 Dec 2026): the group games and the whole knockout are written together, in one statement —
+      // never the groups without their knockout (or half of it).
+      const drawRows: Array<Record<string, unknown>> = [...matchRows];
+      if (doubleElim) await insertDoubleElim(base, koRound1, (r, m) => schedGK.assignments.get(keyOf(r, m)), undefined, drawRows); // Stage 11 · PB4
+      else await insertSingleElim(base, koRound1, (r, m) => schedGK.assignments.get(keyOf(r, m)), thirdPlace, null, null, drawRows);
       // N-R7-149: the knockout's first round says whose places they are ('Winner A' v 'Runner-up B') until the groups are played.
       // E64 decisions D-23 (G2-002, Dipak 30 Nov 2026): a double elimination's main draw too (it read TBD v TBD) —
       // its first round is the same single-elimination round (bracket null), seeded the same way by maybeSeedKnockout.
+      // Decision 2: named before they are written (it was a write per game after).
       {
         const st0 = settingsOf(tournament as { settings?: unknown });
         const ph = groupKnockoutPlaceholders(plan.groups.map((g) => g.label), qualsPerGroup, koSize, [...directIds].map((tid) => slotOf.get(tid)!).filter(Boolean), !!(st0.bestThirds || st0.bestNext != null));
-        const ko1 = await allRows<{ id: string; match_no: number }>(() => supabase.from('matches').select('id, match_no').eq('tournament_id', id).is('group_label', null).is('bracket', null).eq('round', 1), 'match_no');
-        for (const k of ko1 ?? []) { const p = ph[k.match_no]; if (p) await supabase.from('matches').update({ team_a_name: p.a, team_b_name: p.b }).eq('id', k.id); }
+        for (const k of drawRows) {
+          if (k.group_label != null || k.bracket != null || Number(k.round) !== 1) continue;
+          const p = ph[Number(k.match_no)];
+          if (p) { k.team_a_name = p.a; k.team_b_name = p.b; }
+        }
       }
+      await insertDrawRows(drawRows);
 
       // F-52: drawing the fixtures is preparation, not a start whistle. This goes
       // live only if the start date has arrived; otherwise the hourly sweep
@@ -6495,6 +6633,7 @@ export async function generateFixtures(req: Request, res: Response) {
     // organiser can retry (otherwise the tournament would be permanently locked).
     // Board audit round 2 (the S1 class): and the games it wrote before failing go (a retry draws them all afresh), the
     // seeds a random / rating draw wrote too (releaseFixtureClaim).
+    let undone = true;
     try {
       // only a claim this request won is released (a failure before it never frees another request's draw)
       if (drawnHere?.before) {
@@ -6504,9 +6643,16 @@ export async function generateFixtures(req: Request, res: Response) {
         await releaseFixtureClaim(String(req.params.id));
       } else if (drawnHere) await releaseFixtureClaim(String(req.params.id));
     } catch (undoErr) {
+      undone = false;
       console.error('[draw] a failed draw was not fully taken back', req.params.id, undoErr instanceof Error ? undoErr.message : undoErr); // eslint-disable-line no-console
     }
     if (e instanceof ReadFailed) return res.status(503).json({ ...READ_FAILED_BODY, code: e.code });
+    // Decision 2 (Dipak, 17 Dec 2026): a draw that failed is said plainly — nothing of it is kept — with a retry.
+    if (drawnHere) {
+      return res.status(503).json(undone
+        ? { error: 'The draw wasn’t saved, so nothing changed. Try again.', code: 'DRAW_NOT_SAVED' }
+        : { error: 'The draw failed part-way and couldn’t all be taken back just now. Use “Make the draw again” to start it afresh.', code: 'DRAW_NOT_SAVED', partial: true });
+    }
     return res.status(500).json({ error: 'Internal server error' });
   }
 }

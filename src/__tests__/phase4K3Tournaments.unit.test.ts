@@ -120,7 +120,7 @@ describe('SC-378 · a direct knockout is seeded', () => {
     await call(generateFixtures, {});
     expect(mockLog.find((x) => x[0] === 'from:tournament_entries')!.join()).toContain('order:["seed",{"ascending":true,"nullsFirst":false}]');
     const r1 = mockLog.map((x) => x.find((c) => c.startsWith('insert:'))).filter(Boolean)
-      .map((c) => JSON.parse(c!.slice(7))[0]).find((rows: any[]) => rows[0]?.round === 1) as any[];
+      .map((c) => JSON.parse(c!.slice(7))[0]).filter((rows: any) => Array.isArray(rows)).flat().filter((r: any) => r.round === 1 && !r.third_place) as any[]; // decision 2 (17 Dec): the whole bracket in one insert
     const pairs = r1.map((m) => [m.team_a_id, m.team_b_id]);
     expect(pairs).toEqual([['s1', null], ['s4', 's5'], ['s2', null], ['s3', null]]);
   });

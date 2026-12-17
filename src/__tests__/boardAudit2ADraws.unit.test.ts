@@ -43,13 +43,14 @@ const league = (playoffs: Record<string, unknown>) => mkDb({
 const NAMES = { T1: 'T1', T2: 'T2', T3: 'T3', T4: 'T4' };
 
 describe('1 · IPL play-offs not fully written', () => {
-  test('the third match fails: "drawn" is cleared and the two written are taken out; the next try draws all four', async () => {
+  // decision 2 (17 Dec 2026): the four are one statement now — it fails whole, nothing is written to take out
+  test('the play-offs\' insert fails: "drawn" is cleared and nothing is written; the next try draws all four', async () => {
     db = league({ kind: 'ipl' });
-    failNth('matches', 'insert', 3);
+    failNth('matches', 'insert', 1);
     await expect(seedPlayoffs('L', TEAMS, NAMES)).rejects.toThrow('write failed');
     expect(tour().settings.playoffs).toEqual({ kind: 'ipl' });
     expect(koRows()).toHaveLength(0);
-    expect(archived()).toHaveLength(2);
+    expect(archived()).toHaveLength(0);
     hook = null;
     await seedPlayoffs('L', TEAMS, NAMES);
     expect(tour().settings.playoffs.drawn).toBe(true);
@@ -71,14 +72,16 @@ const generate = async () => { const r = res(); await generateFixtures({ userId:
 describe('2 · a draw that fails part-way', () => {
   beforeEach(() => { mockSlug = 'football'; });
 
-  test('the semi-finals insert fails: the games already written are taken out, the claim released; a retry draws 15', async () => {
+  // decision 2 (17 Dec 2026): the group games and the knockout are one statement now — it fails whole
+  test('the draw\'s insert fails: nothing is written, the claim released, said plainly (503 DRAW_NOT_SAVED); a retry draws 15', async () => {
     db = groupsSeed();
-    failNth('matches', 'insert', 3); // 1: the 12 group games · 2: the final · 3: the semi-finals
+    failNth('matches', 'insert', 1); // the 12 group games and the knockout's 3, together
     const r = await generate();
-    expect(r.statusCode).toBe(500);
+    expect([r.statusCode, r.body.code]).toEqual([503, 'DRAW_NOT_SAVED']);
+    expect(r.body.error).toBe('The draw wasn’t saved, so nothing changed. Try again.');
     expect(tour().fixtures_generated).toBe(false);
     expect(db.t('matches')).toHaveLength(0);
-    expect(archived()).toHaveLength(13);
+    expect(archived()).toHaveLength(0);
     hook = null;
     const again = await generate();
     expect([again.statusCode, again.body.matchesCreated]).toEqual([200, 15]);

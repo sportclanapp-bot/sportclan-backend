@@ -77,13 +77,10 @@ const inserted = () => mockLog.filter((q) => q[0] === 'from:matches' && has(q, '
 
 
 
-/** The names written onto the knockout's first round (k0, k1), in match order. */
-const named = () => ['k0', 'k1'].map((id) => {
-  const q = mockLog.find((x) => x[0] === 'from:matches' && has(x, 'update:') && x.includes(`eq:${JSON.stringify(['id', id])}`));
-  if (!q) return null;
-  const v = JSON.parse(q.find((c) => c.startsWith('update:'))!.slice(7))[0];
-  return `${v.team_a_name} v ${v.team_b_name}`;
-});
+/** The names written onto the knockout's first round, in match order. Decision 2 (17 Dec 2026): written with the draw's
+ *  one insert (they were updates after it). */
+const named = () => inserted().filter((r: any) => r.group_label == null && r.bracket == null && r.round === 1)
+  .sort((a: any, b: any) => a.match_no - b.match_no).map((v: any) => `${v.team_a_name} v ${v.team_b_name}`);
 
 test('groups (2 × 4, top 2) → double elimination: round 1 reads Winner A v Runner-up B, Winner B v Runner-up A', async () => {
   setup('cricket', 8, { v: 1, doubleElim: true });

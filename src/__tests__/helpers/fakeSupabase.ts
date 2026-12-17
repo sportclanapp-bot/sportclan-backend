@@ -111,7 +111,11 @@ export function fakeDb(seed: Record<string, Row[]> = {}, opts: {
       in(c: string, vs: unknown[]) { ins.push(c); filters.push((r) => vs.includes(at(r, c))); return b; },
       // E64 final L3 FC-N5: on a json key (`->`), only a missing key is SQL NULL (a key holding JSON null isn't).
       is(c: string, v: null) { filters.push((r) => (jsonKey(c) ? (at(r, c) === undefined ? null : at(r, c) === null ? 'json-null' : at(r, c)) : (at(r, c) ?? null)) === v); return b; },
-      not(c: string, o: string, v: unknown) { filters.push((r) => (o === 'is' ? (at(r, c) ?? null) !== v : at(r, c) !== v)); return b; },
+      not(c: string, o: string, v: unknown) {
+        // decision 2 (17 Dec 2026): `not in` as PostgREST writes it — '(a,b)'
+        if (o === 'in') { const list = String(v).replace(/^\(|\)$/g, '').split(',').map((x) => x.trim()); filters.push((r) => !list.includes(String(at(r, c)))); return b; }
+        filters.push((r) => (o === 'is' ? (at(r, c) ?? null) !== v : at(r, c) !== v)); return b;
+      },
       gt(c: string, v: any) { filters.push((r) => at(r, c) > v); return b; },
       gte(c: string, v: any) { filters.push((r) => at(r, c) >= v); return b; },
       lt(c: string, v: any) { filters.push((r) => at(r, c) < v); return b; },

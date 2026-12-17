@@ -102,7 +102,7 @@ describe('K1-48a (74f0668) · SC-58 byes go to the strongest seeds', () => {
     await call(generateFixtures, {});
     const r1 = mockLog.map((q) => q.find((c) => c.startsWith('insert:')))
       .filter(Boolean).map((c) => JSON.parse(c!.slice(7)))
-      .find((rows) => Array.isArray(rows) && rows[0]?.round === 1) as Array<{ team_a_id: string | null; team_b_id: string | null }>;
+      .filter((rows) => Array.isArray(rows)).flat().filter((r: any) => r.round === 1 && !r.third_place) as Array<{ team_a_id: string | null; team_b_id: string | null }>; // decision 2 (17 Dec): the whole bracket in one insert
     expect(r1).toHaveLength(4);
     const byes = r1.filter((m) => !m.team_a_id !== !m.team_b_id).map((m) => m.team_a_id ?? m.team_b_id).sort();
     expect(byes).toEqual(['s1', 's2', 's3']);

@@ -15,7 +15,7 @@
 import { supabase } from './supabase';
 import { notifyUsers } from './notify';
 import { settingsOf } from './tournamentSettings';
-import { allRows } from './selectAll';
+import { allRows, pagedRead } from './selectAll';
 import { mustRead } from './mustRead'; // board audit round 2 (class sweep)
 import { isEntryCapError } from './entryCap';
 
@@ -32,7 +32,7 @@ const nameOf = (t: T) => t.event_label || t.name || 'the draw';
 export async function siblingsOf(t: { id: string; parent_id: string | null }): Promise<T[]> {
   if (!t.parent_id) return [];
   // round 2: a failed read is never "no linked draw" (QUALIFYING_PENDING / CONSOLATION_WAITING fail closed)
-  const data = await mustRead(supabase.from('tournaments').select(COLS).eq('parent_id', t.parent_id).neq('id', t.id), 'the tournament\u2019s other events');
+  const data = await mustRead(pagedRead(() => supabase.from('tournaments').select(COLS).eq('parent_id', t.parent_id).neq('id', t.id)), 'the tournament\u2019s other events');
   return (data ?? []) as T[];
 }
 
@@ -60,8 +60,8 @@ async function takeOut(t: T, teamId: string, tag: 'Q' | null): Promise<void> {
   await q;
 }
 
-async function tell(teamId: string, title: string, body: string, tournamentId: string): Promise<void> {
-  const { data } = await supabase.from('team_members').select('user_id').eq('team_id', teamId);
+export async function tell(teamId: string, title: string, body: string, tournamentId: string): Promise<void> {
+  const { data } = await pagedRead(() => supabase.from('team_members').select('user_id').eq('team_id', teamId));
   const ids = [...new Set(((data ?? []) as Array<{ user_id: string | null }>).map((r) => r.user_id).filter((x): x is string => !!x))];
   if (ids.length) void notifyUsers(ids, { type: 'draw_moved', title, body, data: { tournamentId } });
 }
@@ -123,7 +123,7 @@ export async function qualifyingPending(t: { id: string; parent_id: string | nul
 /** T7: the lucky losers of the qualifying draws into this main draw — final-round losers, not already in. */
 export async function luckyLosers(t: { id: string; parent_id: string | null }): Promise<Array<{ team_id: string; name: string; from: string }>> {
   const out: Array<{ team_id: string; name: string; from: string }> = [];
-  const { data: inMain } = await supabase.from('tournament_entries').select('team_id').eq('tournament_id', t.id).in('status', ['approved', 'pending']);
+  const { data: inMain } = await pagedRead(() => supabase.from('tournament_entries').select('team_id').eq('tournament_id', t.id).in('status', ['approved', 'pending']));
   const taken = new Set(((inMain ?? []) as Array<{ team_id: string }>).map((r) => r.team_id));
   for (const s of await siblingsOf(t)) {
     if (settingsOf(s).qualifying?.into !== t.id) continue;

@@ -18,7 +18,7 @@
  * that makes the chat equal the audience. A missed trigger is then corrected by
  * the next one, and the sync is idempotent.
  */
-import { selectAllIn } from './selectAll';
+import { selectAllIn, pagedRead } from './selectAll';
 import { joinChat, leaveChat } from './chatMembership';
 import type { Response } from 'express';
 import { supabase } from './supabase';
@@ -39,7 +39,7 @@ export async function tournamentChatAudience(tournamentId: string): Promise<Chat
   const ids = await familyIds(tournamentId);
   const [tRes, coRes, entRes] = await Promise.all([
     supabase.from('tournaments').select('created_by').eq('id', tournamentId).maybeSingle(),
-    supabase.from('tournament_organisers').select('user_id').in('tournament_id', ids),
+    pagedRead(() => supabase.from('tournament_organisers').select('user_id').in('tournament_id', ids)),
     selectAllIn(ids, (c, f, to) => supabase.from('tournament_entries').select('team_id').in('tournament_id', c).eq('status', 'approved').order('id').range(f, to))
       .then((data) => ({ data, error: null }), (error: unknown) => ({ data: null, error })),
   ]);
@@ -118,8 +118,8 @@ export async function syncTournamentChatMembers(tournamentId: string): Promise<{
     if (!audience) return null;
     let added = 0; let removed = 0;
     for (const chatId of chatIds) {
-      const { data: current, error } = await supabase
-        .from('chat_participants').select('user_id, role').is('left_at', null).eq('chat_id', chatId);
+      const { data: current, error } = await pagedRead(() => supabase
+        .from('chat_participants').select('user_id, role').is('left_at', null).eq('chat_id', chatId));
       if (error) return null;
       const plan = planChatSync(audience, (current ?? []) as Array<{ user_id: string; role: string }>);
       // 098: joining clears left_at on a returning member's row; nobody is deleted.
@@ -144,8 +144,8 @@ export async function syncTournamentChatMembers(tournamentId: string): Promise<{
 /** A team's roster changed: re-sync the chat of every tournament it is approved in. */
 export async function syncTournamentChatsForTeam(teamId: string): Promise<void> {
   try {
-    const { data } = await supabase
-      .from('tournament_entries').select('tournament_id').eq('team_id', teamId).eq('status', 'approved');
+    const { data } = await pagedRead(() => supabase
+      .from('tournament_entries').select('tournament_id').eq('team_id', teamId).eq('status', 'approved'));
     // E-079: an entry in an event syncs its tournament's chat, once per tournament.
     const roots = await Promise.all([...new Set((data ?? []).map((e) => e.tournament_id as string))].map((id) => rootTournamentId(id)));
     for (const id of new Set(roots)) await syncTournamentChatMembers(id);

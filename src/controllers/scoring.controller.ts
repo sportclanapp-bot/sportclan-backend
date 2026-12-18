@@ -42,6 +42,7 @@ import { takesSideOutRally, tieHasTimedMatch } from '../utils/sideOutRally';
 import { CRICKET_EXTRA_TYPES, isKnownWicketType, ruleOffWicketRefusal } from '../utils/cricketEventTypes';
 import { chessPenaltySeconds, isValidChessReason } from '../utils/chessRules';
 import { lineupToStartProblem, shortSquadGate } from './squads.controller';
+import { pagedRead } from '../utils/selectAll';
 
 // Fire-and-forget: push the big moments of a live match (wickets, goals) to
 // every participant in the match. Failures are swallowed — the fan-out must
@@ -62,8 +63,8 @@ async function fanoutScoreUpdate(
     if ((vm as { voided_at?: string | null } | null)?.voided_at) return;
     // Participants + anyone who followed the match (SC-A1) — deduped.
     const [{ data: participants }, { data: followers }] = await Promise.all([
-      supabase.from('match_participants').select('user_id').eq('match_id', matchId),
-      supabase.from('match_followers').select('user_id').eq('match_id', matchId),
+      pagedRead(() => supabase.from('match_participants').select('user_id').eq('match_id', matchId)),
+      pagedRead(() => supabase.from('match_followers').select('user_id').eq('match_id', matchId)),
     ]);
     const userIds = Array.from(new Set([
       ...(participants || []).map((p) => p.user_id),
@@ -2091,7 +2092,7 @@ export async function recomputeSummary(
     for (const s of ['A', 'B'] as const) Object.assign(sides[s], { runs: 0, balls: 0, wickets: 0 });
     // A6: a side is all out one short of its line-up (shared cricketRules); a
     // side with no line-up at 10, as before.
-    const { data: lineup } = await supabase.from('match_participants').select('team_side').eq('match_id', matchId);
+    const { data: lineup } = await pagedRead(() => supabase.from('match_participants').select('team_side').eq('match_id', matchId));
     const allOut = allOutBySide(lineupFromPlay(lineup, mainEvents(crEvents)), rulesOf('cricket', match).players, rulesOf('cricket', match).lastManStands); // BUILD 3.2 · N-R7-S145: batters added mid-match count
     // Cricket gap 9: the match's innings are its own events; super overs are kept apart.
     for (const e of mainEvents(crEvents)) {
@@ -2335,7 +2336,7 @@ export async function recomputeSummary(
     else delete summary.super_overs;
     // Stage 15 follow-up: the series — games won, each game's result, the game in play.
     if (crSeries && crSpec) {
-      const { data: lineup2 } = await supabase.from('match_participants').select('team_side').eq('match_id', matchId);
+      const { data: lineup2 } = await pagedRead(() => supabase.from('match_participants').select('team_side').eq('match_id', matchId));
       const out2 = allOutBySide(lineupFromPlay(lineup2, mainEvents(events)), rulesOf('cricket', match).players, rulesOf('cricket', match).lastManStands);
       summary.tie = { win: 'first', rubbersA: crSeries.wonA, rubbersB: crSeries.wonB, unitsA: crSeries.wonA, unitsB: crSeries.wonB, decided: crSeries.decided, settled: crSeries.settled, series: true }; // N-INV1-R2-1: settled
       summary.rubbers = crSeries.ends.map((x) => {
@@ -2581,7 +2582,7 @@ export async function writeCricketInningsStats(matchId: string): Promise<void> {
   // and change (a wicket moved to another bowler, balls undone). The match's rows are REPLACED: a player no longer
   // in its balls has their old row zeroed (never deleted — no hard deletes), so nothing is counted twice.
   const keep = new Set(rows.map((r) => `${r.user_id}|${r.innings_number}`));
-  const { data: had } = await supabase.from('innings_stats').select('id, user_id, innings_number').eq('match_id', matchId);
+  const { data: had } = await pagedRead(() => supabase.from('innings_stats').select('id, user_id, innings_number').eq('match_id', matchId));
   const stale = ((had ?? []) as Array<{ id: string; user_id: string; innings_number: number }>).filter((h) => !keep.has(`${h.user_id}|${h.innings_number}`)).map((h) => h.id);
   if (stale.length) {
     await supabase.from('innings_stats').update({ runs: 0, balls_faced: 0, fours: 0, sixes: 0, is_out: false, dismissal_type: null, bowling_overs: 0, bowling_runs: 0, bowling_wickets: 0, bowling_maidens: 0, catches: 0, runouts: 0, stumpings: 0 }).in('id', stale);

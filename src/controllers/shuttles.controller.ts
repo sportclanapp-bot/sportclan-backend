@@ -8,7 +8,7 @@ import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
 import { isUuid } from '../utils/uuid';
 import { isTournamentOrganiser, userIsAdmin } from '../utils/tournamentAuth';
-import { allRows } from '../utils/selectAll';
+import { allRows, pagedRead } from '../utils/selectAll';
 
 async function eventTotal(id: string): Promise<{ total: number; matches: number }> {
   const rows = (await allRows(() => supabase.from('matches').select('id, shuttles:score_summary->shuttles').eq('tournament_id', id).is('voided_at', null).order('id'))) as Array<{ shuttles?: { total?: unknown } | null }>;
@@ -29,7 +29,7 @@ export async function getShuttles(req: Request, res: Response) {
     if (slug !== 'badminton') return res.status(409).json({ error: 'Shuttles are counted for badminton.', code: 'NOT_BADMINTON' });
     if (!(await isTournamentOrganiser(id, userId)) && !(await userIsAdmin(userId))) return res.status(403).json({ error: 'Only an organiser sees the shuttle count.' });
     if (!(t as { is_parent?: boolean | null }).is_parent) return res.json(await eventTotal(id));
-    const { data: evs } = await supabase.from('tournaments').select('id, event_label, event_order').eq('parent_id', id).order('event_order', { ascending: true, nullsFirst: false }).order('id'); // the events' own order (as the tournament page)
+    const { data: evs } = await pagedRead(() => supabase.from('tournaments').select('id, event_label, event_order').eq('parent_id', id).order('event_order', { ascending: true, nullsFirst: false }).order('id')); // the events' own order (as the tournament page)
     const events: Array<{ id: string; label: string; total: number; matches: number }> = [];
     for (const e of (evs ?? []) as Array<{ id: string; event_label: string | null }>) events.push({ id: e.id, label: e.event_label ?? 'Event', ...(await eventTotal(e.id)) });
     return res.json({ total: events.reduce((a, e) => a + e.total, 0), matches: events.reduce((a, e) => a + e.matches, 0), events });

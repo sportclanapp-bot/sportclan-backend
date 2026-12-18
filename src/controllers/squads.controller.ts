@@ -26,7 +26,7 @@ import { supabase } from '../utils/supabase';
 import { mustRead } from '../utils/mustRead'; // board audit round 2 (class sweep): a gate's read fails closed
 import { writeSettings } from '../utils/settingsKeys';
 import { isUuid } from '../utils/uuid';
-import { allRows, selectAllIn } from '../utils/selectAll';
+import { allRows, selectAllIn, pagedRead } from '../utils/selectAll';
 import { canOfficiateMatch, isTournamentOrganiser } from '../utils/tournamentAuth';
 import { rulesOf, tieSpecOf } from '../utils/matchRules';
 import { excludeDeletedEmbed } from '../utils/activeUser';
@@ -72,7 +72,7 @@ async function isCaptain(teamId: string, userId: string): Promise<boolean> {
   return (data ?? []).length > 0;
 }
 async function savedRows(tid: string, teamId: string): Promise<Row[]> {
-  const data = await mustRead(supabase.from('tournament_squads').select('id, team_id, user_id, guest_name, jersey_number, id_checked_at, id_checked_by, id_note, position').eq('tournament_id', tid).eq('team_id', teamId).is('removed_at', null).order('created_at'), 'the squad\u2019s tournament');
+  const data = await mustRead(pagedRead(() => supabase.from('tournament_squads').select('id, team_id, user_id, guest_name, jersey_number, id_checked_at, id_checked_by, id_note, position').eq('tournament_id', tid).eq('team_id', teamId).is('removed_at', null).order('created_at')), 'the squad\u2019s tournament');
   return (data ?? []) as Row[];
 }
 async function memberRows(teamId: string): Promise<Array<{ user_id: string; jersey_number: number | null }>> {
@@ -357,14 +357,15 @@ async function banChangeGuard(tid: string, userId: string): Promise<{ status: nu
   return { t, name: (row as { name?: string | null } | null)?.name ?? null };
 }
 
-async function tellBanChange(tid: string, tName: string | null, actor: string, teamId: string, nextMatchId: string | null, body: string): Promise<void> {
+/** Exported for the unpaged-reads test (UR-083). */
+export async function tellBanChange(tid: string, tName: string | null, actor: string, teamId: string, nextMatchId: string | null, body: string): Promise<void> {
   try {
     const teams = new Set([teamId]);
     if (nextMatchId) {
       const { data: m } = await supabase.from('matches').select('team_a_id, team_b_id').eq('id', nextMatchId).maybeSingle();
       for (const x of [(m as { team_a_id?: string | null } | null)?.team_a_id, (m as { team_b_id?: string | null } | null)?.team_b_id]) if (x) teams.add(x);
     }
-    const { data: members } = await supabase.from('team_members').select('user_id').in('team_id', [...teams]);
+    const { data: members } = await pagedRead(() => supabase.from('team_members').select('user_id').in('team_id', [...teams]));
     await notifyUsers([...new Set(((members ?? []) as Array<{ user_id: string }>).map((x) => x.user_id))], {
       type: 'tournament_updated', title: 'Ban changed', body: `${body} · ${tName ?? 'the tournament'}`, data: { tournamentId: tid },
     }, { actorId: actor });
@@ -518,7 +519,7 @@ async function fixtureSideCounts(match: RuleFixture): Promise<{ min: number; tie
   // tournament_play row 7); only a tie of rubbers counts the players its order names (F-44)
   const tieSpec = tieSpecOf(slug, (match.rules ?? null) as never);
   const spec = tieSpec && !tieSpec.series ? tieSpec : null;
-  const rows = await mustRead(supabase.from('match_participants').select('user_id, team_side, role').eq('match_id', match.id), 'the line-up');
+  const rows = await mustRead(pagedRead(() => supabase.from('match_participants').select('user_id, team_side, role').eq('match_id', match.id)), 'the line-up');
   let toss: ReturnType<typeof tieTossOf> = null;
   if (spec && spec.rubbers.some((r) => r.a && r.b)) {
     const tt = await mustRead(supabase.from('matches').select('tie_toss').eq('id', match.id).maybeSingle(), 'the tie\u2019s toss');
@@ -806,7 +807,7 @@ export async function getMatchSquad(req: Request, res: Response) {
     const teamId = side === 'A' ? match.team_a_id : match.team_b_id;
     if (!teamId) return res.json({ lineup: [] });
     // N-R7-39 (Step 2): a member whose account was deleted is never put into a line-up.
-    const { data: rows } = await excludeDeletedEmbed(supabase.from('team_members').select('user_id, role, user:user_id!inner (deleted_at)').eq('team_id', teamId), 'user');
+    const { data: rows } = await pagedRead(() => excludeDeletedEmbed(supabase.from('team_members').select('user_id, role, user:user_id!inner (deleted_at)').eq('team_id', teamId), 'user'));
     const max = rulesOf('cricket', m as never).players ?? 11;
     return res.json({ lineup: squadLineupOf((rows ?? []) as Array<{ user_id: string | null; role: string | null }>, side, max) });
   } catch {
@@ -834,9 +835,9 @@ export async function getMatchRoster(req: Request, res: Response) {
     if (!(await canOfficiateMatch(match, req.userId))) return res.status(403).json({ error: 'Only the match’s officials can see its rosters.', code: 'NOT_OFFICIAL' });
     const teamId = side === 'A' ? match.team_a_id : match.team_b_id;
     if (!teamId) return res.json({ members: [] });
-    const { data: rows } = await excludeDeletedEmbed(supabase.from('team_members')
+    const { data: rows } = await pagedRead(() => excludeDeletedEmbed(supabase.from('team_members')
       .select('id, role, jersey_number, joined_at, user:user_id!inner (id, name, username, profile_picture_url)')
-      .eq('team_id', teamId), 'user');
+      .eq('team_id', teamId), 'user'));
     return res.json({ members: rows ?? [] });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });

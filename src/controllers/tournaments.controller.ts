@@ -312,7 +312,7 @@ import { resolveSportId } from '../utils/sportId';
 import { parsePagination, pageMeta, isRangeError } from '../utils/pagination';
 import { sanitizeError } from '../utils/response';
 import { validateSportForCreate } from '../utils/sports';
-import { allRows, selectAll, selectAllIn, IN_CHUNK } from '../utils/selectAll';
+import { allRows, selectAll, selectAllIn, IN_CHUNK, pagedRead } from '../utils/selectAll';
 import { backNext, backRoundName, backRounds, loserTarget, scheduleRound, deScheduleShape, backByes } from '../utils/doubleElim'; // Stage 11 · PB4; N-R7-253 the back draw on the schedule; N-R7-259 its byes
 import { isValidTournamentFormat, TOURNAMENT_FORMATS, LIMITS, isCount, firstTooLong, firstInvalidUrl, firstDisallowedImageUrl } from '../utils/validation';
 import { rankTeams, rankTeamsDetailed, computeStats, pointsFor, bestPlacedAcrossGroups, openKnockoutPlaces, bestNextCount, groupsKnockoutSize, withPointsAdjust, type PointsModel } from '../utils/standings';
@@ -819,7 +819,7 @@ export async function createTournament(req: Request, res: Response) {
       const { data: t } = await supabase.from('tournaments').select('*').eq('created_by', userId).eq('client_key', clientKey).maybeSingle();
       if (!t) return null;
       if (!withEvents) return t as Record<string, any>;
-      const { data: evs } = await supabase.from('tournaments').select('*').eq('parent_id', (t as { id: string }).id);
+      const { data: evs } = await pagedRead(() => supabase.from('tournaments').select('*').eq('parent_id', (t as { id: string }).id));
       return { ...t, events: [...((evs ?? []) as Array<Record<string, any>>)].sort((a, b) => (a.event_order ?? 0) - (b.event_order ?? 0)) };
     };
     const made = await firstTry();
@@ -900,7 +900,7 @@ export async function addEvents(req: Request, res: Response) {
     if (parent.status === 'completed' || parent.status === 'cancelled') {
       return res.status(409).json({ error: parent.status === 'completed' ? 'This tournament is finished.' : 'This tournament was cancelled.', code: 'TOURNAMENT_FINISHED' });
     }
-    const { data: existing } = await supabase.from('tournaments').select('event_label, event_order').eq('parent_id', id);
+    const { data: existing } = await pagedRead(() => supabase.from('tournaments').select('event_label, event_order').eq('parent_id', id));
     const have = (existing ?? []) as Array<{ event_label: string | null; event_order: number | null }>;
     const events = (req.body || {}).events;
     const evBad = eventsListRefusal(events, have.map((e) => e.event_label ?? '').filter(Boolean));
@@ -1057,14 +1057,15 @@ async function organisedPage(
 }
 
 /** Badminton gap 1: each parent on a list page carries its events' labels and kinds. */
-async function attachEventSummaries(rows: Array<Record<string, unknown>>): Promise<void> {
+/** Exported for the unpaged-reads test. */
+export async function attachEventSummaries(rows: Array<Record<string, unknown>>): Promise<void> {
   const parents = rows.filter((r) => r.is_parent).map((r) => r.id as string);
   if (parents.length === 0) return;
-  const { data } = await supabase
+  const { data } = await pagedRead(() => supabase
     .from('tournaments')
     .select('id, parent_id, event_label, event_order, entry_kind, status')
     .in('parent_id', parents)
-    .order('event_order', { ascending: true });
+    .order('event_order', { ascending: true }));
   const byParent = new Map<string, Array<Record<string, unknown>>>();
   for (const e of (data ?? []) as Array<Record<string, unknown>>) {
     const k = e.parent_id as string;
@@ -1259,14 +1260,15 @@ export function rosterOverlapWords(playerName: string | null | undefined, teamNa
     : `A player on this team is already registered with ${team} in this tournament.`;
 }
 
-async function rosterOverlapConflict(
+/** Exported for the unpaged-reads test. */
+export async function rosterOverlapConflict(
   tournamentId: string,
   teamId: string,
 ): Promise<{ teamName: string; playerName: string | null; playerId: string | null } | null> {
-  const roster = await mustRead(supabase
+  const roster = await mustRead(pagedRead(() => supabase
     .from('team_members')
     .select('user_id')
-    .eq('team_id', teamId), 'the team\u2019s players');
+    .eq('team_id', teamId)), 'the team\u2019s players');
   const userIds = Array.from(new Set((roster ?? []).map((m) => m.user_id).filter(Boolean)));
   if (userIds.length === 0) return null;
 
@@ -1303,13 +1305,14 @@ async function rosterOverlapConflict(
 // SC-316: when a team is approved into a tournament, re-evaluate the Tournament
 // Veteran badge for every roster member (their approved-entry count moved).
 // Best-effort — a badge failure never blocks the entry/approval.
-async function awardTournamentBadges(teamId: string): Promise<void> {
+/** Exported for the unpaged-reads test. */
+export async function awardTournamentBadges(teamId: string): Promise<void> {
   try {
     const { awardBadgesSafe } = await import('./badges.controller');
-    const { data: members } = await supabase
+    const { data: members } = await pagedRead(() => supabase
       .from('team_members')
       .select('user_id')
-      .eq('team_id', teamId);
+      .eq('team_id', teamId));
     for (const m of members || []) void awardBadgesSafe(m.user_id);
   } catch {
     /* best-effort */
@@ -1357,7 +1360,7 @@ export async function categoryRefusalFor(
   typedRating?: number | null,
 ): Promise<string | null> {
   const startDate = t.start_date ?? null;
-  const roster = await mustRead(supabase.from('team_members').select('user_id').eq('team_id', teamId), 'the team\u2019s players');
+  const roster = await mustRead(pagedRead(() => supabase.from('team_members').select('user_id').eq('team_id', teamId)), 'the team\u2019s players');
   const ids = Array.from(new Set(((roster ?? []) as Array<{ user_id: string | null }>).map((m) => m.user_id).filter((x): x is string => !!x)));
   if (ids.length === 0) return null;
   const users = await selectAllIn(ids, (c, f, to) => supabase.from('users').select('id, name, username, gender, dob').in('id', c).order('id').range(f, to));
@@ -1853,7 +1856,7 @@ async function fitLateTeamInner(id: string, teamId: string, userId: string): Pro
   if (drawStarted(ms as never)) return { status: 409, body: { error: `A match has started, so the draw is fixed. A ${who} can only take a withdrawn ${who}’s place now.`, code: 'DRAW_STARTED' } };
   const { data: team } = await supabase.from('teams').select('id, name').eq('id', teamId).maybeSingle();
   const name = (team as { name?: string } | null)?.name ?? `The late ${who}`;
-  const ents = await mustRead(supabase.from('tournament_entries').select('team_id, group_label, seed').eq('tournament_id', id).eq('status', 'approved'), 'the entries');
+  const ents = await mustRead(pagedRead(() => supabase.from('tournament_entries').select('team_id, group_label, seed').eq('tournament_id', id).eq('status', 'approved')), 'the entries');
   const entries = ((ents ?? []) as Array<{ team_id: string | null; group_label: string | null; seed: number | null }>).filter((e) => e.team_id && e.team_id !== teamId);
   const nameOf = new Map<string, string>();
   for (const m of ms) { if (m.team_a_id) nameOf.set(m.team_a_id, m.team_a_name); if (m.team_b_id) nameOf.set(m.team_b_id, m.team_b_name); }
@@ -2108,7 +2111,7 @@ export async function replaceWithdrawnTeam(req: Request, res: Response) {
     if (!newPlayers && out.team_id === team_id) return res.status(400).json({ error: 'Pick another team.', code: 'SAME_TEAM' });
     if (!newPlayers && await isTeamDisbanded(team_id!)) return res.status(410).json(TEAM_DISBANDED);
     if (format === 'groups_knockout') {
-      const ko1 = await mustRead(supabase.from('matches').select('id, team_a_id, team_b_id').eq('tournament_id', id).is('group_label', null).is('bracket', null).eq('round', 1), 'the knockout'); // round 2: never "not drawn" on a failed read
+      const ko1 = await mustRead(pagedRead(() => supabase.from('matches').select('id, team_a_id, team_b_id').eq('tournament_id', id).is('group_label', null).is('bracket', null).eq('round', 1)), 'the knockout'); // round 2: never "not drawn" on a failed read
       if ((ko1 ?? []).some((k) => k.team_a_id || k.team_b_id)) {
         return res.status(409).json({ error: 'The knockout is drawn, so the groups are over.', code: 'KO_DRAWN' });
       }
@@ -2212,7 +2215,7 @@ export async function replaceWithdrawnTeam(req: Request, res: Response) {
     await logChange({ tournament_id: String(id), kind: 'team_replaced', actor_id: userId, before: { out: out.team_id }, after: { in: team_id, fixtures: take.length } }); // P2C-8
     try {
       const outName = (Array.isArray(out.team) ? out.team[0]?.name : (out.team as { name?: string } | null)?.name) ?? 'the withdrawn team';
-      const { data: members } = await supabase.from('team_members').select('user_id').eq('team_id', team_id);
+      const { data: members } = await pagedRead(() => supabase.from('team_members').select('user_id').eq('team_id', team_id));
       await notifyUsers(((members ?? []) as Array<{ user_id: string }>).map((x) => x.user_id), {
         type: 'tournament_updated', title: playerEvent ? 'You’re in' : 'Your team is in', // BD-4: a player / pair
         body: `${inName} takes ${outName}’s place in ${(tournament as { name?: string }).name ?? 'the tournament'}: ${take.length} match${take.length === 1 ? '' : 'es'} to play.`,
@@ -2240,7 +2243,7 @@ async function pointsAdjustGuard(id: string, userId: string): Promise<{ status: 
   if (!['league', 'round_robin', 'groups_knockout', 'swiss', 'box'].includes(String(t.format))) return { status: 409, body: { error: 'Points are adjusted on a table — this tournament has none.', code: 'NO_TABLE' } };
   if (t.status === 'completed' || t.status === 'cancelled') return { status: 409, body: { error: 'The tournament is finished, so its table is fixed.', code: 'TOURNAMENT_FINISHED' } };
   if (t.format === 'groups_knockout') {
-    const ko1 = await mustRead(supabase.from('matches').select('team_a_id, team_b_id').eq('tournament_id', id).is('group_label', null).is('bracket', null).eq('round', 1), 'the knockout draw');
+    const ko1 = await mustRead(pagedRead(() => supabase.from('matches').select('team_a_id, team_b_id').eq('tournament_id', id).is('group_label', null).is('bracket', null).eq('round', 1)), 'the knockout draw');
     if ((ko1 ?? []).some((k) => k.team_a_id || k.team_b_id)) return { status: 409, body: { error: 'The knockout is drawn, so the group tables are fixed.', code: 'KO_DRAWN' } };
   }
   return { t };
@@ -2269,7 +2272,7 @@ export async function addPointsAdjustment(req: Request, res: Response) {
     // the team is told (best effort); the table moves at once
     try {
       const teamName = (Array.isArray(entry.team) ? entry.team[0]?.name : (entry.team as { name?: string } | null)?.name) ?? 'Your team';
-      const { data: members } = await supabase.from('team_members').select('user_id').eq('team_id', team_id);
+      const { data: members } = await pagedRead(() => supabase.from('team_members').select('user_id').eq('team_id', team_id));
       const n = Number(points); const pts = `${Math.abs(n)} point${Math.abs(n) === 1 ? '' : 's'}`;
       await notifyUsers(((members ?? []) as Array<{ user_id: string }>).map((x) => x.user_id), {
         type: 'tournament_updated', title: n > 0 ? 'Points added' : 'Points deducted',
@@ -2639,8 +2642,8 @@ async function changeEntry(id: string, entryId: string, userId: string, body: Re
     try {
       // R1 run (F-R1-5, COVERAGE_MATRIX RL-047): a withdrawal reaches every player of the team, not only its
       // captains — the players lose their fixtures too. Approval and rejection stay with the captains.
-      const membersQ = supabase.from('team_members').select('user_id').eq('team_id', entry.team_id);
-      const { data: managers } = withdrawnNow ? await membersQ : await membersQ.in('role', ['captain', 'vice_captain']);
+      const membersQ = () => supabase.from('team_members').select('user_id').eq('team_id', entry.team_id);
+      const { data: managers } = await pagedRead(() => (withdrawnNow ? membersQ() : membersQ().in('role', ['captain', 'vice_captain'])));
       const to = [...new Set(((managers ?? []) as Array<{ user_id: string | null }>).map((m) => m.user_id).filter((u): u is string => !!u && u !== userId))];
       if (to.length > 0) {
         const { data: team } = await supabase.from('teams').select('name').eq('id', entry.team_id).maybeSingle();
@@ -2760,9 +2763,10 @@ export async function approveEntries(req: Request, res: Response) {
 }
 
 /** E64-007: a pending entry put on the waitlist by a bulk approval (the draw was full) — its captain and co-captains hear. */
-async function tellWaitlisted(teamId: string, actorId: string, teamName: string | null, tournamentName: string | null, tournamentId: string, entryId: string): Promise<void> {
+/** Exported for the unpaged-reads test. */
+export async function tellWaitlisted(teamId: string, actorId: string, teamName: string | null, tournamentName: string | null, tournamentId: string, entryId: string): Promise<void> {
   try {
-    const { data: managers } = await supabase.from('team_members').select('user_id').eq('team_id', teamId).in('role', ['captain', 'vice_captain']);
+    const { data: managers } = await pagedRead(() => supabase.from('team_members').select('user_id').eq('team_id', teamId).in('role', ['captain', 'vice_captain']));
     const to = ((managers ?? []) as Array<{ user_id: string | null }>).map((m) => m.user_id).filter((u): u is string => !!u);
     await notifyUsers(to, {
       type: 'entry_waitlisted',
@@ -2980,7 +2984,7 @@ export async function updateTournament(req: Request, res: Response) {
       delete update.event_label;
       delete update.entry_kind;
       if (update.status === 'completed' && tournament.status !== 'completed') {
-        const evs = await mustRead(supabase.from('tournaments').select('status').eq('parent_id', id), 'the events');
+        const evs = await mustRead(pagedRead(() => supabase.from('tournaments').select('status').eq('parent_id', id)), 'the events');
         if (((evs ?? []) as Array<{ status: string }>).some((e) => e.status !== 'completed' && e.status !== 'cancelled')) {
           return res.status(409).json({ error: 'Finish or cancel every event first.', code: 'EVENTS_UNFINISHED' });
         }
@@ -3004,7 +3008,7 @@ export async function updateTournament(req: Request, res: Response) {
         const lb = eventLabelRefusal(update.event_label);
         if (lb) return res.status(400).json(lb);
         const label = String(update.event_label).trim();
-        const sibs = await mustRead(supabase.from('tournaments').select('id, event_label').eq('parent_id', fam.parent_id), 'the other events');
+        const sibs = await mustRead(pagedRead(() => supabase.from('tournaments').select('id, event_label').eq('parent_id', fam.parent_id)), 'the other events');
         if (((sibs ?? []) as Array<{ id: string; event_label: string | null }>).some((x) => x.id !== id && (x.event_label ?? '').trim().toLowerCase() === label.toLowerCase())) {
           return res.status(400).json({ error: `There are two events called ${label}.`, code: 'DUPLICATE_EVENT' });
         }
@@ -3237,13 +3241,13 @@ export async function updateTournament(req: Request, res: Response) {
         for (const k of SHARED_KEYS) if (k in update) shared[k] = update[k];
         if (Object.keys(shared).length) await supabase.from('tournaments').update(shared).eq('parent_id', id);
         if (typeof update.name === 'string' && update.name !== tournament.name) {
-          const { data: evs } = await supabase.from('tournaments').select('id, event_label').eq('parent_id', id);
+          const { data: evs } = await pagedRead(() => supabase.from('tournaments').select('id, event_label').eq('parent_id', id));
           for (const ev of (evs ?? []) as Array<{ id: string; event_label: string | null }>) {
             await supabase.from('tournaments').update({ name: eventName(update.name, ev.event_label ?? '') }).eq('id', ev.id);
           }
         }
         if (update.status === 'cancelled' && tournament.status !== 'cancelled') {
-          const { data: open } = await supabase.from('tournaments').select('id, name').eq('parent_id', id).in('status', ['upcoming', 'live']);
+          const { data: open } = await pagedRead(() => supabase.from('tournaments').select('id, name').eq('parent_id', id).in('status', ['upcoming', 'live']));
           for (const ev of (open ?? []) as Array<{ id: string; name: string | null }>) {
             await supabase.from('tournaments').update({ status: 'cancelled', updated_at: new Date().toISOString() }).eq('id', ev.id);
             try { await cancelTournamentSideEffects(ev.id, ev.name ?? null, userId); } catch { /* best-effort */ }
@@ -3464,11 +3468,11 @@ export async function getTournamentOrganisers(req: Request, res: Response) {
       .select('created_by, creator:users!created_by(id, name, username, profile_picture_url)')
       .eq('id', id).maybeSingle();
     if (!t) return res.status(404).json({ error: 'Tournament not found' });
-    const { data: co } = await supabase
+    const { data: co } = await pagedRead(() => supabase
       .from('tournament_organisers')
       .select('user_id, role, created_at, user:users!user_id(id, name, username, profile_picture_url)')
       .eq('tournament_id', id)
-      .order('created_at', { ascending: true });
+      .order('created_at', { ascending: true }));
     return res.json({
       creator: (t as any).creator ?? { id: t.created_by },
       co_organisers: (co ?? []).map((c: any) => ({ ...c.user, role: c.role, since: c.created_at })),
@@ -3844,10 +3848,10 @@ export async function getBracket(req: Request, res: Response) {
     }));
 
     // Stage 9 · T7: wild cards, qualifiers and lucky losers, by team (the draw shows "WC", "Q", "LL").
-    const { data: tagged } = await supabase.from('tournament_entries').select('team_id, entry_tag').eq('tournament_id', id).not('entry_tag', 'is', null);
+    const { data: tagged } = await pagedRead(() => supabase.from('tournament_entries').select('team_id, entry_tag').eq('tournament_id', id).not('entry_tag', 'is', null));
     const tags = Object.fromEntries(((tagged ?? []) as Array<{ team_id: string; entry_tag: string }>).map((e) => [e.team_id, e.entry_tag]));
     // N-R7-376 (SIDE-C7-1): who withdrew — the app leaves a withdrawn semi-finalist who lost on a walkover off the podium.
-    const { data: wd } = await supabase.from('tournament_entries').select('team_id').eq('tournament_id', id).eq('status', 'withdrawn');
+    const { data: wd } = await pagedRead(() => supabase.from('tournament_entries').select('team_id').eq('tournament_id', id).eq('status', 'withdrawn'));
     const withdrawn = ((wd ?? []) as Array<{ team_id: string | null }>).map((e) => e.team_id).filter((x): x is string => !!x);
     // Audit A8 (P2C-4 A: the order of play lists "ground, time, teams, umpire"): each match's on-field umpires by name —
     // the match's umpire, then a second umpire — only when asked (?officials=1), so the bracket everyone reads stays as it was.
@@ -5276,7 +5280,8 @@ export async function seedPlayoffs(tournamentId: string, top4: string[], nameOf:
   }
 }
 
-async function insertPlayoffs(tournamentId: string, top4: string[], nameOf: Record<string, string>, made: string[]): Promise<void> {
+/** Exported for the unpaged-reads test. */
+export async function insertPlayoffs(tournamentId: string, top4: string[], nameOf: Record<string, string>, made: string[]): Promise<void> {
   const { data: t, error: tErr } = await supabase.from('tournaments')
     .select('id, name, sport_id, venue, city_id, created_by, match_rules, entry_kind, match_duration_minutes, buffer_minutes').eq('id', tournamentId).maybeSingle();
   if (tErr || !t) throw new Error(tErr?.message ?? 'Tournament not found');
@@ -5307,7 +5312,7 @@ async function insertPlayoffs(tournamentId: string, top4: string[], nameOf: Reco
   made.push(...rows.map((r) => r.id as string)); // taken out again if anything after fails (seedPlayoffs)
   await insertDrawRows(rows);
   try {
-    const { data: members } = await supabase.from('team_members').select('user_id').in('team_id', top4);
+    const { data: members } = await pagedRead(() => supabase.from('team_members').select('user_id').in('team_id', top4));
     const ids = [...new Set([t.created_by as string, ...((members ?? []) as Array<{ user_id: string }>).map((x) => x.user_id)])];
     await notifyUsers(ids, { type: 'tournament_updated', title: 'The play-offs are drawn', body: `${t.name ?? 'The league'}: ${nameOf[top4[0]] ?? '1st'} v ${nameOf[top4[1]] ?? '2nd'} in Qualifier 1, ${nameOf[top4[2]] ?? '3rd'} v ${nameOf[top4[3]] ?? '4th'} in the Eliminator.`, data: { tournamentId } });
   } catch { /* best effort */ }
@@ -6111,7 +6116,8 @@ async function applyKnockoutChangeRows(tournamentId: string, change: { plan: KoP
 }
 
 /** P2C-24 · audit A7: each knockout match whose teams changed is logged, and both sides are told (after the change stands). */
-async function tellKnockoutChange(tournamentId: string, change: { plan: KoPlan | null; changed: string[] }, before: KoSnap[], actorId: string | null, cause: string): Promise<void> {
+/** Exported for the unpaged-reads test. */
+export async function tellKnockoutChange(tournamentId: string, change: { plan: KoPlan | null; changed: string[] }, before: KoSnap[], actorId: string | null, cause: string): Promise<void> {
   for (const id of change.changed) {
     const k = before.find((x) => x.id === id);
     if (!k) continue;
@@ -6128,7 +6134,7 @@ async function tellKnockoutChange(tournamentId: string, change: { plan: KoPlan |
     const now = [a?.id, b?.id].filter(Boolean) as string[];
     const told = [...new Set([...was, ...now])];
     try {
-      const { data: members } = told.length ? await supabase.from('team_members').select('user_id').in('team_id', told) : { data: [] };
+      const { data: members } = told.length ? await pagedRead(() => supabase.from('team_members').select('user_id').in('team_id', told)) : { data: [] };
       await notifyUsers(((members ?? []) as Array<{ user_id: string }>).map((x) => x.user_id), {
         type: 'tournament_updated', title: 'The knockout changed',
         body: `A corrected group result changed this knockout match: ${a?.name ?? 'TBD'} v ${b?.name ?? (a ? 'a bye' : 'TBD')}.`,
@@ -6238,16 +6244,17 @@ export function buildTournamentScheduleConfig(
 
 // Load per-day window overrides (tournament_days) into a Map<'YYYY-MM-DD', {startMin,endMin}>.
 // Read defensively so generation still runs if migration 063 hasn't been applied.
-async function loadDayWindows(tournamentId: string): Promise<Map<string, { startMin: number; endMin: number }>> {
+/** Exported for the unpaged-reads test. */
+export async function loadDayWindows(tournamentId: string): Promise<Map<string, { startMin: number; endMin: number }>> {
   const map = new Map<string, { startMin: number; endMin: number }>();
   try {
     // Badminton gap 1: an event plays in its tournament's day windows.
     const { data: own } = await supabase.from('tournaments').select('parent_id').eq('id', tournamentId).maybeSingle();
     const windowsOf = (own as { parent_id?: string | null } | null)?.parent_id || tournamentId;
-    const { data } = await supabase
+    const { data } = await pagedRead(() => supabase
       .from('tournament_days')
       .select('day_date, start_time, end_time')
-      .eq('tournament_id', windowsOf);
+      .eq('tournament_id', windowsOf));
     for (const row of data ?? []) {
       const ymd = String(row.day_date).slice(0, 10);
       map.set(ymd, {
@@ -7095,8 +7102,8 @@ export async function createLadderChallenge(req: Request, res: Response) {
   // refused with the words a slower second tap gets.
   const made = match as { id: string; created_at?: string | null };
   const key = (m: { id: string; created_at?: string | null }) => `${m.created_at ?? ''}|${m.id}`;
-  const { data: others } = await supabase.from('matches').select('id, created_at, team_a_id, team_b_id')
-    .eq('tournament_id', id).in('status', ['scheduled', 'live']).is('voided_at', null).neq('id', made.id);
+  const { data: others } = await pagedRead(() => supabase.from('matches').select('id, created_at, team_a_id, team_b_id')
+    .eq('tournament_id', id).in('status', ['scheduled', 'live']).is('voided_at', null).neq('id', made.id));
   const earlier = ((others ?? []) as Array<{ id: string; created_at?: string | null; team_a_id: string | null; team_b_id: string | null }>)
     .filter((m) => key(m) < key(made) && [m.team_a_id, m.team_b_id].some((x) => x === challenger || x === body.defender_team_id));
   if (earlier.length) {
@@ -7105,7 +7112,7 @@ export async function createLadderChallenge(req: Request, res: Response) {
     return res.status(409).json({ error: challengeProblem(order, challenger, body.defender_team_id, settingsOf(t).ladder, taken) ?? 'They have a challenge to play first.', code: 'CHALLENGE' });
   }
   try { await fillEntryLineups(String(id)); } catch { /* best effort */ }
-  const { data: mem } = await supabase.from('team_members').select('user_id').eq('team_id', body.defender_team_id);
+  const { data: mem } = await pagedRead(() => supabase.from('team_members').select('user_id').eq('team_id', body.defender_team_id));
   const ids = ((mem ?? []) as Array<{ user_id: string | null }>).map((r) => r.user_id).filter((x): x is string => !!x && x !== userId);
   if (ids.length) void notifyUsers(ids, { type: 'ladder_challenge', title: `Ladder challenge · ${t.name ?? 'the ladder'}`, body: `${nameOf.get(challenger)} challenged you (you’re ${order.indexOf(body.defender_team_id) + 1}, they’re ${order.indexOf(challenger) + 1}).`, data: { matchId: (match as { id: string }).id, tournamentId: String(id) } }, { actorId: userId });
   return res.json({ match_id: (match as { id: string }).id });
@@ -7265,7 +7272,7 @@ export async function nextBoxRound(req: Request, res: Response) {
     const was = before.get(e.team_id) ?? null;
     if (!e.group_label || was === e.group_label) continue;
     const up = was != null && Number(e.group_label) < Number(was);
-    const { data: mem } = await supabase.from('team_members').select('user_id').eq('team_id', e.team_id);
+    const { data: mem } = await pagedRead(() => supabase.from('team_members').select('user_id').eq('team_id', e.team_id));
     const ids = ((mem ?? []) as Array<{ user_id: string | null }>).map((r) => r.user_id).filter((x): x is string => !!x);
     if (ids.length) void notifyUsers(ids, { type: 'box_moved', title: `${was == null ? 'In' : up ? 'Up' : 'Down'} to ${boxLabel(e.group_label)} · ${t.name ?? 'the box league'}`, body: `Round ${round + 1}: you play in ${boxLabel(e.group_label)}.`, data: { tournamentId: String(id) } });
   }

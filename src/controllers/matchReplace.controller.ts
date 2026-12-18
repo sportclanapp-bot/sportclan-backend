@@ -22,6 +22,7 @@ import { mustRead, ReadFailed, READ_FAILED_BODY } from '../utils/mustRead'; // b
 import { isUuid } from '../utils/uuid';
 import { correctionImpactRead, gateMatchRead, laterRoundsGate } from '../utils/swissCorrectionImpact'; // Dipak, 17 Dec 2026 (decision 1)
 import { isTournamentOrganiser } from '../utils/tournamentAuth';
+import { pagedRead } from '../utils/selectAll';
 
 const COPY = ['sport_id', 'tournament_id', 'team_a_id', 'team_b_id', 'team_a_name', 'team_b_name', 'venue', 'city_id', 'format', 'overs',
   'umpire_id', 'scorer_id', 'is_ranked', 'round', 'match_no', 'group_label', 'next_match_id', 'next_slot', 'ground_label', 'rules',
@@ -107,7 +108,7 @@ export async function replaceVoidedMatch(req: Request, res: Response) {
     // The line-ups come along (the rating and record go to the same players).
     // Board audit round 2 (the S1 class): `replaced_by` is this copy's claim — a line-up that isn't copied takes the copy
     // back out and frees the claim, so the next tap makes it whole (never a copy with no line-up, for good).
-    const { data: parts, error: pErr } = await supabase.from('match_participants').select('*').eq('match_id', id);
+    const { data: parts, error: pErr } = await pagedRead(() => supabase.from('match_participants').select('*').eq('match_id', id));
     const copies = ((parts ?? []) as Row[]).map((p) => { const r: Row = { match_id: newId }; for (const k of PART_COPY) if (k in p) r[k] = p[k]; return r; });
     const cErr2 = pErr ?? (copies.length ? (await supabase.from('match_participants').insert(copies)).error : null);
     // Closing check B1 (the class: follow-on writes after the claim): the copy stands only with its line-up, the matches
@@ -180,7 +181,7 @@ export async function undoReplacement(match: Row): Promise<{ status: number; bod
 /** Ids of a tournament's replaced fixtures (hidden from the bracket). Empty before migration 163. */
 export async function replacedMatchIds(tournamentId: string): Promise<Set<string>> {
   try {
-    const { data, error } = await supabase.from('matches').select('id').eq('tournament_id', tournamentId).not('replaced_by', 'is', null);
+    const { data, error } = await pagedRead(() => supabase.from('matches').select('id').eq('tournament_id', tournamentId).not('replaced_by', 'is', null));
     if (error) return new Set();
     return new Set(((data ?? []) as Row[]).map((r) => r.id as string));
   } catch { return new Set(); }

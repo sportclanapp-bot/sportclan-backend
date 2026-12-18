@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import { inBackground } from '../utils/background';
 import { requestKeyOf, isUniqueClash } from '../utils/idempotency';
 import { Request, Response } from 'express';
-import { inParallel, allRows, selectAllIn } from '../utils/selectAll';
+import { inParallel, allRows, selectAllIn, pagedRead } from '../utils/selectAll';
 import { isUuid } from '../utils/uuid';
 import { supabase } from '../utils/supabase';
 import { chunks } from '../utils/inChunks';
@@ -276,14 +276,14 @@ async function enrichChatsOneByOne(chats: Array<Record<string, any>>, userId: st
   // Enrich with participants and last message
   const withUnread = await Promise.all(
     chats.map(async (chat) => {
-      const { data: participants } = await supabase
+      const { data: participants } = await pagedRead(() => supabase
         .from('chat_participants')
         .select(`
           user_id, role,
           user:users!user_id(id, name, username, profile_picture_url)
         `)
         .is('left_at', null)
-        .eq('chat_id', chat.id);
+        .eq('chat_id', chat.id));
 
       const { data: lastMsg } = await supabase
         .from('messages')
@@ -412,14 +412,14 @@ export async function getChat(req: Request, res: Response) {
   const { data: chat, error } = await supabase.from('chats').select('*').eq('id', id).is('deleted_at', null).maybeSingle();
   if (error) return res.status(500).json({ error: sanitizeError(error) });
   if (!chat) return res.status(404).json({ error: 'Chat not found' });
-  const { data: participants } = await supabase
+  const { data: participants } = await pagedRead(() => supabase
     .from('chat_participants')
     .select(`
       user_id, role,
       user:users!user_id(id, name, username, profile_picture_url)
     `)
     .is('left_at', null)
-    .eq('chat_id', id);
+    .eq('chat_id', id));
   const tournamentId = (chat as { is_group?: boolean }).is_group ? await tournamentOfChat(id) : null;
   // Q38: a match's chat says so too (its members follow the match; the app hides the hand controls).
   const matchId = (chat as { is_group?: boolean }).is_group && !tournamentId ? await matchOfChat(id) : null;
@@ -504,17 +504,17 @@ export async function getOrCreateDM(req: Request, res: Response) {
   }
 
   // Find existing DM
-  const { data: myChats } = await supabase
+  const { data: myChats } = await pagedRead(() => supabase
     .from('chat_participants')
     .select('chat_id')
     .is('left_at', null)
-    .eq('user_id', userId);
+    .eq('user_id', userId));
 
-  const { data: theirChats } = await supabase
+  const { data: theirChats } = await pagedRead(() => supabase
     .from('chat_participants')
     .select('chat_id')
     .is('left_at', null)
-    .eq('user_id', other_user_id);
+    .eq('user_id', other_user_id));
 
   const myIds = new Set((myChats || []).map((c) => c.chat_id));
   const commonIds = (theirChats || []).filter((c) => myIds.has(c.chat_id)).map((c) => c.chat_id);
@@ -822,11 +822,11 @@ export async function addMember(req: Request, res: Response) {
   // the adder AND every existing participant.
   const blockedWithNew = await blockedUserIds(user_id);
   if (blockedWithNew.size > 0) {
-    const { data: members } = await supabase
+    const { data: members } = await pagedRead(() => supabase
       .from('chat_participants')
       .select('user_id')
       .is('left_at', null)
-      .eq('chat_id', id);
+      .eq('chat_id', id));
     if ((members ?? []).some((m) => blockedWithNew.has(m.user_id))) {
       return res.status(403).json({ error: 'Can’t add this user — a block exists with a group member.', code: 'BLOCKED_FROM_GROUP' });
     }
@@ -1115,13 +1115,13 @@ export async function getMessages(req: Request, res: Response) {
   // future (set by their /typing pings). Rides the existing 6s message poll, so no
   // extra request and no websocket. Lapses on its own when they stop / send.
   const nowIso = new Date().toISOString();
-  const { data: typingRows } = await supabase
+  const { data: typingRows } = await pagedRead(() => supabase
     .from('chat_participants')
     .select('user_id, typing_until, user:users!user_id(id, name)')
     .is('left_at', null)
     .eq('chat_id', id)
     .neq('user_id', userId)
-    .gt('typing_until', nowIso);
+    .gt('typing_until', nowIso));
   const typing = (typingRows ?? [])
     // SC-431: re-checked against THIS process's clock. The .gt() above uses the
     // database's; when the two drift, a lapsed "typing…" would otherwise linger.
@@ -1398,11 +1398,11 @@ export async function batchMarkRead(req: Request, res: Response) {
   // SC-107 IDOR: only mark messages in chats the caller is a participant of.
   // Fetch the caller's chat ids and constrain the read below to messages in
   // those chats, so a caller can't flip read_by on arbitrary messages by id.
-  const { data: myChats } = await supabase
+  const { data: myChats } = await pagedRead(() => supabase
     .from('chat_participants')
     .select('chat_id')
     .is('left_at', null)
-    .eq('user_id', userId);
+    .eq('user_id', userId));
   let callerChatIds = (myChats ?? []).map((c) => c.chat_id);
   if (callerChatIds.length === 0) return res.json({ success: true, updated: 0 });
 
@@ -1414,12 +1414,12 @@ export async function batchMarkRead(req: Request, res: Response) {
   if (blocked.size > 0) {
     const parts: Array<{ chat_id: string; user_id: string }> = [];
     for (const part of chunks(callerChatIds)) { // BUILD 1.13
-      const { data } = await supabase
+      const { data } = await pagedRead(() => supabase
         .from('chat_participants')
         .select('chat_id, user_id')
         .is('left_at', null)
         .in('chat_id', part)
-        .neq('user_id', userId);
+        .neq('user_id', userId));
       parts.push(...((data ?? []) as Array<{ chat_id: string; user_id: string }>));
     }
     const counts = new Map<string, number>();
@@ -1484,12 +1484,12 @@ export async function markAsRead(req: Request, res: Response) {
   }
 
   // Get unread messages in this chat not sent by me
-  const { data: unread } = await supabase
+  const { data: unread } = await pagedRead(() => supabase
     .from('messages')
     .select('id, read_by, delivered_to')
     .eq('chat_id', id)
     .neq('sender_id', userId)
-    .not('read_by', 'cs', `{${userId}}`);
+    .not('read_by', 'cs', `{${userId}}`));
 
   if (unread && unread.length > 0) {
     for (const msg of unread) {
@@ -1563,14 +1563,14 @@ export async function getGroupMembers(req: Request, res: Response) {
     return res.status(403).json({ error: 'Not a member of this chat' });
   }
 
-  const { data, error } = await supabase
+  const { data, error } = await pagedRead(() => supabase
     .from('chat_participants')
     .select(`
       user_id, role, joined_at,
       user:users!user_id(id, name, username, profile_picture_url)
     `)
     .is('left_at', null)
-    .eq('chat_id', id);
+    .eq('chat_id', id));
 
   if (error) return res.status(500).json({ error: sanitizeError(error) });
   return res.json({ data: data || [] });

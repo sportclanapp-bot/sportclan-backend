@@ -1,5 +1,5 @@
 import { supabase } from './supabase';
-import { selectAllIn } from './selectAll';
+import { selectAllIn, pagedRead } from './selectAll';
 
 /**
  * N-R6-13 (Round 6): a deleted account stays in its group chats (as 'Deleted User'), but when it
@@ -9,8 +9,8 @@ import { selectAllIn } from './selectAll';
  * Best-effort; returns how many groups got a new admin.
  */
 export async function handGroupsToHeirsOnDelete(userId: string): Promise<number> {
-  const { data: mine } = await supabase
-    .from('chat_participants').select('chat_id').is('left_at', null).eq('user_id', userId).eq('role', 'admin');
+  const { data: mine } = await pagedRead(() => supabase
+    .from('chat_participants').select('chat_id').is('left_at', null).eq('user_id', userId).eq('role', 'admin'));
   const chatIds = [...new Set((mine ?? []).map((r: { chat_id: string }) => r.chat_id))];
   if (!chatIds.length) return 0;
   const groups = await selectAllIn<{ id: string; is_group: boolean | null; deleted_at: string | null }>(chatIds, (c, f, t) =>

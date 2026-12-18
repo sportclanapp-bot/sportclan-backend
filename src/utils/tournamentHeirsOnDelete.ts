@@ -8,18 +8,19 @@
  */
 import { supabase } from './supabase';
 import { notifyUsers } from './notify';
+import { pagedRead } from './selectAll';
 
 export const ADMIN_QUEUE_REASON = 'Organiser deleted their account · no co-organiser';
 
 export async function handTournamentsOnDelete(userId: string): Promise<{ handed: Array<{ id: string; to: string }>; queued: string[] }> {
   const out = { handed: [] as Array<{ id: string; to: string }>, queued: [] as string[] };
-  const { data: mine } = await supabase.from('tournaments').select('id, name')
-    .eq('created_by', userId).is('parent_id', null).in('status', ['upcoming', 'live']);
+  const { data: mine } = await pagedRead(() => supabase.from('tournaments').select('id, name')
+    .eq('created_by', userId).is('parent_id', null).in('status', ['upcoming', 'live']));
   for (const t of (mine ?? []) as Array<{ id: string; name: string | null }>) {
-    const { data: orgs } = await supabase.from('tournament_organisers')
+    const { data: orgs } = await pagedRead(() => supabase.from('tournament_organisers')
       .select('user_id, created_at')
       .eq('tournament_id', t.id).neq('user_id', userId)
-      .order('created_at', { ascending: true }).order('user_id', { ascending: true });
+      .order('created_at', { ascending: true }).order('user_id', { ascending: true }));
     const ids = ((orgs ?? []) as Array<{ user_id: string }>).map((o) => o.user_id);
     const { data: live } = ids.length
       ? await supabase.from('users').select('id').in('id', ids).is('deleted_at', null)

@@ -16,7 +16,7 @@ import { notifyUsers } from '../utils/notify';
 import { invokeController } from '../utils/invokeController';
 import { startCorrection, voidMatch } from './matches.controller';
 import { replaceVoidedMatch } from './matchReplace.controller';
-import { allRows } from '../utils/selectAll';
+import { allRows, pagedRead } from '../utils/selectAll';
 import { sideTexts } from '../utils/matchNames';
 import { plural } from '../utils/plural';
 
@@ -42,7 +42,7 @@ async function captainOf(matchTeams: Array<string | null>, userId: string): Prom
 async function membersOf(teamIds: Array<string | null>): Promise<string[]> {
   const ids = teamIds.filter(Boolean) as string[];
   if (!ids.length) return [];
-  const { data } = await supabase.from('team_members').select('user_id').in('team_id', ids);
+  const { data } = await pagedRead(() => supabase.from('team_members').select('user_id').in('team_id', ids));
   return [...new Set(((data ?? []) as Array<{ user_id: string }>).map((r) => r.user_id))];
 }
 async function openQuestion(matchId: string) {

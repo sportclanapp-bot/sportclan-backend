@@ -51,8 +51,9 @@ describe('SC-67 smart-match job', () => {
     expect(users).toHaveLength(1);
     expect(users[0]).toContain('in:["city_id",["pune"]]');
     expect(mockLog.filter((q) => q[0] === 'from:matches')).toHaveLength(1);
-    // no paging over every inactive user
-    expect(users[0].some((c) => c.startsWith('range:'))).toBe(false);
+    // no paging over every inactive user: only today's cities' are read (whole, 1000 at a time since the
+    // unpaged-reads sweep — under 1000 of them is one request)
+    expect(users[0].filter((c) => c.startsWith('range:'))).toEqual(['range:[0,999]']);
   });
 
   it('K1-53 (ea8f1e8): 200 candidates → a fixed few queries, one bulk claim, one bulk notification insert', async () => {

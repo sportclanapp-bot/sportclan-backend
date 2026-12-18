@@ -21,7 +21,7 @@ import { CONSOLATION_ONLY } from '../utils/drawLinks';
  * team lists, search or pickers, and their roster can't be changed through the
  * team routes.
  */
-import { allRows, selectAll, selectAllIn } from '../utils/selectAll';
+import { allRows, selectAll, selectAllIn, pagedRead, pagedReadIn } from '../utils/selectAll';
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
 import { mustCount, mustRead } from '../utils/mustRead'; // board audit round 2 (class sweep)
@@ -510,12 +510,12 @@ export async function relatedEntries(req: Request, res: Response) {
     const players = ((members ?? []) as Array<{ user_id: string }>).map((m) => m.user_id);
     let others: Array<{ tournament_id: string; event_label: string | null; entry_id: string; team_name: string | null; status: string }> = [];
     if (t.parent_id && players.length) {
-      const sibs = await mustRead(supabase.from('tournaments').select('id, event_label, status').eq('parent_id', t.parent_id).neq('id', t.id).in('status', ['upcoming', 'live']), 'the other events');
+      const sibs = await mustRead(pagedRead(() => supabase.from('tournaments').select('id, event_label, status').eq('parent_id', t.parent_id).neq('id', t.id).in('status', ['upcoming', 'live'])), 'the other events');
       const sib = (sibs ?? []) as Array<{ id: string; event_label: string | null }>;
       if (sib.length) {
-        const ents = await mustRead(supabase.from('tournament_entries').select('id, tournament_id, team_id, status').in('tournament_id', sib.map((x) => x.id)).in('status', ['pending', 'approved', 'waitlisted']), 'the other events\u2019 entries');
+        const ents = await mustRead(pagedRead(() => supabase.from('tournament_entries').select('id, tournament_id, team_id, status').in('tournament_id', sib.map((x) => x.id)).in('status', ['pending', 'approved', 'waitlisted'])), 'the other events\u2019 entries');
         const rows = (ents ?? []) as Array<{ id: string; tournament_id: string; team_id: string; status: string }>;
-        const mem2 = rows.length ? await mustRead(supabase.from('team_members').select('team_id, user_id').in('team_id', rows.map((r) => r.team_id)).in('user_id', players), 'the other events\u2019 players') : [];
+        const mem2 = rows.length ? await mustRead(pagedReadIn(rows.map((r) => r.team_id), (c) => supabase.from('team_members').select('team_id, user_id').in('team_id', c).in('user_id', players)), 'the other events\u2019 players') : [];
         const hit = new Set(((mem2 ?? []) as Array<{ team_id: string }>).map((m) => m.team_id));
         const { data: names } = hit.size ? await supabase.from('teams').select('id, name').in('id', [...hit]) : { data: [] };
         const nameOf = new Map(((names ?? []) as Array<{ id: string; name: string }>).map((x) => [x.id, x.name]));

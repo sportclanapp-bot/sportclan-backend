@@ -24,6 +24,7 @@ jest.mock('../utils/supabase', () => {
       not: (c: string, _op: string, v: null) => { filters.push((r) => (r[c] ?? null) !== v); return q; },
       in: (c: string, v: unknown[]) => { filters.push((r) => v.includes(r[c])); return q; },
       order: () => q,
+      range: () => q,
       limit: () => q,
       maybeSingle: () => Promise.resolve({ data: run()[0] ?? null, error: null }),
       single: () => Promise.resolve({ data: run()[0] ?? null, error: null }),

@@ -20,6 +20,7 @@ import { isUuid } from '../utils/uuid';
 import { isTeamManager, isTeamCaptain, getTeamRole } from '../utils/teamAuth';
 import { computeTeamRecord } from '../utils/teamRecord';
 import { detectProfanity } from '../utils/profanity';
+import { pagedRead } from '../utils/selectAll';
 
 export function generateJoinCode(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -282,10 +283,10 @@ export async function getTeam(req: Request, res: Response) {
       supabase.from('team_members').select('id').eq('team_id', id).eq('user_id', userId).maybeSingle(),
       // SC-79: `!inner` + filter hides soft-deleted members from the roster
       // (belt-and-suspenders alongside the delete-time captaincy transfer).
-      excludeDeletedEmbed(supabase
+      pagedRead(() => excludeDeletedEmbed(supabase
         .from('team_members')
         .select('id, role, jersey_number, joined_at, user:user_id!inner (id, name, username, profile_picture_url)')
-        .eq('team_id', id), 'user'),
+        .eq('team_id', id), 'user')),
       // SC-293: the team's W/L record (same computeTeamRecord Insights uses).
       computeTeamRecord(id),
       // SC-371: ask the database for the member count (see below).
@@ -409,7 +410,7 @@ export async function addTeamMember(req: Request, res: Response) {
     // doesn't say who blocked whom.
     const blockedWithTarget = await blockedUserIds(user_id);
     if (blockedWithTarget.size > 0) {
-      const { data: current } = await supabase.from('team_members').select('user_id').eq('team_id', id);
+      const { data: current } = await pagedRead(() => supabase.from('team_members').select('user_id').eq('team_id', id));
       if ((current ?? []).some((m) => blockedWithTarget.has(m.user_id as string))) {
         return res.status(403).json({ error: 'You can’t add this person.', code: 'BLOCKED_FROM_TEAM' });
       }
@@ -508,13 +509,13 @@ export async function removeTeamMember(req: Request, res: Response) {
       // already prefer vice_captain. Before SC-267 this picked oldest-only, so
       // the successor differed by HOW the captain departed (self-leave vs
       // account-delete). Now consistent: the co-captain inherits either way.
-      const { data: others } = await supabase
+      const { data: others } = await pagedRead(() => supabase
         .from('team_members')
         .select('user_id, role, joined_at')
         .eq('team_id', id)
         .neq('user_id', userId)
         .order('joined_at', { ascending: true, nullsFirst: true })
-        .order('user_id', { ascending: true });
+        .order('user_id', { ascending: true }));
       const list = others ?? [];
       const heir = (list.find((m) => m.role === 'vice_captain')?.user_id
         ?? list[0]?.user_id) as string | undefined;
@@ -761,7 +762,7 @@ async function createJoinRequest(
   // even request (the team chat is a shared private space). Same as instant-join.
   const blocked = await blockedUserIds(userId);
   if (blocked.size > 0) {
-    const { data: members } = await supabase.from('team_members').select('user_id').eq('team_id', teamId);
+    const { data: members } = await pagedRead(() => supabase.from('team_members').select('user_id').eq('team_id', teamId));
     if ((members ?? []).some((m) => blocked.has(m.user_id as string))) {
       return { status: 403, body: { error: 'You can’t join this team.', code: 'BLOCKED_FROM_TEAM' } };
     }
@@ -797,8 +798,8 @@ async function createJoinRequest(
 
   // Notify the managers (captain + co-captains) — ungated (actionable).
   try {
-    const { data: mgrs } = await supabase
-      .from('team_members').select('user_id').eq('team_id', teamId).in('role', ['captain', 'vice_captain']);
+    const { data: mgrs } = await pagedRead(() => supabase
+      .from('team_members').select('user_id').eq('team_id', teamId).in('role', ['captain', 'vice_captain']));
     const mgrIds = (mgrs ?? []).map((m) => m.user_id as string).filter((uid) => uid !== userId);
     if (mgrIds.length > 0) {
       const { data: requester } = await supabase.from('users').select('name').eq('id', userId).maybeSingle();
@@ -864,8 +865,8 @@ async function joinOpenTeam(team: { id: string; name: string }, userId: string):
     // is bypassed into a private shared space. Reuses blocks.ts.
     const blocked = await blockedUserIds(userId);
     if (blocked.size > 0) {
-      const { data: members } = await supabase
-        .from('team_members').select('user_id').eq('team_id', team.id);
+      const { data: members } = await pagedRead(() => supabase
+        .from('team_members').select('user_id').eq('team_id', team.id));
       if ((members ?? []).some((m) => blocked.has(m.user_id as string))) {
         return reply(403, { error: 'You can’t join this team.', code: 'BLOCKED_FROM_TEAM' });
       }
@@ -936,11 +937,11 @@ export async function listTeamBans(req: Request, res: Response) {
   if (!(await isTeamManager(id, userId))) {
     return res.status(403).json({ error: 'Only the captain or a co-captain can see removed members' });
   }
-  const { data, error } = await supabase
+  const { data, error } = await pagedRead(() => supabase
     .from('team_bans')
     .select('user_id, created_at, user:users!user_id(id, name, username, profile_picture_url)')
     .eq('team_id', id)
-    .order('created_at', { ascending: false });
+    .order('created_at', { ascending: false }));
   if (error) return res.status(500).json({ error: sanitizeError(error) });
   return res.json({ bans: data ?? [], data: data ?? [] });
 }
@@ -1060,20 +1061,20 @@ export async function listJoinRequests(req: Request, res: Response) {
     const withDeclined = req.query?.include === 'declined';
     const [isManager, { data }, declined] = await Promise.all([
       isTeamManager(id, userId),
-      excludeDeletedEmbed(supabase
+      pagedRead(() => excludeDeletedEmbed(supabase
         .from('team_join_requests')
         .select('id, user_id, status, requested_at, user:user_id!inner (id, name, username, profile_picture_url)')
         .eq('team_id', id)
         .eq('status', 'pending')
-        .order('requested_at', { ascending: true }), 'user'),
+        .order('requested_at', { ascending: true }), 'user')),
       withDeclined
-        ? excludeDeletedEmbed(supabase
+        ? pagedRead(() => excludeDeletedEmbed(supabase
           .from('team_join_requests')
           .select('id, user_id, status, requested_at, decided_at, user:user_id!inner (id, name, username, profile_picture_url)')
           .eq('team_id', id)
           .eq('status', 'rejected')
           .gte('decided_at', new Date(Date.now() - REREQUEST_COOLDOWN_MS).toISOString())
-          .order('decided_at', { ascending: false }), 'user')
+          .order('decided_at', { ascending: false }), 'user'))
         : Promise.resolve({ data: null }),
     ]);
     if (!isManager) {
@@ -1124,7 +1125,7 @@ export async function decideJoinRequest(req: Request, res: Response) {
       // approve (the both-ends gate). Same semantics as instant-join.
       const blocked = await blockedUserIds(targetUserId);
       if (blocked.size > 0) {
-        const { data: members } = await supabase.from('team_members').select('user_id').eq('team_id', id);
+        const { data: members } = await pagedRead(() => supabase.from('team_members').select('user_id').eq('team_id', id));
         if ((members ?? []).some((m) => blocked.has(m.user_id as string))) {
           return res.status(403).json({ error: 'This user can’t join — a block exists with a team member.', code: 'BLOCKED_FROM_TEAM' });
         }

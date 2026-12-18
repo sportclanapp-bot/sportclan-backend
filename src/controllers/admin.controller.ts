@@ -22,6 +22,7 @@ import { detectProfanity } from '../utils/profanity';
 import { sendPushToTokens } from '../utils/expoPush';
 import { adminWhitelist } from '../middleware/admin.middleware';
 import { isUuid } from '../utils/uuid';
+import { pagedReadIn } from '../utils/selectAll';
 
 /**
  * Admin controller · stats + moderation + broadcast.
@@ -475,7 +476,7 @@ export function wantsAnnouncementPush(prefs: unknown): boolean {
 /** Decision 14: push one broadcast chunk to every device those users have. Never throws. */
 export async function pushBroadcastChunk(userIds: string[], title: string, body: string): Promise<number> {
   try {
-    const { data: tokens } = await supabase.from('push_tokens').select('token').in('user_id', userIds);
+    const { data: tokens } = await pagedReadIn(userIds, (c) => supabase.from('push_tokens').select('token').in('user_id', c));
     const list = (tokens ?? []).map((t: { token: string }) => t.token);
     if (list.length === 0) return 0;
     return await sendPushToTokens(list, { title, body, data: { type: 'system', broadcast: 'true' } });

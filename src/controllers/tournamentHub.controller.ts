@@ -5,7 +5,7 @@
  * the bracket, rank the table, decide who plays next — is a LOCAL VIEW over data
  * it downloaded here, and syncs back through paths that already exist.
  */
-import { allRows } from '../utils/selectAll';
+import { allRows, pagedRead, pagedReadIn } from '../utils/selectAll';
 import type { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
 import { deviceIdOf } from '../utils/deviceHeader';
@@ -68,7 +68,7 @@ export async function getOfflinePack(req: Request, res: Response) {
         .eq('tournament_id', id)
         .order('round', { ascending: true })
         .order('match_no', { ascending: true })),
-      supabase.from('tournament_organisers').select('user_id').eq('tournament_id', id),
+      pagedRead(() => supabase.from('tournament_organisers').select('user_id').eq('tournament_id', id)),
     ]);
 
     // Who might sign a result today: the organisers, plus every fixture's umpire and scorer
@@ -83,10 +83,10 @@ export async function getOfflinePack(req: Request, res: Response) {
     ].filter(Boolean));
 
     const { data: keys } = signerIds.size
-      ? await supabase.from('device_signing_keys')
+      ? await pagedReadIn([...signerIds], (c) => supabase.from('device_signing_keys')
         .select('user_id, device_id, public_key')
-        .in('user_id', [...signerIds])
-        .is('revoked_at', null)
+        .in('user_id', c)
+        .is('revoked_at', null))
       : { data: [] as unknown[] };
 
     return res.json({
@@ -248,12 +248,12 @@ export async function listDiscrepancies(req: Request, res: Response) {
   try {
     const { id } = req.params;
     if (!(await mustOrganise(id!, userId, res))) return;
-    const { data } = await supabase
+    const { data } = await pagedRead(() => supabase
       .from('result_discrepancies')
       .select('*, match:matches(id, team_a_id, team_b_id, team_a_name, team_b_name, round, match_no, status, winner_team_id)')
       .eq('tournament_id', id)
       .is('resolved_at', null)
-      .order('detected_at', { ascending: false });
+      .order('detected_at', { ascending: false }));
     return res.json({ discrepancies: data ?? [] });
   } catch (e) {
     console.error('listDiscrepancies error:', e instanceof Error ? e.message : e);

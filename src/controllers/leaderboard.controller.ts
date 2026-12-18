@@ -1,4 +1,4 @@
-import { selectAll } from '../utils/selectAll';
+import { selectAll, pagedRead } from '../utils/selectAll';
 import { hideTestFor, testUserIdSet } from '../utils/testContent';
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
@@ -113,7 +113,7 @@ export async function getLeaderboard(req: Request, res: Response) {
       // F060 (launch test plan): no city set — say so (needs_city), so the app can
       // ask for one instead of "No ranked players yet".
       if (!myCityId) return res.json({ leaderboard: [], me: null, needs_city: true, ...pageMeta(0, p) });
-      const { data: cityUsers } = await supabase.from('users').select('id').eq('city_id', myCityId);
+      const { data: cityUsers } = await pagedRead(() => supabase.from('users').select('id').eq('city_id', myCityId));
       cityUserIds = (cityUsers || []).map((u: any) => u.id);
       if (cityUserIds.length === 0) return res.json({ leaderboard: [], me: null, ...pageMeta(0, p) });
     }

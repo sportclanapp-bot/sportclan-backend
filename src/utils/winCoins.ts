@@ -19,6 +19,7 @@
 import { supabase } from './supabase';
 import { matchSideLabels, sideTexts } from './matchNames';
 import { awardCoins } from './coins';
+import { pagedRead, pagedReadIn } from './selectAll';
 
 export const WIN_COINS = 5;
 
@@ -53,7 +54,7 @@ export async function reconcileWinCoins(matchId: string): Promise<void> {
     .eq('id', matchId)
     .maybeSingle();
   if (!match) return;
-  const { data: parts } = await supabase.from('match_participants').select('user_id, team_side').eq('match_id', matchId);
+  const { data: parts } = await pagedRead(() => supabase.from('match_participants').select('user_id, team_side').eq('match_id', matchId));
   const participants = (parts ?? []) as Array<{ user_id: string; team_side: string | null }>;
   if (participants.length === 0) return;
 
@@ -72,7 +73,7 @@ export async function reconcileWinCoins(matchId: string): Promise<void> {
   const ids = participants.map((p) => p.user_id);
   const prefix = `win_match_${matchId}`;
   const [{ data: events }, { data: users }] = await Promise.all([
-    supabase.from('coin_events').select('user_id, event_type, coins').in('user_id', ids).like('event_type', `${prefix}%`),
+    pagedReadIn(ids, (c) => supabase.from('coin_events').select('user_id, event_type, coins').in('user_id', c).like('event_type', `${prefix}%`)),
     supabase.from('users').select('id, coin_balance').in('id', ids),
   ]);
   const ledger = new Map<string, number>();

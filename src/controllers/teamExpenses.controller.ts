@@ -1,5 +1,5 @@
 import { deleteMatching } from '../utils/softDelete';
-import { selectAll } from '../utils/selectAll';
+import { selectAll, pagedRead } from '../utils/selectAll';
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
 import { sanitizeError } from '../utils/response';
@@ -441,8 +441,8 @@ export async function updateExpense(req: Request, res: Response) {
       // Each entry must be a CURRENT member, or already in this expense's split.
       // The second clause matters: a frozen split legitimately names people who
       // have since left, and correcting an expense must not force them out of it.
-      const { data: roster } = await supabase
-        .from('team_members').select('user_id').eq('team_id', id);
+      const { data: roster } = await pagedRead(() => supabase
+        .from('team_members').select('user_id').eq('team_id', id));
       const allowed = new Set<string>([
         ...((roster ?? []).map((m: { user_id: string }) => m.user_id)),
         ...(((existing as { split_among?: string[] }).split_among) ?? []),
@@ -549,10 +549,10 @@ export async function deleteExpense(req: Request, res: Response) {
  * capture the split set. Never called when reading an existing expense.
  */
 async function currentRoster(teamId: string): Promise<string[]> {
-  const { data } = await supabase
+  const { data } = await pagedRead(() => supabase
     .from('team_members')
     .select('user_id')
-    .eq('team_id', teamId);
+    .eq('team_id', teamId));
   return (data ?? []).map((m: { user_id: string }) => m.user_id).filter(Boolean);
 }
 

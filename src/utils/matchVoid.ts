@@ -26,6 +26,7 @@
 import { supabase } from './supabase';
 import { mustRead } from './mustRead'; // board audit round 2 (class sweep): a gate's read fails closed
 import { countsTowardRecord } from './matchCounts';
+import { pagedRead } from './selectAll';
 
 /** Columns any caller needs to decide and display void state. */
 export const VOID_COLUMNS = 'voided_at, voided_by, void_reason';
@@ -135,10 +136,10 @@ export async function recordDeltas(matchId: string): Promise<ProfileDelta[]> {
     .maybeSingle(), 'the match');
   if (!match) return [];
 
-  const parts = await mustRead(supabase
+  const parts = await mustRead(pagedRead(() => supabase
     .from('match_participants')
     .select('user_id, team_side')
-    .eq('match_id', matchId), 'the line-up');
+    .eq('match_id', matchId)), 'the line-up');
   const participants = parts ?? [];
 
   // A walkover records a winner without a played game and applies no attribution.
@@ -156,10 +157,10 @@ export async function recordDeltas(matchId: string): Promise<ProfileDelta[]> {
     if (participants.length === 0) return [];
   }
 
-  const history = await mustRead(supabase
+  const history = await mustRead(pagedRead(() => supabase
     .from('rating_history')
     .select('user_id, delta')
-    .eq('match_id', matchId), 'the rating rows');
+    .eq('match_id', matchId)), 'the rating rows');
   const deltaByUser = new Map<string, number>();
   for (const h of history ?? []) deltaByUser.set(h.user_id, Number(h.delta ?? 0));
 

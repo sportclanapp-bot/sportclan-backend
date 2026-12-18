@@ -44,6 +44,7 @@ import { notifyUsers } from '../utils/notify';
 import { matchSideLabels, matchSideTexts, sideTexts, UNNAMED_SIDE } from '../utils/matchNames';
 import { shortLineupRefusal } from '../utils/walkoverRules';
 import { fewestPlayersFor, tieOrderNeeds } from './squads.controller';
+import { pagedRead } from '../utils/selectAll';
 
 type Side = 'A' | 'B';
 type Lineup = Record<string, string[]>;
@@ -99,7 +100,7 @@ async function load(id: string) {
 const hasPositions = (spec: TieSpec) => spec.rubbers.some((r) => r.a && r.b);
 
 async function lineupsOf(matchId: string): Promise<Record<Side, Lineup | null>> {
-  const data = await mustRead(supabase.from('match_participants').select('user_id, team_side, role').eq('match_id', matchId), 'the line-ups');
+  const data = await mustRead(pagedRead(() => supabase.from('match_participants').select('user_id, team_side, role').eq('match_id', matchId)), 'the line-ups');
   const out: Record<Side, Lineup | null> = { A: null, B: null };
   for (const p of (data ?? []) as Array<{ user_id: string; team_side: Side | null; role: string | null }>) {
     if (!p.team_side) continue;
@@ -141,7 +142,7 @@ export async function getTieLineup(req: Request, res: Response) {
     const memIds: Record<Side, string[]> = { A: [], B: [] };
     for (const s of ['A', 'B'] as Side[]) {
       if (!can[s] || !teamOf[s] || m.status !== 'scheduled') continue;
-      const { data } = await supabase.from('team_members').select('user_id').eq('team_id', teamOf[s]!);
+      const { data } = await pagedRead(() => supabase.from('team_members').select('user_id').eq('team_id', teamOf[s]!));
       memIds[s] = ((data ?? []) as Array<{ user_id: string }>).map((r) => r.user_id);
     }
     const all = [...new Set([...ids, ...memIds.A, ...memIds.B])];
@@ -209,7 +210,7 @@ export async function setTieLineup(req: Request, res: Response) {
     const official = m.umpire_id === userId || (!!m.tournament_id && (await isTournamentOrganiser(m.tournament_id, userId)));
     if (!official && !(await isTeamManager(teamId, userId))) return res.status(403).json({ error: 'Only this side’s captain (or the organiser) gives its order.' });
     if (m.status !== 'scheduled') return res.status(409).json({ error: 'The tie has started, so the order is fixed.', code: 'LINEUP_LOCKED' });
-    const { data: mem } = await supabase.from('team_members').select('user_id').eq('team_id', teamId);
+    const { data: mem } = await pagedRead(() => supabase.from('team_members').select('user_id').eq('team_id', teamId));
     const members = new Set(((mem ?? []) as Array<{ user_id: string }>).map((r) => r.user_id));
     // Stage 10 · TT1: positions named once fill their matches; the free choices come as before.
     const posIn = req.body?.positions;
@@ -220,7 +221,7 @@ export async function setTieLineup(req: Request, res: Response) {
     if (bad) return res.status(400).json({ error: bad, code: 'BAD_LINEUP' });
     // Stage 12 · CH5: a fixed board order — the squad's numbers (1 = top board) go down the boards.
     if (spec.boardOrder && m.tournament_id) {
-      const sq = await mustRead(supabase.from('tournament_squads').select('user_id, jersey_number').eq('tournament_id', m.tournament_id).eq('team_id', teamId).is('removed_at', null), 'the squad\u2019s board order');
+      const sq = await mustRead(pagedRead(() => supabase.from('tournament_squads').select('user_id, jersey_number').eq('tournament_id', m.tournament_id).eq('team_id', teamId).is('removed_at', null)), 'the squad\u2019s board order');
       const rank = new Map(((sq ?? []) as Array<{ user_id: string | null; jersey_number: number | null }>).filter((r) => r.user_id && r.jersey_number != null).map((r) => [r.user_id!, r.jersey_number!]));
       if (rank.size) {
         const seq = spec.rubbers.map((r) => (lineup as Record<string, string[]>)[r.key]?.[0]).filter((u): u is string => !!u);
@@ -281,7 +282,7 @@ export async function setTieLineup(req: Request, res: Response) {
     // Both orders in (for the first time): both sides hear it.
     if (otherWasIn && !wasIn) {
       try {
-        const { data: tm } = await supabase.from('team_members').select('user_id').in('team_id', [m.team_a_id, m.team_b_id].filter(Boolean) as string[]);
+        const { data: tm } = await pagedRead(() => supabase.from('team_members').select('user_id').in('team_id', [m.team_a_id, m.team_b_id].filter(Boolean) as string[]));
         const ids = [...new Set(((tm ?? []) as Array<{ user_id: string }>).map((r) => r.user_id))].filter((u) => u !== userId);
         if (ids.length) {
           // E64 decisions D-30: a registered team's name (a team match stores none — they're attached when read).

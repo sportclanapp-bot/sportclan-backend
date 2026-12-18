@@ -22,6 +22,7 @@ import { LIMITS } from './validation';
 import { detectProfanity } from './profanity';
 import { sportKeyOf } from './tournamentSettings';
 import type { TournamentStatus } from './tournamentStatus';
+import { pagedRead } from './selectAll';
 
 export const EVENT_LABEL_MAX = 60;
 export const ENTRY_KINDS = ['team', 'singles', 'doubles'] as const;
@@ -151,7 +152,7 @@ export async function familyIds(tournamentId: string): Promise<string[]> {
   if (!row) return [tournamentId];
   const root = row.parent_id || (row.is_parent ? row.id : null);
   if (!root) return [tournamentId];
-  const events = await mustRead(supabase.from('tournaments').select('id').eq('parent_id', root), 'the events');
+  const events = await mustRead(pagedRead(() => supabase.from('tournaments').select('id').eq('parent_id', root)), 'the events');
   return [root, ...((events ?? []) as Array<{ id: string }>).map((e) => e.id)];
 }
 
@@ -160,7 +161,7 @@ export async function refreshParentStatus(parentId: string): Promise<TournamentS
   try {
     const [{ data: parent }, { data: events }] = await Promise.all([
       supabase.from('tournaments').select('id, status, is_parent').eq('id', parentId).maybeSingle(),
-      supabase.from('tournaments').select('status').eq('parent_id', parentId),
+      pagedRead(() => supabase.from('tournaments').select('status').eq('parent_id', parentId)),
     ]);
     if (!parent || !(parent as { is_parent?: boolean }).is_parent) return null;
     const current = (parent as { status: TournamentStatus }).status;
@@ -187,19 +188,19 @@ export const EVENT_SUMMARY_COLS = 'id, name, event_label, event_order, entry_kin
 
 /** A parent's events in their order, each with its approved-entry count. */
 export async function eventsOf(parentId: string): Promise<Array<Record<string, unknown>>> {
-  const { data } = await supabase
+  const { data } = await pagedRead(() => supabase
     .from('tournaments')
     .select(EVENT_SUMMARY_COLS)
     .eq('parent_id', parentId)
     .order('event_order', { ascending: true })
-    .order('created_at', { ascending: true });
+    .order('created_at', { ascending: true }));
   const events = (data ?? []) as Array<Record<string, unknown>>;
   if (events.length === 0) return events;
-  const { data: entries } = await supabase
+  const { data: entries } = await pagedRead(() => supabase
     .from('tournament_entries')
     .select('tournament_id, status')
     .in('tournament_id', events.map((e) => e.id as string))
-    .in('status', ['pending', 'approved']);
+    .in('status', ['pending', 'approved']));
   const approved = new Map<string, number>();
   const pending = new Map<string, number>();
   for (const r of (entries ?? []) as Array<{ tournament_id: string; status: string }>) {

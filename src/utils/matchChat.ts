@@ -8,6 +8,7 @@
 import { joinChat, leaveChat } from './chatMembership';
 import { planChatSync, type ChatAudience } from './tournamentChat';
 import { supabase } from './supabase';
+import { pagedRead } from './selectAll';
 
 export const MATCH_CHAT = {
   error: 'This is a match’s chat. Its members follow the match: the organiser, the officials and the players.',
@@ -28,7 +29,7 @@ export async function matchOfChat(chatId: string): Promise<string | null> {
 export async function matchChatAudience(matchId: string): Promise<(ChatAudience & { chatId: string | null }) | null> {
   const [mRes, pRes] = await Promise.all([
     supabase.from('matches').select('chat_id, created_by, umpire_id, scorer_id').eq('id', matchId).maybeSingle(),
-    supabase.from('match_participants').select('user_id').eq('match_id', matchId),
+    pagedRead(() => supabase.from('match_participants').select('user_id').eq('match_id', matchId)),
   ]);
   if (mRes.error || pRes.error || !mRes.data) return null;
   const m = mRes.data as { chat_id?: string | null; created_by?: string | null; umpire_id?: string | null; scorer_id?: string | null };
@@ -52,8 +53,8 @@ export async function syncMatchChatMembers(matchId: string): Promise<{ added: nu
     const audience = await matchChatAudience(matchId);
     if (!audience || !audience.chatId) return null;
     const chatId = audience.chatId;
-    const { data: current, error } = await supabase
-      .from('chat_participants').select('user_id, role').is('left_at', null).eq('chat_id', chatId);
+    const { data: current, error } = await pagedRead(() => supabase
+      .from('chat_participants').select('user_id, role').is('left_at', null).eq('chat_id', chatId));
     if (error) return null;
     const plan = planChatSync(audience, (current ?? []) as Array<{ user_id: string; role: string }>);
     // byAdmin: the match decides, so someone once removed by hand comes back while they are in it.

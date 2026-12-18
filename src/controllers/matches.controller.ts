@@ -19,7 +19,7 @@ import { matchEventsAll } from '../utils/matchEventsAll';
 import { sportTerms } from '../utils/sportTerms';
 import { sportSlugOf } from '../utils/sportSlug';
 import { plural } from '../utils/plural';
-import { selectAll, IN_CHUNK } from '../utils/selectAll';
+import { selectAll, IN_CHUNK, pagedRead } from '../utils/selectAll';
 import { writeAbandonNotes } from '../utils/abandonNote';
 import { syncMatchChatMembers } from '../utils/matchChat';
 import { syncAfterSuccess } from '../utils/tournamentChat';
@@ -854,13 +854,13 @@ export async function listOpenMatches(req: Request, res: Response) {
     // that could still be suggested matters — scheduled, open, not past — and it
     // is left out here in code, never in the URL.
     const cutoffIso = discoveryCutoffIso();
-    const { data: joinedRows } = await supabase
+    const { data: joinedRows } = await pagedRead(() => supabase
       .from('match_participants')
       .select('match_id, match:matches!inner(id)')
       .eq('user_id', userId)
       .eq('match.status', 'scheduled')
       .eq('match.is_open', true)
-      .gte('match.scheduled_at', cutoffIso);
+      .gte('match.scheduled_at', cutoffIso));
     const joinedIds = new Set((joinedRows ?? []).map((r) => r.match_id as string));
     let query = supabase
       .from('matches')
@@ -904,8 +904,8 @@ export async function listOpenMatches(req: Request, res: Response) {
       const ids = (data ?? []).map((m) => m.id as string);
       for (const m of data ?? []) if (blocked.has(m.created_by as string)) blockedMatchIds.add(m.id as string);
       if (ids.length > 0) {
-        const { data: bp } = await supabase
-          .from('match_participants').select('match_id').in('match_id', ids).in('user_id', [...blocked]);
+        const { data: bp } = await pagedRead(() => supabase
+          .from('match_participants').select('match_id').in('match_id', ids).in('user_id', [...blocked]));
         for (const r of bp ?? []) blockedMatchIds.add(r.match_id as string);
       }
     }
@@ -958,10 +958,10 @@ export async function listOpenMatches(req: Request, res: Response) {
       );
       const creatorRating = new Map<string, number>(); // key `${creatorId}:${sportId}`
       if (creatorIds.length > 0) {
-        const { data: crs } = await supabase
+        const { data: crs } = await pagedRead(() => supabase
           .from('user_sport_profiles')
           .select('user_id, sport_id, rating')
-          .in('user_id', creatorIds);
+          .in('user_id', creatorIds));
         for (const r of crs ?? []) {
           if (r.rating != null) creatorRating.set(`${r.user_id}:${r.sport_id}`, Number(r.rating));
         }
@@ -1238,8 +1238,8 @@ export async function joinOpenMatch(req: Request, res: Response) {
     if (blocked.size > 0) {
       const { data: mrow } = await supabase
         .from('matches').select('created_by').eq('id', id).maybeSingle();
-      const { data: parts } = await supabase
-        .from('match_participants').select('user_id').eq('match_id', id);
+      const { data: parts } = await pagedRead(() => supabase
+        .from('match_participants').select('user_id').eq('match_id', id));
       const others = new Set<string>([
         ...(mrow?.created_by ? [mrow.created_by as string] : []),
         ...((parts ?? []).map((p) => p.user_id as string)),
@@ -1775,7 +1775,7 @@ async function staleOutcomeOf(id: string): Promise<{ side: 'A' | 'B' | null } | 
   if (!m) return null;
   const slug = normSportSlug((await getSport((m as { sport_id: string }).sport_id))?.slug);
   const cs = { ...(((m as { score_summary?: object }).score_summary ?? {}) as object), ...((await recomputeSummary(id, { persist: false, strict: true })) ?? {}) } as Record<string, any>;
-  const lineup = await mustRead(supabase.from('match_participants').select('team_side').eq('match_id', id), 'the line-up');
+  const lineup = await mustRead(pagedRead(() => supabase.from('match_participants').select('team_side').eq('match_id', id)), 'the line-up');
   return staleMatchOutcome(slug, cs, m as never, (lineup ?? []) as Array<{ team_side: string }>);
 }
 
@@ -2142,10 +2142,10 @@ export async function getMatch(req: Request, res: Response) {
       umpire,
       canManage,
     ] = await Promise.all([
-      supabase
+      pagedRead(() => supabase
         .from('match_participants')
         .select('id, team_side, role, jersey_number, batting_order, user:user_id (id, name, username, profile_picture_url)')
-        .eq('match_id', id),
+        .eq('match_id', id)),
       // N-RWD3-2: and how many times an event was CORRECTED — an edit changes no count, so a
       // viewer polling on the count kept the old line on its timeline.
       Promise.all([
@@ -2157,7 +2157,7 @@ export async function getMatch(req: Request, res: Response) {
         Promise.resolve(supabase.from('match_event_audit').select('id', { count: 'exact', head: true }).eq('match_id', id).in('action', ['undo', 'delete']))
           .then((r) => r, () => ({ count: 0 })),
       ]).then(([ev, edits, removed]) => ({ count: ev.count, editsCount: (edits as { count?: number | null }).count ?? 0, removalsCount: (removed as { count?: number | null }).count ?? 0 })),
-      supabase.from('match_ratings').select('match_quality, rater_id').eq('match_id', id),
+      pagedRead(() => supabase.from('match_ratings').select('match_quality, rater_id').eq('match_id', id)),
       getMatchLiveStatus(match as { id: string; status?: string | null; created_by?: string | null; umpire_id?: string | null; scorer_id?: string | null; voided_at?: string | null })
         .catch(() => null), // the match payload matters more than the freshness hint
       getLease(id).then((l) => leaseWithHolder(l)).then((v) => ({ ok: true as const, v }), () => ({ ok: false as const })),
@@ -2711,7 +2711,7 @@ export async function addParticipants(req: Request, res: Response) {
         const sideTeams = [match.team_a_id, match.team_b_id].filter((x): x is string => !!x);
         const roster = await mustRead(supabase.from('team_members').select('team_id, user_id').in('team_id', sideTeams).in('user_id', ids), 'the team lists');
         const on = new Set(((roster ?? []) as Array<{ team_id: string; user_id: string }>).map((r) => `${r.team_id}:${r.user_id}`));
-        const inLineup = await mustRead(supabase.from('match_participants').select('user_id, team_side, role').eq('match_id', id), 'the line-up');
+        const inLineup = await mustRead(pagedRead(() => supabase.from('match_participants').select('user_id, team_side, role').eq('match_id', id)), 'the line-up');
         const already = new Set(((inLineup ?? []) as Array<{ user_id: string; team_side: string; role?: string | null }>)
           .filter((r) => !(typeof r.role === 'string' && r.role.startsWith('tie:')))
           .map((r) => `${r.team_side}:${r.user_id}`));
@@ -2756,7 +2756,7 @@ export async function addParticipants(req: Request, res: Response) {
     // Stage 8 · F3: a team with a saved squad plays from it, and starters fit the players a side.
     // Q66: a casual match's starters fit the players a side too (teamSheetProblem says what applies).
     {
-      const cur = await mustRead(supabase.from('match_participants').select('user_id, team_side, role').eq('match_id', id), 'the line-up');
+      const cur = await mustRead(pagedRead(() => supabase.from('match_participants').select('user_id, team_side, role').eq('match_id', id)), 'the line-up');
       const curKept = ((cur ?? []) as Array<{ user_id: string; role?: string | null }>).filter((r) => !replace || staysOnReplace(r));
       const problem = await teamSheetProblem(match as never, participants as never, curKept as never, lineupSlug, rulesOf(lineupSlug, match).players, (cur ?? []) as never); // D-24: + the stored line-up
       if (problem) return res.status(409).json(problem);
@@ -2778,7 +2778,7 @@ export async function addParticipants(req: Request, res: Response) {
       return res.status(400).json({ error: 'participants array is required' });
     }
     if (replace) {
-      const { data: curRows, error: curErr } = await supabase.from('match_participants').select('id, user_id, team_side, role').eq('match_id', id);
+      const { data: curRows, error: curErr } = await pagedRead(() => supabase.from('match_participants').select('id, user_id, team_side, role').eq('match_id', id));
       if (curErr) return res.status(500).json({ error: sanitizeError(curErr) });
       const gone = ((curRows ?? []) as Array<{ id: string; user_id: string; role?: string | null }>).filter((r) => !staysOnReplace(r));
       // Once the match is live a player in it may already have scored: they stay.
@@ -2873,7 +2873,7 @@ export async function answerUmpireOffer(req: Request, res: Response) {
       return res.status(409).json({ error: 'This match is no longer open for officiating.' });
     }
     if (match.is_ranked) {
-      const { data: parts } = await supabase.from('match_participants').select('user_id').eq('match_id', id);
+      const { data: parts } = await pagedRead(() => supabase.from('match_participants').select('user_id').eq('match_id', id));
       if (await viewerCanPlay(match, offerBy, (parts ?? []).map((p: { user_id: string }) => p.user_id))) {
         return res.status(409).json({ error: `They play in this ranked match, so they can’t be its ${off.toLowerCase()}.`, code: 'UMPIRE_IS_PLAYER' });
       }
@@ -2944,7 +2944,7 @@ export async function selfAssignUmpire(req: Request, res: Response) {
     // its line-up or on either team could make themselves its umpire — and so a
     // scorer of their own ranked result. A casual match may still use a player.
     if (match.is_ranked) {
-      const parts = await mustRead(supabase.from('match_participants').select('user_id').eq('match_id', id), 'the line-up');
+      const parts = await mustRead(pagedRead(() => supabase.from('match_participants').select('user_id').eq('match_id', id)), 'the line-up');
       if (await viewerCanPlay(match, userId, (parts ?? []).map((p: { user_id: string }) => p.user_id))) {
         return res.status(409).json({
           error: `You play in this ranked match, so you can’t be its ${off.toLowerCase()}.`,
@@ -3083,7 +3083,7 @@ export async function setMatchOfficials(req: Request, res: Response) {
         if (!u || u.deleted_at) return res.status(404).json({ error: `${k === 'umpire_id' ? `That ${offLc}` : 'That scorer'} isn’t on SportClan.`, code: 'OFFICIAL_NOT_FOUND', field: k });
       }
       if (match.is_ranked) {
-        const parts = await mustRead(supabase.from('match_participants').select('user_id').eq('match_id', id), 'the line-up');
+        const parts = await mustRead(pagedRead(() => supabase.from('match_participants').select('user_id').eq('match_id', id)), 'the line-up');
         const ids = (parts ?? []).map((p: { user_id: string }) => p.user_id);
         for (const k of fields) {
           const v = body[k];
@@ -3554,7 +3554,7 @@ export async function completeMatch(req: Request, res: Response) {
     // the result patch below writes it). Nothing here is returned to a caller
     // who then fails authorisation.
     const leaseP = checkLease(id, userId, deviceIdOf(req));
-    const partsP = Promise.resolve(supabase.from('match_participants').select('user_id, team_side').eq('match_id', id));
+    const partsP = Promise.resolve(pagedRead(() => supabase.from('match_participants').select('user_id, team_side').eq('match_id', id)));
     // board audit round 2 (class sweep): strict — a failed read is said (503), never a null score the end checks pass
     const canonicalP = recomputeSummary(id, { persist: false, strict: true });
     canonicalP.catch(() => undefined); // handled: an early return never leaves it unobserved
@@ -5379,7 +5379,7 @@ export async function startCorrection(req: Request, res: Response) {
     const shownKey = typeof req.body?.later_rounds_key === 'string' ? req.body.later_rounds_key : null;
     if (impact && (req.body?.later_rounds_ok !== true || (shownKey !== null && shownKey !== impactKey(impact)))) return res.status(409).json({ error: impact.lines.join(' '), code: 'LATER_ROUNDS_PAIRED', impact, key: impactKey(impact) });
     const events = (await allRows(() => supabase.from('match_events').select('*').eq('match_id', id), 'id')) as Array<Record<string, any>>;
-    const rh = await mustRead(supabase.from('rating_history').select('*').eq('match_id', id), 'the rating rows'); // round 2: Cancel puts back what this snapshot holds
+    const rh = await mustRead(pagedRead(() => supabase.from('rating_history').select('*').eq('match_id', id)), 'the rating rows'); // round 2: Cancel puts back what this snapshot holds
     const { data: row, error: insErr } = await supabase.from('tournament_changes').insert({
       tournament_id: match.tournament_id, match_id: id, kind: 'result_correction', actor_id: userId, reason, public: true,
       before: { match, events, rating_history: rh ?? [], ...(impact ? { later: impact.lines, later_key: impactKey(impact) } : {}) },

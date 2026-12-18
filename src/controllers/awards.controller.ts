@@ -6,7 +6,7 @@
  * Sport-neutral. A tournament made of events answers for every event.
  */
 import { eventsAsStood } from '../utils/correctionMask'; // audit D3 v2
-import { allRows } from '../utils/selectAll';
+import { allRows, pagedRead } from '../utils/selectAll';
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
 import { logChange } from '../utils/tournamentChanges'; // F-R1-18 (P2C-8)
@@ -113,7 +113,7 @@ export async function placingsFor(t: { id: string; format: string; status: strin
     if (t.status === 'completed') base = playoffPlacings(matches);
   }
   else if (t.format === 'knockout' || t.format === 'groups_knockout') {
-    const { data: wd } = await supabase.from('tournament_entries').select('team_id').eq('tournament_id', t.id).eq('status', 'withdrawn');
+    const { data: wd } = await pagedRead(() => supabase.from('tournament_entries').select('team_id').eq('tournament_id', t.id).eq('status', 'withdrawn'));
     base = knockoutPlacings(matches, new Set(((wd ?? []) as Array<{ team_id: string }>).map((r) => r.team_id)));
   }
   else if (t.format === 'box' && t.status === 'completed') {
@@ -138,7 +138,7 @@ export async function placingsFor(t: { id: string; format: string; status: strin
     base = order.filter((id) => !goneSet.has(id)).slice(0, 4).map((id, i) => ({ place: (i + 1) as 1 | 2 | 3 | 4, title: TITLES[(i + 1) as 1 | 2 | 3 | 4], team_id: id, name: nameOf.get(id) ?? 'Team' }));
   }
   if (base.length === 0) return [];
-  const { data: mem } = await supabase.from('team_members').select('team_id, user_id, role').in('team_id', base.map((b) => b.team_id));
+  const { data: mem } = await pagedRead(() => supabase.from('team_members').select('team_id, user_id, role').in('team_id', base.map((b) => b.team_id)));
   const memRows = ((mem ?? []) as Array<{ team_id: string; user_id: string; role: string }>).sort((a, b) => (a.role === 'captain' ? -1 : 0) - (b.role === 'captain' ? -1 : 0));
   const ids = [...new Set(memRows.map((r) => r.user_id))];
   const { data: users } = ids.length ? await supabase.from('users').select('id, name, username').in('id', ids).is('deleted_at', null) : { data: [] };
@@ -160,7 +160,7 @@ export async function getPlacings(req: Request, res: Response) {
     const { data: t } = await supabase.from('tournaments').select(cols).eq('id', id).maybeSingle();
     if (!t) return res.status(404).json({ error: 'Tournament not found' });
     const list = (t as { is_parent?: boolean }).is_parent
-      ? (((await supabase.from('tournaments').select(cols).eq('parent_id', id).order('event_order', { ascending: true })).data ?? []) as typeof t[])
+      ? (((await pagedRead(() => supabase.from('tournaments').select(cols).eq('parent_id', id).order('event_order', { ascending: true }))).data ?? []) as typeof t[])
       : [t];
     const events = [];
     for (const e of list as Array<Record<string, any>>) {

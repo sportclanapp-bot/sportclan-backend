@@ -16,6 +16,7 @@ import { normalizeClientKey } from '../utils/idempotency';
 import { LIMITS, ARRAY_LIMITS, tooManyItems, firstDisallowedImageUrl, isPostType, POST_TYPES } from '../utils/validation';
 import { excludeDeleted } from '../utils/activeUser';
 import { blockedUserIds, excludeIds, isBlockedBetween } from '../utils/blocks';
+import { limitedAmong } from '../utils/parentalConsent';
 import { istDay, istDayStartIso, istMonthStartIso } from '../utils/appTime';
 import { parsePagination } from '../utils/pagination';
 import { isUuid } from '../utils/uuid';
@@ -1603,8 +1604,10 @@ export async function searchMentions(req: Request, res: Response) {
     const v = setting ?? 'everyone';
     return v === 'everyone' || (v === 'followers' && iFollow.has(id));
   };
+  // Phase 5 security S-9: PD-5 (A-5) — an under-18 account waiting for approval isn't findable here either.
+  const limited = await limitedAmong(rows.filter((u) => u.id !== req.userId).map((u) => u.id));
   const data = rows
-    .filter((u) => u.id === req.userId || (allowed(u.discoverability, u.id) && allowed(u.tag_privacy, u.id)))
+    .filter((u) => u.id === req.userId || (allowed(u.discoverability, u.id) && allowed(u.tag_privacy, u.id) && !limited.has(u.id)))
     .slice(0, 10)
     .map(({ discoverability: _d, tag_privacy: _t, ...u }) => u);
   // Frontend uses { id, name, username, avatar_url } shape; map name → name

@@ -21,6 +21,7 @@ import { mustRead } from '../utils/mustRead'; // board audit round 2 (class swee
 import { isUuid } from '../utils/uuid';
 import { isTournamentOrganiser, canOfficiateMatch } from '../utils/tournamentAuth';
 import { notifyUser } from '../utils/notify';
+import { blockedUserIds } from '../utils/blocks';
 import { fixtureSlotWords } from '../utils/fixtureSlot';
 import { matchLabelOnce } from '../utils/matchNames';
 import { sportSlugOf } from '../utils/sportSlug';
@@ -116,6 +117,9 @@ export async function setMatchAssistants(req: Request, res: Response) {
     const named = list.map((a) => a.user_id).filter((v): v is string => typeof v === 'string');
     const who = await people(named);
     for (const id of named) if (!who.has(id)) return res.status(404).json({ error: 'That person isn’t on SportClan.', code: 'OFFICIAL_NOT_FOUND' });
+    // Phase 5 security S-12: not someone blocked either way (a seat puts them in the match's chat and sends a push).
+    const blockedWithMe = named.some((id) => id !== userId) ? await blockedUserIds(userId) : new Set<string>();
+    for (const id of named) if (id !== userId && blockedWithMe.has(id)) return res.status(403).json({ error: 'You can’t name this person.', code: 'BLOCKED' });
     if (m.is_ranked && named.length) {
       const parts = await mustRead(pagedRead(() => supabase.from('match_participants').select('user_id').eq('match_id', m.id)), 'the line-up');
       const players = new Set(((parts ?? []) as Array<{ user_id: string }>).map((p) => p.user_id));

@@ -12,9 +12,10 @@ import { supabase } from '../utils/supabase';
 import { canonicalisePhone, phoneVariants } from '../utils/phone';
 import { reauthRefusal } from '../utils/reauth';
 import { isUuid } from '../utils/uuid';
-import { notifyUser } from '../utils/notify';
+import { notifyUser, notifyUnlessBlocked } from '../utils/notify';
 import { deleteAccountCore } from './account.controller';
 import { NUMBER_HOLD_MS } from '../utils/deletedNumber';
+import { revokeSessionsNow } from '../utils/sessionRevocation';
 import {
   CONSENT_VERSION_RE, consentState, enforced, forgetConsent, isMinorDob, noTable,
 } from '../utils/parentalConsent';
@@ -93,8 +94,11 @@ export async function requestParentApproval(req: Request, res: Response) {
   // A-3: an in-app note to the parent if that number already has an account (no SMS from us).
   const { data: parent } = await supabase.from('users').select('id').in('phone', phoneVariants(parentPhone)).is('deleted_at', null).limit(1).maybeSingle();
   const pid = (parent as { id?: string } | null)?.id;
-  if (pid && pid !== userId) {
-    await notifyUser({ userId: pid, type: 'parent_approval_request', title: 'A child asks for your approval',
+  // Phase 5 security S-8: once per number (asking again doesn't re-send it), and never across a block — any account
+  // with an under-18 date of birth could send this note, with its own name in it, to any number's owner, over and over.
+  const newNumber = c?.parent_phone !== parentPhone;
+  if (pid && pid !== userId && newNumber) {
+    await notifyUnlessBlocked(userId, { userId: pid, type: 'parent_approval_request', title: 'A child asks for your approval',
       body: `${m.name ?? 'A child'} asked you to approve their SportClan account.`, data: { screen: 'ParentApprovals' } });
   }
   return res.json({ ok: true, status: 'pending', parent_phone: maskPhone(parentPhone) });

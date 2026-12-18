@@ -397,6 +397,12 @@ export async function answerPairInvite(req: Request, res: Response) {
       // Board audit round 2 (class sweep): a failed read is never "no old partner" (a pair of three), and the new partner
       // goes in BEFORE the old one comes out — a failure on either leaves the pair as it was, never a pair of one.
       const members = await mustRead(supabase.from('team_members').select('user_id').eq('team_id', teamId), 'the pair');
+      // Phase 5 security S-6: the one who asked must still be in this pair. A partner who was changed out kept their
+      // old request; accepted later, it removed the pair's current players and left the newcomer alone in the entry.
+      if (!((members ?? []) as Array<{ user_id: string }>).some((m) => m.user_id === inv.inviter_id)) {
+        await supabase.from('tournament_pair_invites').update({ status: 'cancelled', responded_at: now }).eq('id', inv.id);
+        return res.status(409).json({ error: 'This request isn’t open any more — the pair has changed.', code: 'INVITE_CLOSED' });
+      }
       const old = ((members ?? []) as Array<{ user_id: string }>).map((m) => m.user_id).filter((u) => u !== inv.inviter_id && u !== userId);
       const { error: addErr } = await supabase.from('team_members').insert({ team_id: teamId, user_id: userId, role: 'vice_captain' });
       if (addErr) return res.status(503).json({ error: 'The partner change wasn’t saved. Try again.', code: 'PARTNER_NOT_SAVED' });
@@ -414,6 +420,9 @@ export async function answerPairInvite(req: Request, res: Response) {
       await supabase.from('team_members').update({ role: 'captain' }).eq('team_id', teamId).eq('user_id', inv.inviter_id);
       await supabase.from('teams').update({ name: entryTeamName([nameOf(ppl.get(inv.inviter_id)), nameOf(ppl.get(userId))]) }).eq('id', teamId);
       await supabase.from('tournament_pair_invites').update({ status: 'accepted', responded_at: now }).eq('id', inv.id);
+      // S-6: the pair has changed, so every other open change request for this entry is over.
+      await supabase.from('tournament_pair_invites').update({ status: 'cancelled', responded_at: now })
+        .eq('entry_id', inv.entry_id).neq('id', inv.id).in('status', ['open', 'pending']);
       for (const o of old) {
         void notifyUnlessBlocked(inv.inviter_id, {
           userId: o, type: 'partner_changed', title: 'Partner changed',

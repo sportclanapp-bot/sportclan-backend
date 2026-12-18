@@ -458,6 +458,8 @@ export async function getUserCard(req: Request, res: Response) {
   ]);
   if (error) return res.status(500).json({ error: error.message });
   if (!data || blocked) return notFound();
+  // Phase 5 security S-9: PD-5 (A-5) — no card for an under-18 account waiting for approval, as no profile.
+  if (viewerId !== id && (await limitedAmong([id])).has(id)) return notFound();
   const { last_active_at, ...u } = data as { last_active_at?: string | null } & Record<string, unknown>;
   return res.json({ user: { ...u, is_online: computeIsOnline(last_active_at ?? null) } });
 }

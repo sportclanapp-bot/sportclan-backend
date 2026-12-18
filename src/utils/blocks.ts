@@ -1,6 +1,8 @@
 import { supabase } from './supabase';
 import { excludeDeleted } from './activeUser';
 import { pagedRead } from './selectAll';
+import { isUuid } from './uuid';
+import { limitedAmong } from './parentalConsent';
 
 /**
  * SC-81/82 — hide BLOCKED users (either direction) from a viewer's read paths.
@@ -48,6 +50,11 @@ export function excludeIds<Q>(q: Q, column: string, ids: Set<string>): Q {
  */
 export async function isBlockedBetween(userA?: string, userB?: string): Promise<boolean> {
   if (!userA || !userB || userA === userB) return false;
+  // Phase 5 security S-1: both ids go into the `.or()` filter STRING below, and some callers pass an id
+  // straight from the request body (kudos toUserId, invite receiver_id, match opponent_id …). A crafted
+  // value with commas / parentheses rewrote the filter. A value that isn't a uuid can't be a user, so
+  // there is no block to find — answer without building the filter.
+  if (!isUuid(userA) || !isUuid(userB)) return false;
   const { data } = await supabase
     .from('user_blocks')
     .select('id')
@@ -70,10 +77,15 @@ export async function isBlockedBetween(userA?: string, userB?: string): Promise<
 export async function targetUserHidden(targetId: string, viewerId?: string): Promise<boolean> {
   // Both checks together — one round-trip, not two, in front of every profile
   // sub-resource (sport profile, heatmap, recap, rating history…).
-  const [{ data }, blocked] = await Promise.all([
+  const other = viewerId !== targetId;
+  const [{ data }, blocked, limited] = await Promise.all([
     excludeDeleted(supabase.from('users').select('id').eq('id', targetId)).maybeSingle(),
-    viewerId && viewerId !== targetId ? isBlockedBetween(viewerId, targetId) : Promise.resolve(false),
+    viewerId && other ? isBlockedBetween(viewerId, targetId) : Promise.resolve(false),
+    // Phase 5 security S-9: PD-5 (A-5) — an under-18 account waiting for a parent's approval has no public profile,
+    // so none of its parts either (followers, sport profile, heatmap, ratings, badges, kudos, honours …), as
+    // getUserById already answers. Free when the limits are off.
+    other ? limitedAmong([targetId]).then((s) => s.has(targetId)) : Promise.resolve(false),
   ]);
   if (!data) return true;
-  return blocked;
+  return blocked || limited;
 }

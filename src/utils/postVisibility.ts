@@ -143,6 +143,8 @@ export function asDeletedPlaceholder<T extends Record<string, unknown>>(row: T):
     reactions: {},
     author_id: null,
     author: null,
+    // Phase 5 security S-14: who deleted it — the author (so not anonymous after all) or a moderator's account id.
+    deleted_by: null,
     deleted: true,
     // #3: "removed by a moderator" rather than "deleted"
     removed_by_moderator: row.deleted_reason === 'moderator',
@@ -320,6 +322,7 @@ export function asDeletedWallComment<T extends Record<string, unknown>>(row: T):
     content: null,
     author_id: null,
     author: null,
+    deleted_by: null, // S-14
     deleted: true,
     removed_by_wall_owner: row.deleted_reason === 'wall_owner',
     removed_by_moderator: row.deleted_reason === 'moderator',

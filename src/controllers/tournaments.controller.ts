@@ -2418,7 +2418,9 @@ async function enterTeam(tournamentId: string, teamId: unknown, userId: string, 
   if (reopened) {
     await notifyEntryRequested(reopened.id);
     if (open && !full) void awardTournamentBadges(teamId as string);
-    return { status: 200, body: { entry: reopened } };
+    // Phase 5 security S-16: the organiser's fee record stays the organiser's (changeEntry strips it the same way).
+    const { fee_paid_at: _fp, fee_marked_by: _fm, fee_note: _fn, ...entry } = reopened as Record<string, unknown>;
+    return { status: 200, body: { entry } };
   }
 
   // No rejected/withdrawn row was reopened → either a live (pending/approved)

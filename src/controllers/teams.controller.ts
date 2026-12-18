@@ -6,6 +6,7 @@ import { hideTestFor, excludeTest } from '../utils/testContent';
 import { escapeLike } from '../utils/likeSearch';
 import { syncTournamentChatsForTeam, syncAfterSuccess } from '../utils/tournamentChat';
 import { Request, Response } from 'express';
+import { limitedAmong } from '../utils/parentalConsent';
 import { supabase } from '../utils/supabase';
 import { resolveSportId } from '../utils/sportId';
 import { parsePagination, pageMeta, isRangeError } from '../utils/pagination';
@@ -1120,6 +1121,11 @@ export async function decideJoinRequest(req: Request, res: Response) {
       // request sits pending, and approving must not blow past the cap.
       const gate = await joinGate(id, targetUserId);
       if (gate) return res.status(gate.status).json(gate.body);
+      // Phase 5 security S-17: PD-5 — re-checked at approval too. A request made before the limits applied (or
+      // before a parent withdrew) put a limited child into the team and its chat when approved.
+      if ((await limitedAmong([targetUserId])).has(targetUserId)) {
+        return res.status(403).json({ error: 'This player can’t be added yet.', code: 'USER_NEEDS_PARENT_APPROVAL' });
+      }
 
       // Re-check the block gate — a block may have landed BETWEEN request and
       // approve (the both-ends gate). Same semantics as instant-join.

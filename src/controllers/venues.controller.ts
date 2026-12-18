@@ -2,7 +2,7 @@ import { hideTestFor, excludeTest } from '../utils/testContent';
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
 import { isBlockedBetween } from '../utils/blocks';
-import { LIMITS, normaliseVenue, VENUE_TOO_LONG, queryText } from '../utils/validation';
+import { LIMITS, normaliseVenue, VENUE_TOO_LONG, queryText, isAllowedImageUrl } from '../utils/validation';
 import { isUuid } from '../utils/uuid';
 import { escapeLike } from '../utils/likeSearch';
 import { parsePagination } from '../utils/pagination';
@@ -73,7 +73,9 @@ export async function venueDetails(body: any): Promise<{ error: string } | { fie
   }
   const image = text(body?.image_url);
   if (image) {
-    if (image.length > 500 || !/^https:\/\/\S+$/i.test(image)) return { error: 'The cover photo link is not valid.' };
+    // Phase 5 security S-10: a cover photo is one uploaded to our storage (SC-147's rule for every other picture).
+    // Any https link was taken, so a venue's cover could be a picture on any server, fetched by every viewer's phone.
+    if (image.length > 500 || !/^https:\/\/\S+$/i.test(image) || !isAllowedImageUrl(image)) return { error: 'The cover photo link is not valid.' };
     fields.image_url = image;
   }
   const sportRaw = text(body?.sport_id);

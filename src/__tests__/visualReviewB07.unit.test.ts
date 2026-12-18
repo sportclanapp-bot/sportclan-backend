@@ -17,8 +17,8 @@ const code = (f: string) =>
 
 describe('venueDetails', () => {
   it('keeps only what was given, trimmed, with the sport resolved', async () => {
-    expect(await venueDetails({ address: '  12 MG Road ', sport_id: 'cricket', surface: 'turf', image_url: 'https://cdn.x/v.jpg' }))
-      .toEqual({ fields: { address: '12 MG Road', sport_id: 'uuid-cricket', surface: 'turf', image_url: 'https://cdn.x/v.jpg' } });
+    expect(await venueDetails({ address: '  12 MG Road ', sport_id: 'cricket', surface: 'turf', image_url: 'https://pub-abc.r2.dev/v.jpg' }))
+      .toEqual({ fields: { address: '12 MG Road', sport_id: 'uuid-cricket', surface: 'turf', image_url: 'https://pub-abc.r2.dev/v.jpg' } });
     expect(await venueDetails({ name: 'x' })).toEqual({ fields: {} });
     expect(await venueDetails(undefined)).toEqual({ fields: {} });
   });

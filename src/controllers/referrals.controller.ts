@@ -5,6 +5,7 @@ import { COIN_RULES } from '../utils/coinRules';
 import crypto from 'crypto';
 import { selectAll } from '../utils/selectAll';
 import { canonicalisePhone, isValidIndianPhone } from '../utils/phone';
+import { randomCode } from '../utils/uniqueCode';
 
 /**
  * Q18 (Dipak, 21 Nov 2026, chose B): a phone number claims invite coins once, ever — even after
@@ -47,10 +48,11 @@ export function referralApplyUntil(createdAt: string | null | undefined): string
   return Number.isFinite(t) ? new Date(t + REFERRAL_WINDOW_DAYS * 86400000).toISOString() : null;
 }
 
-// Generates an 8-char referral code like "SCK3P9QA". Caller must check
-// uniqueness against users.referral_code.
+// Generates an 8-char referral code like "SCK3P9QA". users.referral_code is unique: the insert goes
+// through insertWithFreshCode (P4 scale 0a — a clash tries a fresh code). It was Math.random base 36,
+// which now and then gave fewer than 6 characters.
 export function generateReferralCode(): string {
-  return 'SC' + Math.random().toString(36).substring(2, 8).toUpperCase();
+  return randomCode(6, 'SC');
 }
 
 // POST /referrals/apply  { code }

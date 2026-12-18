@@ -5,6 +5,7 @@ import { inBackground } from '../utils/background';
 import { matchSideNames } from '../utils/matchNames';
 import { sportKeyOf, storedPoints, pointsPresetFor, type TournamentSettings, type Replacement, type PointAdjustment } from '../utils/tournamentSettings';
 import { requestKeyOf, isUniqueClash } from '../utils/idempotency';
+import { CODE_BUSY, insertWithFreshCode, randomCode } from '../utils/uniqueCode';
 import { swissMaxRounds, swissDefaultTiebreaks } from '../utils/tournamentSettings';
 import { deleteMatching, deleteWithReason } from '../utils/softDelete';
 import { drawStarted } from './redraw.controller';
@@ -367,11 +368,18 @@ import {
   clientHas, eventsOf, ENTER_AN_EVENT, ENTER_AS_PLAYERS, familyIds, sameSharedValue, rootTournamentId,
 } from '../utils/tournamentEvents';
 
+/** A tournament's entry code (P4 scale 0a: inserted through insertWithFreshCode — a clash tries a fresh one). */
 function generateEntryCode(): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let out = '';
-  for (let i = 0; i < 6; i++) out += chars[Math.floor(Math.random() * chars.length)];
-  return out;
+  return randomCode(6);
+}
+
+/**
+ * P4 scale 0a: events go in with one insert (all or nothing); a clash on any event's entry code
+ * (another tournament made at the same moment) tries the whole insert again with fresh codes.
+ */
+function insertEventRows(rows: Array<Record<string, unknown>>) {
+  return insertWithFreshCode<Array<Record<string, any>>>('entry_code', (i) => supabase.from('tournaments')
+    .insert(i === 0 ? rows : rows.map((r) => ({ ...r, entry_code: generateEntryCode() })), { defaultToNull: false }).select('*'));
 }
 
 // POST /tournaments — Premium required (Change #6)
@@ -827,12 +835,13 @@ export async function createTournament(req: Request, res: Response) {
     const made = await firstTry();
     if (made) return res.json({ tournament: made, replayed: true });
 
-    const entry_code = await freshEntryCode();
-    const { data: tournament, error } = await supabase
+    // P4 scale 0a: an entry-code clash (two made at once, or luck) is tried again with a fresh code.
+    const { data: tournament, error, busy } = await insertWithFreshCode<Record<string, any>>('entry_code', () => supabase
       .from('tournaments')
-      .insert({ ...built.row, entry_code, created_by: userId, ...(clientKey ? { client_key: clientKey } : {}) })
+      .insert({ ...built.row, entry_code: generateEntryCode(), created_by: userId, ...(clientKey ? { client_key: clientKey } : {}) })
       .select('*')
-      .single();
+      .single());
+    if (busy) return res.status(503).json(CODE_BUSY);
     if (error && clientKey && isUniqueClash(error)) {
       const same = await firstTry();
       if (same) return res.json({ tournament: same, replayed: true });
@@ -864,12 +873,14 @@ export async function createTournament(req: Request, res: Response) {
         const made = await eventRowsFor(tournament as Record<string, any>, events, 0);
         if ('refusal' in made) { if (!(await takeBackParent())) return res.status(503).json(PARENT_LEFT); return res.status(400).json(made.refusal); }
         // N-R7-104: one insert for every event; a key one event leaves out (e.g. qualifiers_per_group
-        // set on the groups event only) takes the column default, not NULL.
-        const { data: eventRows, error: evErr } = await supabase.from('tournaments').insert(made.rows, { defaultToNull: false }).select('*');
+        // set on the groups event only) takes the column default, not NULL. P4 scale 0a: an event entry-code clash
+        // tries the whole insert again with fresh codes (insertEventRows), then 503 CODE_BUSY.
+        const { data: eventRows, error: evErr, busy: evBusy } = await insertEventRows(made.rows);
         if (evErr || !eventRows) {
           // All or nothing: an event that won't insert takes the parent with it.
           if (!(await takeBackParent())) return res.status(503).json(PARENT_LEFT);
           if ((evErr as { code?: string } | null)?.code === '23514') return res.status(409).json({ error: 'A tournament can’t have more than 100 events yet. Try again later.', code: 'EVENTS_LIMIT_DB' });
+          if (evBusy) return res.status(503).json(CODE_BUSY);
           return res.status(500).json({ error: sanitizeError(evErr) || 'Failed to create the events' });
         }
         const sorted = [...(eventRows as Array<Record<string, any>>)].sort((a, b) => (a.event_order ?? 0) - (b.event_order ?? 0));
@@ -910,7 +921,8 @@ export async function addEvents(req: Request, res: Response) {
     const next = have.reduce((m, e) => Math.max(m, (e.event_order ?? -1) + 1), 0);
     const made = await eventRowsFor(parent as Record<string, any>, events, next);
     if ('refusal' in made) return res.status(400).json(made.refusal);
-    const { data: rows, error } = await supabase.from('tournaments').insert(made.rows, { defaultToNull: false }).select('*'); // N-R7-104
+    const { data: rows, error, busy } = await insertEventRows(made.rows); // N-R7-104; P4 scale 0a
+    if (busy) return res.status(503).json(CODE_BUSY);
     // Until migration 123 is applied the database refuses more than 100 events (no app cap).
     if ((error as { code?: string } | null)?.code === '23514') return res.status(409).json({ error: 'This tournament can’t take more events yet. Try again later.', code: 'EVENTS_LIMIT_DB' });
     if (error || !rows) return res.status(500).json({ error: sanitizeError(error) || 'Failed to add the events' });
@@ -2175,7 +2187,7 @@ export async function replaceWithdrawnTeam(req: Request, res: Response) {
       const bad = pt ? await playersRefusal(pt, newPlayers, { asOrganiser: true, organiser: userId, replacement: true }) : { status: 404, body: { error: 'Tournament not found', code: 'NOT_FOUND' } };
       if (bad) return res.status(bad.status).json(bad.body);
       const made = await makeEntryTeam(tournament as { sport_id: string | null }, newPlayers, userId);
-      if (!made.team) return res.status(500).json({ error: made.error ?? 'Couldn’t make the entry.' });
+      if (!made.team) return made.busy ? res.status(503).json(CODE_BUSY) : res.status(500).json({ error: made.error ?? 'Couldn’t make the entry.' });
       madeTeam = made.team.id; team_id = made.team.id;
     }
     const refusal = await entryRefusal(tournament as EntryTournament, team_id!, { capCounts: ['approved'], deadline: false, overlap: false, replacement: true });
@@ -5460,13 +5472,17 @@ export async function advanceTournamentWinner(matchId: string, opts: { strict?: 
   const { data: tm } = await supabase.from('matches').select('tournament_id').eq('id', matchId).maybeSingle();
   const tid = (tm as { tournament_id?: string } | null)?.tournament_id ?? null;
   const { data: before } = tid ? await supabase.from('tournaments').select('status').eq('id', tid).maybeSingle() : { data: null };
-  await advanceTournamentWinnerInner(matchId, !!opts.strict);
+  const moved = await advanceTournamentWinnerInner(matchId, !!opts.strict);
   if (tid && (before as { status?: string } | null)?.status === 'completed') await storeAwardsAtCompletion(tid);
   // Badminton gap 7: whoever moved on is in the next fixture's line-up.
-  if (tid) await fillEntryLineups(tid);
+  // P4 scale 0c: not when the result moved nobody into a fixture (a league with fixtures still to
+  // play) — it read every fixture still to play and its line-ups on every result: a singles league's
+  // 4032 fixtures made each result 0.5–0.9 s (a team league's 0.1 s).
+  if (tid && moved !== false) await fillEntryLineups(tid);
 }
 
-async function advanceTournamentWinnerInner(matchId: string, strict = false): Promise<void> {
+/** Advances what this result decides. false: nobody moved into a fixture (its line-ups need no filling). */
+async function advanceTournamentWinnerInner(matchId: string, strict = false): Promise<boolean | void> {
   // Closing check B1: in a draw (`strict`) a failed read here is never "nothing to move on" (drawRead / drawWrite)
   const m = await drawRead(strict, supabase
     .from('matches')
@@ -5492,12 +5508,14 @@ async function advanceTournamentWinnerInner(matchId: string, strict = false): Pr
     .from('tournaments').select('format, settings').eq('id', m.tournament_id).maybeSingle(), 'the draw\u2019s format');
   const fmt = (fmtRow as any)?.format;
   if ((fmt === 'round_robin' || fmt === 'league') && (m as { bracket?: string | null }).bracket !== 'ko') { // P2C-13: a play-off match advances as a bracket
+    // P4 scale 0c: fixtures still to play — nobody is crowned and no play-off drawn (crownLeagueChampion waits too).
+    if (await hasUnplayedFixtures(m.tournament_id)) return false;
     await crownLeagueChampion(m.tournament_id);
     return;
   }
   // Stage 9 · T16: a ladder challenge moves the winner up; a box match waits for the organiser's next round.
   if (fmt === 'ladder') { await ladderAfterResult(m as LadderMatch); return; }
-  if (fmt === 'box') return;
+  if (fmt === 'box') return false; // P4 scale 0c: nothing moves until the organiser's next round
   // BUILD 4.15: a Swiss pairs its next round, or crowns after the last.
   // Stage 13 · CR9: a match of the knockout after the Swiss advances as a bracket.
   if (fmt === 'swiss' && (m as { bracket?: string | null }).bracket !== 'ko') {

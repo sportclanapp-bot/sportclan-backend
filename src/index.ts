@@ -76,6 +76,7 @@ import {
   runWeeklyDigest,
 } from './controllers/features.controller';
 import { dbTimingMiddleware } from './utils/dbTiming';
+import { compressResponses } from './middleware/compress';
 import { makeAuthLimiter, makeBudgetLimiters, makeIpCeilingLimiter } from './utils/budgetLimiters';
 
 const app = express();
@@ -90,6 +91,8 @@ app.use(helmet({
   },
 }));
 app.use(cors());
+// P4 scale 0c: a JSON body of 1 KB or more goes out gzip / Brotli (middleware/compress) — before every route.
+app.use(compressResponses);
 // F011: the privacy policy page is built from the app's own text (src/legal), not a static copy.
 app.get('/privacy-policy.html', (_req, res) => { res.type('html').send(privacyPolicyHtml()); });
 // N-RWG2-15: the terms page from the app's own terms text (the static copy sold Premium).

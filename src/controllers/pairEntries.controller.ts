@@ -39,6 +39,7 @@ import { LIMITS } from '../utils/validation';
 import { eventLimitRefusal } from '../utils/eventLimits';
 import { isEntryCapError } from '../utils/entryCap';
 import { playerRatingsFor, ratingAtWords, tournamentSpeed, type TournamentRating } from '../utils/tournamentRatings'; // BG-F1
+import { CODE_BUSY, insertWithFreshCode, randomCode } from '../utils/uniqueCode';
 
 export type T = {
   id: string; name: string | null; status: string; sport_id: string | null; max_teams: number | null;
@@ -151,12 +152,8 @@ export function entryTeamName(names: string[]): string {
   return clean.map((n) => (n.length > each ? `${n.slice(0, each - 1)}…` : n)).join(' / ');
 }
 
-function joinCode(): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let s = 'E';
-  for (let i = 0; i < 6; i++) s += chars[Math.floor(Math.random() * chars.length)];
-  return s;
-}
+/** An entry team's join code: 'E' + 6 characters (P4 scale 0a: a clash is tried again with a fresh one). */
+const joinCode = (): string => randomCode(6, 'E');
 
 /**
  * Make the entry: a hidden entry team of these players (the first is its
@@ -174,12 +171,15 @@ async function isFull(t: T): Promise<boolean> {
 }
 
 /** The hidden entry team of these players (the first its captain, a partner its co-captain) — no entry yet (BD-4 uses it on its own). */
-export async function makeEntryTeam(t: Pick<T, 'sport_id'>, userIds: string[], createdBy: string): Promise<{ team?: { id: string; name: string }; error?: string }> {
+export async function makeEntryTeam(t: Pick<T, 'sport_id'>, userIds: string[], createdBy: string): Promise<{ team?: { id: string; name: string }; error?: string; busy?: boolean }> {
   const ppl = await people(userIds);
-  const { data: team, error: teamErr } = await supabase.from('teams').insert({
-    sport_id: t.sport_id, name: entryTeamName(userIds.map((id) => nameOf(ppl.get(id)))), created_by: createdBy,
+  const name = entryTeamName(userIds.map((id) => nameOf(ppl.get(id))));
+  // P4 scale 0a: the 777-entrant run lost an entry to a join-code clash (500, no retry).
+  const { data: team, error: teamErr, busy } = await insertWithFreshCode<{ id: string; name: string }>('join_code', () => supabase.from('teams').insert({
+    sport_id: t.sport_id, name, created_by: createdBy,
     join_code: joinCode(), join_policy: 'approval', kind: 'entry',
-  }).select('id, name').single();
+  }).select('id, name').single());
+  if (busy) return { error: CODE_BUSY.error, busy: true };
   if (teamErr || !team) return { error: sanitizeError(teamErr) || 'Couldn’t make the entry.' };
   const { error: memErr } = await supabase.from('team_members').insert(
     userIds.map((id, i) => ({ team_id: team.id, user_id: id, role: i === 0 ? 'captain' : 'vice_captain' })),
@@ -188,9 +188,9 @@ export async function makeEntryTeam(t: Pick<T, 'sport_id'>, userIds: string[], c
   return { team: team as { id: string; name: string } };
 }
 
-async function makeEntry(t: T, userIds: string[], status: 'pending' | 'approved' | 'waitlisted', createdBy: string, declared = false): Promise<{ entry?: Record<string, unknown>; error?: string }> {
+async function makeEntry(t: T, userIds: string[], status: 'pending' | 'approved' | 'waitlisted', createdBy: string, declared = false): Promise<{ entry?: Record<string, unknown>; error?: string; busy?: boolean }> {
   const madeTeam = await makeEntryTeam(t, userIds, createdBy);
-  if (!madeTeam.team) return { error: madeTeam.error };
+  if (!madeTeam.team) return { error: madeTeam.error, busy: madeTeam.busy };
   const team = madeTeam.team;
   const { data: entry, error } = await supabase.from('tournament_entries')
     .insert({ tournament_id: t.id, team_id: team.id, status, ...(declared ? { amateur_declared_at: new Date().toISOString() } : {}) }).select('*').single();
@@ -241,7 +241,7 @@ export async function enterSelf(req: Request, res: Response) {
     // Stage 9 · T13: full — onto the waitlist.
     const landed = waitlistOn(t) && await isFull(t) ? 'waitlisted' : settingsOf(t).entry === 'open' ? 'approved' : 'pending';
     const made = await makeEntry(t, [userId], landed, userId, settingsOf(t).category?.amateurOnly === true);
-    if (!made.entry) return res.status(500).json({ error: made.error });
+    if (!made.entry) return made.busy ? res.status(503).json(CODE_BUSY) : res.status(500).json({ error: made.error });
     void tellOrganiser(t, userId, String((made.entry.team as { name: string }).name), landed, String(made.entry.id)).catch((e) => console.error('[entries] organiser notice failed', t.id, e instanceof Error ? e.message : e)); // eslint-disable-line no-console — audit #99
     return res.json({ entry: made.entry });
   } catch {
@@ -269,7 +269,7 @@ export async function addPlayersEntry(req: Request, res: Response) {
     const bad = await playersRefusal(t, ids, { asOrganiser: true, organiser: userId });
     if (bad) return res.status(bad.status).json(bad.body);
     const made = await makeEntry(t, ids, 'approved', userId);
-    if (!made.entry) return res.status(500).json({ error: made.error });
+    if (!made.entry) return made.busy ? res.status(503).json(CODE_BUSY) : res.status(500).json({ error: made.error });
     for (const id of ids) {
       void notifyUnlessBlocked(userId, {
         userId: id, type: 'entry_approved', title: 'You’re entered',
@@ -446,7 +446,7 @@ export async function answerPairInvite(req: Request, res: Response) {
     const landed = waitlistOn(t) && await isFull(t) ? 'waitlisted' : settingsOf(t).entry === 'open' ? 'approved' : 'pending';
     // The inviter captains the pair (they asked); the one accepting is co-captain.
     const made = await makeEntry(t, [inv.inviter_id, userId], landed, inv.inviter_id, settingsOf(t).category?.amateurOnly === true);
-    if (!made.entry) return res.status(500).json({ error: made.error });
+    if (!made.entry) return made.busy ? res.status(503).json(CODE_BUSY) : res.status(500).json({ error: made.error });
     await supabase.from('tournament_pair_invites').update({ status: 'accepted', responded_at: now }).eq('id', inv.id);
     void notifyUnlessBlocked(userId, {
       userId: inv.inviter_id, type: 'pair_accepted', title: 'Partner request accepted',

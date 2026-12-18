@@ -22,12 +22,11 @@ import { isTeamManager, isTeamCaptain, getTeamRole } from '../utils/teamAuth';
 import { computeTeamRecord } from '../utils/teamRecord';
 import { detectProfanity } from '../utils/profanity';
 import { pagedRead } from '../utils/selectAll';
+import { CODE_BUSY, insertWithFreshCode, randomCode } from '../utils/uniqueCode';
 
+/** A team's join code (P4 scale 0a: inserted through insertWithFreshCode — a clash tries a fresh one). */
 export function generateJoinCode(): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let out = '';
-  for (let i = 0; i < 6; i++) out += chars[Math.floor(Math.random() * chars.length)];
-  return out;
+  return randomCode(6);
 }
 
 // POST /teams — create a team. FREE for all users (Change #6).
@@ -153,25 +152,20 @@ export async function createTeam(req: Request, res: Response) {
     // Validate the sport (unknown/malformed/deactivated → clean 400, not a 500).
     const sportErr = await validateSportForCreate(sport_id);
     if (sportErr) return res.status(400).json({ error: sportErr });
-    // Generate a unique join code
-    let join_code = generateJoinCode();
-    for (let i = 0; i < 5; i++) {
-      const { data: existing } = await supabase.from('teams').select('id').eq('join_code', join_code).maybeSingle();
-      if (!existing) break;
-      join_code = generateJoinCode();
-    }
-
-    const { data: team, error } = await supabase
+    // A unique join code: a clash on teams_join_code_key (two teams made at once, or plain luck) is
+    // tried again with a fresh code (P4 scale 0a; the look-up before the insert couldn't close the race).
+    const { data: team, error, busy } = await insertWithFreshCode<Record<string, any>>('join_code', () => supabase
       .from('teams')
       .insert({
         sport_id, name: cleanName.value, logo_url: logo_url || null, city_id: city_id || null,
-        created_by: userId, join_code,
+        created_by: userId, join_code: generateJoinCode(),
         ...(shortName.value !== undefined ? { short_name: shortName.value } : {}),
         // Same validation as updateTeam; anything else falls back to the column default.
         ...(join_policy === 'approval' || join_policy === 'open' ? { join_policy } : {}),
       })
       .select('*')
-      .single();
+      .single());
+    if (busy) return res.status(503).json(CODE_BUSY);
     if (error || !team) return res.status(500).json({ error: sanitizeError(error) || 'Failed to create team' });
 
     const { error: memberErr } = await supabase

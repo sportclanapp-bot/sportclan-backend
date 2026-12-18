@@ -20,19 +20,23 @@ export function mayTag(privacy: TagPrivacy | null | undefined, authorFollowsThem
   return true;
 }
 
-/** The subset of `ids` the author may notify with an @mention. Fails open on a read error. */
+/**
+ * The subset of `ids` the author may notify with an @mention. Re-audit round 10 N10-4: fails CLOSED — a failed read
+ * notifies nobody (it notified everyone: a mention reached someone whose setting is "nobody"). The post / message text
+ * is unchanged either way; only the notification is withheld.
+ */
 export async function taggableBy(authorId: string, ids: string[]): Promise<string[]> {
   if (ids.length === 0) return [];
   try {
-    const [{ data: users, error }, { data: follows }] = await Promise.all([
+    const [{ data: users, error }, { data: follows, error: fErr }] = await Promise.all([
       supabase.from('users').select('id, tag_privacy').in('id', ids),
       supabase.from('follow_relationships').select('following_id').eq('follower_id', authorId).in('following_id', ids),
     ]);
-    if (error) return ids;
+    if (error || fErr) return [];
     const followed = new Set((follows ?? []).map((f: { following_id: string }) => f.following_id));
     const privacy = new Map((users ?? []).map((u: { id: string; tag_privacy: TagPrivacy | null }) => [u.id, u.tag_privacy]));
     return ids.filter((id) => mayTag(privacy.get(id) ?? 'everyone', followed.has(id)));
   } catch {
-    return ids;
+    return [];
   }
 }

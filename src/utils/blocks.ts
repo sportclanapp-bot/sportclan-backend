@@ -26,6 +26,10 @@ export async function blockedUserIds(viewerId?: string): Promise<Set<string>> {
     pagedRead(() => supabase.from('user_blocks').select('blocked_id').eq('blocker_id', viewerId)),
     pagedRead(() => supabase.from('user_blocks').select('blocker_id').eq('blocked_id', viewerId)),
   ]);
+  // Re-audit round 10 N10-4: a failed read is not "no blocks" — it was read as an empty set, so for that request blocks
+  // weren't applied (feeds, team adds, bulk add, mentions …). Fails CLOSED: throw (as selectAllIn does); the caller
+  // answers 500 / skips its best-effort work, and nothing is shown or done across a block it couldn't check.
+  if (outRes.error || inRes.error) throw new Error(`blockedUserIds: user_blocks read failed (${((outRes.error ?? inRes.error) as { code?: string } | null)?.code ?? 'error'})`);
   const s = new Set<string>();
   for (const b of outRes.data || []) s.add((b as { blocked_id: string }).blocked_id);
   for (const b of inRes.data || []) s.add((b as { blocker_id: string }).blocker_id);
@@ -55,7 +59,7 @@ export async function isBlockedBetween(userA?: string, userB?: string): Promise<
   // value with commas / parentheses rewrote the filter. A value that isn't a uuid can't be a user, so
   // there is no block to find — answer without building the filter.
   if (!isUuid(userA) || !isUuid(userB)) return false;
-  const { data } = await supabase
+  const { data, error } = await supabase
     .from('user_blocks')
     .select('id')
     .or(`and(blocker_id.eq.${userA},blocked_id.eq.${userB}),and(blocker_id.eq.${userB},blocked_id.eq.${userA})`)
@@ -64,6 +68,8 @@ export async function isBlockedBetween(userA?: string, userB?: string): Promise<
     // "not blocked". One row is all the answer needs.
     .limit(1)
     .maybeSingle();
+  // Re-audit round 10 N10-4 (same class as blockedUserIds): a failed read was "not blocked" — fails closed now (throw)
+  if (error) throw new Error(`isBlockedBetween: user_blocks read failed (${(error as { code?: string }).code ?? 'error'})`);
   return !!data;
 }
 

@@ -5,6 +5,7 @@ import { Request, Response } from 'express';
 import { inParallel, allRows, selectAllIn, pagedRead } from '../utils/selectAll';
 import { isUuid } from '../utils/uuid';
 import { supabase } from '../utils/supabase';
+import { CANT_ADD_YET } from '../utils/parentalConsent';
 import { chunks } from '../utils/inChunks';
 import { sanitizeError } from '../utils/response';
 import { isBlockedBetween, blockedUserIds, excludeIds } from '../utils/blocks';
@@ -701,7 +702,9 @@ export async function createGroup(req: Request, res: Response) {
   const blocks = await selectAllIn<{ id: string; blocked_id: string }>(everyone, (c, f, t) => supabase
     .from('user_blocks').select('id, blocked_id').in('blocker_id', c).order('id').range(f, t));
   if (blocks.some((b) => inGroup.has(b.blocked_id))) {
-    return res.status(403).json({ error: 'Can’t create this group — a block exists between some of its members.', code: 'BLOCKED_FROM_GROUP' });
+    // re-audit round 10 N10-6: the same answer as a member who can't be added yet — not "a block exists between some of
+    // its members" (a block among OTHER people is theirs, not the creator's to learn)
+    return res.status(403).json(CANT_ADD_YET);
   }
   const privacyRefusal = await groupAddRefusal(userId, member_ids);
   if (privacyRefusal) return res.status(403).json(privacyRefusal);
@@ -835,7 +838,7 @@ export async function addMember(req: Request, res: Response) {
       .is('left_at', null)
       .eq('chat_id', id));
     if ((members ?? []).some((m) => blockedWithNew.has(m.user_id))) {
-      return res.status(403).json({ error: 'Can’t add this user — a block exists with a group member.', code: 'BLOCKED_FROM_GROUP' });
+      return res.status(403).json(CANT_ADD_YET); // re-audit round 10 N10-6: not "a block exists with a group member"
     }
   }
 

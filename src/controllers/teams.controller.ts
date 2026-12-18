@@ -6,7 +6,7 @@ import { hideTestFor, excludeTest } from '../utils/testContent';
 import { escapeLike } from '../utils/likeSearch';
 import { syncTournamentChatsForTeam, syncAfterSuccess } from '../utils/tournamentChat';
 import { Request, Response } from 'express';
-import { limitedAmong } from '../utils/parentalConsent';
+import { limitedAmong, CANT_ADD_YET } from '../utils/parentalConsent';
 import { supabase } from '../utils/supabase';
 import { resolveSportId } from '../utils/sportId';
 import { parsePagination, pageMeta, isRangeError } from '../utils/pagination';
@@ -403,12 +403,13 @@ export async function addTeamMember(req: Request, res: Response) {
     // B07-F3b: every join path refuses a person blocked (either direction) with
     // a current member; the captain-add path skipped it, putting someone into a
     // team and its chat with a person they blocked. Same gate, and the answer
-    // doesn't say who blocked whom.
+    // doesn't say who blocked whom. Re-audit round 10 N10-6: nor THAT a block exists — the same answer as a player who
+    // can't be added yet (PD-5), not a line of its own.
     const blockedWithTarget = await blockedUserIds(user_id);
     if (blockedWithTarget.size > 0) {
       const { data: current } = await pagedRead(() => supabase.from('team_members').select('user_id').eq('team_id', id));
       if ((current ?? []).some((m) => blockedWithTarget.has(m.user_id as string))) {
-        return res.status(403).json({ error: 'You can’t add this person.', code: 'BLOCKED_FROM_TEAM' });
+        return res.status(403).json(CANT_ADD_YET);
       }
     }
     // SC-359: adding someone back IS the undo for a removal. Clearing the ban
@@ -1125,7 +1126,7 @@ export async function decideJoinRequest(req: Request, res: Response) {
       // Phase 5 security S-17: PD-5 — re-checked at approval too. A request made before the limits applied (or
       // before a parent withdrew) put a limited child into the team and its chat when approved.
       if ((await limitedAmong([targetUserId])).has(targetUserId)) {
-        return res.status(403).json({ error: 'This player can’t be added yet.', code: 'USER_NEEDS_PARENT_APPROVAL' });
+        return res.status(403).json(CANT_ADD_YET);
       }
 
       // Re-check the block gate — a block may have landed BETWEEN request and
@@ -1134,7 +1135,7 @@ export async function decideJoinRequest(req: Request, res: Response) {
       if (blocked.size > 0) {
         const { data: members } = await pagedRead(() => supabase.from('team_members').select('user_id').eq('team_id', id));
         if ((members ?? []).some((m) => blocked.has(m.user_id as string))) {
-          return res.status(403).json({ error: 'This user can’t join — a block exists with a team member.', code: 'BLOCKED_FROM_TEAM' });
+          return res.status(403).json(CANT_ADD_YET); // re-audit round 10 N10-6: not "a block exists with a team member"
         }
       }
       // Insert the member (reuse joinTeamByCode's 23505 race guard — an idempotent

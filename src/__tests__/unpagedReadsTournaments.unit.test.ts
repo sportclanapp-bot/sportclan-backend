@@ -84,7 +84,7 @@ test('UR-112 an approved entry\'s badges are checked for its 1,100th member', as
 
 test('UR-113 a women\'s event refuses a team whose 1,100th member is a man', async () => {
   db({ team_members: members(TA), users: many(N, (i) => ({ id: i === LAST ? P : uid('u', i), name: i === LAST ? 'Pat' : 'W', gender: i === LAST ? 'male' : 'female' })) });
-  expect(await categoryRefusalFor({ gender: 'women' } as never, TA, { start_date: null } as never)).toMatch(/Pat can’t play/);
+  expect((await categoryRefusalFor({ gender: 'women' } as never, TA, { start_date: null } as never)).why).toMatch(/Pat can’t play/); // integration: p5-sec3's { why, confirm, pair }
 });
 
 const gk = (extra: Record<string, unknown> = {}) => ({ id: T, name: 'Cup', format: 'groups_knockout', sport_id: 's', created_by: U, status: 'live', settings: null, entry_kind: 'team', max_teams: 4000, fixtures_generated: true, parent_id: null, is_parent: false, ...extra });

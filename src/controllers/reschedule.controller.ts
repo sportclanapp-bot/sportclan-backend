@@ -23,6 +23,7 @@ import { isUuid } from '../utils/uuid';
 import type { TournamentSettings } from '../utils/tournamentSettings';
 import { sportTerms } from '../utils/sportTerms';
 import { getSport, normSportSlug } from '../utils/sportCache';
+import { freezeAgeDay } from '../utils/eligibilityLock';
 
 const IST_MS = 330 * 60_000;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -117,11 +118,18 @@ export async function postponeTournament(req: Request, res: Response) {
     const f = await family(id);
     if (!(await isTournamentOrganiser(f.root, userId))) return res.status(403).json({ error: 'Only an organiser can postpone the tournament.' });
     // board audit round 2 (class sweep): a failed read is never "not finished, no dates" (matches moved, dates not)
-    const ts = await mustRead(supabase.from('tournaments').select('id, status, start_date, end_date, registration_deadline').in('id', f.ids), 'the tournament\u2019s dates');
-    const rows = (ts ?? []) as Array<{ id: string; status: string; start_date: string | null; end_date: string | null; registration_deadline: string | null }>;
+    const ts = await mustRead(supabase.from('tournaments').select('id, status, start_date, end_date, registration_deadline, settings').in('id', f.ids), 'the tournament\u2019s dates');
+    const rows = (ts ?? []) as Array<{ id: string; status: string; start_date: string | null; end_date: string | null; registration_deadline: string | null; settings: unknown }>;
     if (rows.some((r) => r.id === f.root && (r.status === 'completed' || r.status === 'cancelled'))) return res.status(409).json({ error: 'The tournament is finished.', code: 'TOURNAMENT_FINISHED' });
     const moving = f.ms.filter((m) => toPlay(m) && !m.called_at);
     if (moving.some((m) => !Number.isFinite(Date.parse(m.scheduled_at!) + days * 864e5))) return res.status(400).json({ error: 'That’s further ahead than the calendar goes.', code: 'BAD_DAYS' });
+    // Re-audit round 8 B2 (SEC-W-3m): a postponement moves start_date — like editing it, it first freezes the day ages
+    // are counted on (from the start date each event has now) wherever the event is locked and age-limited but the day
+    // isn't stamped. Each postponement re-read a confirmed private player's age on a day the organiser chose. A day that
+    // can't be frozen stops the postponement before anything moves.
+    for (const r of rows) {
+      if (!(await freezeAgeDay(r))) return res.status(503).json({ error: 'That didn’t go through just now — try again.', code: 'TRY_AGAIN' });
+    }
     for (const m of moving) await supabase.from('matches').update({ scheduled_at: new Date(Date.parse(m.scheduled_at!) + days * 864e5).toISOString() }).eq('id', m.id).eq('status', 'scheduled');
     const now = new Date().toISOString();
     for (const r of rows) {

@@ -208,7 +208,7 @@ describe('F5 · a chat is checked before it is made', () => {
     mockNext = (q) => ({ data: q[0] === 'from:users' ? [{ id: C }, { id: D }] : q[0] === 'from:user_blocks' ? [{ id: 'b', blocked_id: D }] : null });
     const r = await call(msgs.createGroup, { body: { name: 'P3', member_ids: [C, D] } });
     expect(r.statusCode).toBe(403);
-    expect(r.body.code).toBe('BLOCKED_FROM_GROUP');
+    expect(r.body.code).toBe('USER_NEEDS_PARENT_APPROVAL'); // re-audit round 10 N10-6: no word of a block
     expect(writes()).toHaveLength(0);
   });
   test('if the members can\'t be added, the new group is taken back out', async () => {

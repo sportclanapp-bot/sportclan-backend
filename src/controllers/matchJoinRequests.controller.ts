@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
+import { CANT_ADD_YET } from '../utils/parentalConsent';
 import { notifyUsers } from '../utils/notify';
 import { blockedUserIds } from '../utils/blocks';
 import { isUuid } from '../utils/uuid';
@@ -208,7 +209,7 @@ export async function decideMatchJoinRequest(req: Request, res: Response) {
           ...((parts ?? []).map((p) => p.user_id as string)),
         ]);
         if ([...others].some((uid) => blocked.has(uid))) {
-          return res.status(403).json({ error: 'This user can’t join — a block exists with a match member.', code: 'BLOCKED_FROM_MATCH' });
+          return res.status(403).json(CANT_ADD_YET); // re-audit round 10 N10-6: not "a block exists with a match member"
         }
       }
 

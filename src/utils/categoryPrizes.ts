@@ -111,6 +111,9 @@ export function fitsCategory(who: PrizeWho, c: PrizeCandidate, on: Date): boolea
   if (who.minRating != null && c.rating! < who.minRating) return false;
   if (who.gender || who.underAge != null || who.minAge != null) {
     if (!c.players.length) return false;
+    // SEC-W-3b (audit B1): a suggestion is shown to every viewer and the organiser edits these categories at will — a
+    // private birth date is never read for it (that entry isn't suggested for an age prize; the organiser can pick it)
+    if ((who.underAge != null || who.minAge != null) && c.players.some((p) => p.ageUnchecked)) return false;
     if (categoryProblem({ gender: who.gender ?? null, underAge: who.underAge ?? null, minAge: who.minAge ?? null }, c.players, on)) return false;
   }
   return true;

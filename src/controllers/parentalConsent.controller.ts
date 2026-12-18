@@ -6,6 +6,8 @@
  *   GET  /parental/children                          the parent: requests made to their number
  *   POST /parental/children/:childId/approve        { adult: true, guardian: true, consent_version, reauth_code }
  *   POST /parental/children/:childId/withdraw     approved → withdrawn (locked); pending → declined (SEC-W-6)
+ *   POST /parental/adult                             re-audit round 8 N3: "I'm 18 now" — the person's own act lifts the
+ *                                                    limits once they turned 18 on SportClan (never the calendar alone)
  */
 import type { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
@@ -17,7 +19,7 @@ import { deleteAccountCore } from './account.controller';
 import { NUMBER_HOLD_MS } from '../utils/deletedNumber';
 import { revokeSessionsNow } from '../utils/sessionRevocation';
 import {
-  CONSENT_VERSION_RE, consentState, enforced, forgetConsent, isMinorDob, noTable,
+  CONSENT_VERSION_RE, consentState, enforced, forgetConsent, isMinorDob, noTable, ADULT_CONFIRMED,
 } from '../utils/parentalConsent';
 
 const NOT_READY = { error: 'Parent approval isn’t switched on yet. Please try again later.', code: 'PARENT_APPROVAL_NOT_READY' };
@@ -46,7 +48,7 @@ export const APPROVER_MIN_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 async function logEvent(e: {
-  child_id: string; parent_id: string | null; parent_phone: string; action: 'requested' | 'approved' | 'withdrawn' | 'declined';
+  child_id: string; parent_id: string | null; parent_phone: string; action: 'requested' | 'approved' | 'withdrawn' | 'declined' | typeof ADULT_CONFIRMED;
   method?: string | null; consent_version?: string | null; adult_confirmed?: boolean | null; guardian_confirmed?: boolean | null;
   /** SEC-W-5 (migration 188): the approving account's creation and age in whole days, at the approval */
   approver_account_created_at?: string | null; approver_account_age_days?: number | null;
@@ -69,12 +71,30 @@ export async function getMyParentalState(req: Request, res: Response) {
     minor: s.minor,
     status: s.status,
     limited: enforced() && s.limited,
+    adult_pending: enforced() && !!s.adultPending, // round 8 N3: "I'm 18 now" is theirs to say
     parent_phone: maskPhone(r?.parent_phone),
     requested_at: r?.requested_at ?? null,
     approved_at: r?.approved_at ?? null,
     withdrawn_at: r?.withdrawn_at ?? null,
     declined_at: r?.declined_at ?? null, // SEC-W-6
   });
+}
+
+/** Re-audit round 8 N3: POST /parental/adult — the person, 18 or over by their date and limited only because they turned
+ *  18 on SportClan, lifts the limits themself. Logged (the consent log is the evidence). Idempotent; under 18 → 400. */
+export async function confirmAdult(req: Request, res: Response) {
+  const userId = req.userId!;
+  forgetConsent(userId);
+  const s = await consentState(userId);
+  if (s.minor) return res.status(400).json({ error: 'You’re not 18 yet by the date of birth on your profile.', code: 'NOT_ADULT_YET' });
+  if (!s.adultPending) return res.json({ ok: true, limited: false });
+  const { data: row } = await supabase.from('parental_consents').select('parent_phone').eq('child_id', userId).maybeSingle();
+  // re-audit round 9 N1: bound to the date of birth it is made on (a keyed fingerprint in `method`, the state's own read)
+  if (!s.adultStepPrint) return res.status(500).json({ error: 'That didn’t save. Try again.' });
+  const ev = await logEvent({ child_id: userId, parent_id: null, parent_phone: (row as { parent_phone?: string } | null)?.parent_phone ?? '', action: ADULT_CONFIRMED, adult_confirmed: true, method: s.adultStepPrint });
+  if (ev.error) return noTable(ev.error) ? res.status(503).json(NOT_READY) : res.status(500).json({ error: 'That didn’t save. Try again.' });
+  forgetConsent(userId);
+  return res.json({ ok: true, limited: false });
 }
 
 export async function requestParentApproval(req: Request, res: Response) {

@@ -17,11 +17,13 @@ import { racketStats, tennisServeStats, type RacketMatch } from '../utils/racket
 import { isAdminUser } from '../middleware/admin.middleware';
 import { officiatedCount } from '../utils/officiated';
 import { supabase } from '../utils/supabase';
+import { dobShown } from '../utils/privateAttrs';
 import { sanitizeError } from '../utils/response';
 import { inviteFreshCutoffIso } from './invites.controller';
 import { resolveSportId } from '../utils/sportId';
 import { isSportInactive } from '../utils/sports';
 import { LIMITS, firstInvalidUrl, firstDisallowedImageUrl } from '../utils/validation';
+import { dobEditRefusal } from '../utils/dobChange';
 import { RESERVED_USERNAMES, EMAIL_RE, GENDERS, GENDER_ERROR, dobProblem, localAreaProblem, cleanLocalArea } from '../utils/profileRules';
 import { escapeLike } from '../utils/likeSearch';
 import { isUuid } from '../utils/uuid';
@@ -399,7 +401,7 @@ export async function getUserById(req: Request, res: Response) {
   // N-RWG1-4 (launch test plan): only a person who switched "Show date of
   // birth" on shares it (the profile now shows it). A missing setting (null)
   // passed the date through, as only an explicit false hid it.
-  if (safeUser.show_dob !== true) {
+  if (!dobShown(safeUser)) { // re-audit round 9 N7: decided in the one private-attribute module
     safeUser.dob = null;
   }
 
@@ -784,6 +786,14 @@ export async function updateMe(req: Request, res: Response) {
     const { data: cur } = await supabase.from('users').select('dob').eq('id', userId).maybeSingle();
     const lock = dobChangeRefusal((cur as { dob?: string | null } | null)?.dob ?? null, patch.dob);
     if (lock) return res.status(403).json(lock);
+  }
+  // SEC-W-3 root fix (Dipak, 14 Dec 2026): after the first 7 days a date-of-birth change is a request an admin
+  // approves (POST /users/me/dob-request) — a profile save can't change it. Adding a first date stays free.
+  if ('dob' in patch) {
+    const { data: cur, error: curErr } = await supabase.from('users').select('dob, created_at').eq('id', userId).maybeSingle();
+    if (curErr) return res.status(500).json({ error: 'Internal server error' });
+    const byRequest = dobEditRefusal((cur ?? {}) as { dob?: string | null; created_at?: string | null }, patch.dob);
+    if (byRequest) return res.status(409).json(byRequest);
   }
   if ('dob' in patch) forgetConsent(userId);
   // SC-365: the display NAME could be saved empty or as pure whitespace, which

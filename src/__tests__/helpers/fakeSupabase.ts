@@ -77,6 +77,9 @@ export function fakeDb(seed: Record<string, Row[]> = {}, opts: {
   /** Decision 2 (17 Dec 2026): an ARRAY insert as PostgREST does it — the columns are the union of the rows' keys and a key one row
    *  lacks is sent as null (unless `.insert(rows, { defaultToNull: false })`); a null in a NOT NULL column is refused (23502). */
   postgrestArrays?: boolean;
+  /** re-audit round 9 N6 (p5-sec3): sort nulls as Postgres does (ASC nulls last, DESC nulls FIRST) and honour
+   *  `nullsFirst` — off by default (older tests keep their meaning) */
+  pgNulls?: boolean;
 } = {}) {
   let calls = 0;
   const at = (r: Row, c: string): any => (opts.jsonPaths ? deepAt(r, c) : atTop(r, c));
@@ -94,7 +97,7 @@ export function fakeDb(seed: Record<string, Row[]> = {}, opts: {
     let head = false;
     let wantCount = false;
     let single: 'one' | 'maybe' | null = null;
-    let order: Array<[string, boolean]> = [];
+    let order: Array<[string, boolean, boolean | undefined]> = [];
     let lim: number | null = null;
     let range: [number, number] | null = null;
     let cols: string | null = null;
@@ -157,7 +160,7 @@ export function fakeDb(seed: Record<string, Row[]> = {}, opts: {
         if (parts.length && parts.every(Boolean)) filters.push((r) => parts.some((m) => hit(r, m!)));
         return b;
       },
-      order(c: string, o?: { ascending?: boolean }) { order.push([c, o?.ascending !== false]); return b; },
+      order(c: string, o?: { ascending?: boolean; nullsFirst?: boolean }) { order.push([c, o?.ascending !== false, o?.nullsFirst]); return b; },
       limit(n: number) { lim = n; return b; },
       range(a: number, z: number) { range = [a, z]; return b; },
       single() { single = 'one'; return b; },
@@ -170,7 +173,16 @@ export function fakeDb(seed: Record<string, Row[]> = {}, opts: {
     function shape(rows: Row[]) {
       let out = [...rows];
       if (opts.unordered && order.length === 0 && out.length > 1) { const k = (++calls * 7919) % out.length; out = [...out.slice(k), ...out.slice(0, k)].reverse(); }
-      for (const [c, asc] of [...order].reverse()) out.sort((a, z) => ((a[c] ?? '') < (z[c] ?? '') ? -1 : (a[c] ?? '') > (z[c] ?? '') ? 1 : 0) * (asc ? 1 : -1));
+      for (const [c, asc, nullsFirst] of [...order].reverse()) {
+        if (opts.pgNulls) {
+          const nf = nullsFirst ?? !asc; // Postgres: DESC → NULLS FIRST, ASC → NULLS LAST
+          out.sort((a, z) => {
+            const x = a[c] ?? null; const y = z[c] ?? null;
+            if (x === null || y === null) return x === y ? 0 : (x === null) === nf ? -1 : 1;
+            return (x < y ? -1 : x > y ? 1 : 0) * (asc ? 1 : -1);
+          });
+        } else out.sort((a, z) => ((a[c] ?? '') < (z[c] ?? '') ? -1 : (a[c] ?? '') > (z[c] ?? '') ? 1 : 0) * (asc ? 1 : -1));
+      }
       if (range) out = out.slice(range[0], range[1] + 1);
       if (lim != null) out = out.slice(0, lim);
       if (opts.maxRows != null) out = out.slice(0, opts.maxRows);

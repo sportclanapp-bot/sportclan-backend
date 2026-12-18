@@ -1,4 +1,5 @@
 import { isUuid } from '../utils/uuid'; // P2C-10
+import { eraseDobTraces } from '../utils/dobTraces';
 import { deleteMatching } from '../utils/softDelete';
 import { secretEquals } from '../utils/secretEqual';
 import { disbandedTeamIds } from '../utils/teamVisibility';
@@ -173,6 +174,10 @@ export async function deleteAccountCore(userId: string): Promise<{ ok: true; del
     }
   }
 
+  // Phase 5 security, re-audit round 7 N2: the birth-date requests (dates then and asked) go, and the account's waiting
+  // tie asks end (best effort here; the 30-day purge does it again).
+  try { await eraseDobTraces(userId); } catch { /* best effort */ }
+
   // N-R6-13 (Round 6): and the groups it was the only admin of get one (the leave rule, SC-301).
   try { await handGroupsToHeirsOnDelete(userId); } catch { /* best-effort, like the captaincy above */ }
   // Q43 (Dipak chose B): their unfinished tournaments pass to the longest-standing co-organiser; with
@@ -298,6 +303,10 @@ export async function purgeExpiredAccountsCore(): Promise<{ purged: number; ids:
       continue;
     }
     done.push(id);
+    // Phase 5 security, re-audit round 7 N2: the birth-date traces again (deletion's own run was best effort)
+    try { await eraseDobTraces(id); } catch (e) {
+      console.warn('[purge-accounts] could not erase date-of-birth traces', id, e instanceof Error ? e.message : e); // eslint-disable-line no-console
+    }
     // Phase 5 store rules: the account's uploaded photos / voice notes too — only when switched on (WAITING FOR DIPAK).
     if (process.env.PURGE_MEDIA_ON_ACCOUNT_PURGE === 'on') {
       try { await deleteUserMedia(id); } catch (e) {

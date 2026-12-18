@@ -137,12 +137,12 @@ describe('BG-F1 · a rapid U-1400 band judges the rapid rating', () => {
   test('teams (entryRefusal / the draw’s re-check: categoryRefusalFor) — every player on the roster', async () => {
     db = seed();
     const t = tOf();
-    expect(await categoryRefusalFor({ maxRating: 1399 }, 'TM1', t)).toBe('This event is for players rated up to 1399, and Asha is rated 1500 (rapid).');
-    expect(await categoryRefusalFor({ maxRating: 1399 }, 'TM2', t)).toBeNull();
-    expect(await categoryRefusalFor({ maxRating: 1399 }, 'TMX', t)).toBe('This event is for players rated up to 1399, and Asha is rated 1500 (rapid).');
-    expect(await categoryRefusalFor({ minRating: 1400 }, 'TMX', t)).toBe('This event is for players rated 1400 and up, and Bina is rated 1300 (rapid).');
+    expect((await categoryRefusalFor({ maxRating: 1399 }, 'TM1', t)).why).toBe('This event is for players rated up to 1399, and Asha is rated 1500 (rapid).');
+    expect((await categoryRefusalFor({ maxRating: 1399 }, 'TM2', t)).why).toBeNull();
+    expect((await categoryRefusalFor({ maxRating: 1399 }, 'TMX', t)).why).toBe('This event is for players rated up to 1399, and Asha is rated 1500 (rapid).');
+    expect((await categoryRefusalFor({ minRating: 1400 }, 'TMX', t)).why).toBe('This event is for players rated 1400 and up, and Bina is rated 1300 (rapid).');
     // CH-5 B: a typed federation rating still stands for every player's
-    expect(await categoryRefusalFor({ maxRating: 1399 }, 'TM1', t, 1350)).toBeNull();
+    expect((await categoryRefusalFor({ maxRating: 1399 }, 'TM1', t, 1350)).why).toBeNull();
   });
   test('the entry check (the organiser’s picker / join by code) says the same', async () => {
     db = seed(undefined, { entry_kind: 'team' });
@@ -187,9 +187,11 @@ describe('BG-F1 · the rating shown, prizes, seeding, tie-breaks', () => {
   test('wired: every band, the draw’s seeding and re-check, prizes and the shown rating read tournamentRatings — no overall-only read is left', () => {
     const src = (f: string) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
     const tc = src('controllers/tournaments.controller.ts');
-    expect(tc).toMatch(/categoryRefusalFor\(drawCategory, t\.id, tournament as RatingTournament,[^;]*typedBandRating\(tournament/);
+    // Integration (board × p5-sec3): the draw passes drawT, the whole tournament row (match_rules: the speed) with its id
+    expect(tc).toMatch(/const drawT = \{ \.\.\.\(tournament as [^)]*\), id: String\(id\) \}/);
+    expect(tc).toMatch(/categoryRefusalFor\(drawCategory, t\.id, drawT as RatingTournament & typeof drawT,[^;]*typedBandRating\(tournament/);
     expect(tc).toMatch(/seeding === 'rating'\) \{[\s\S]{0,400}entryRatingsFor\(tournament as RatingTournament, rows\.map\(\(r\) => r\.team_id\), \{ playedOnly: true \}\)/);
-    expect(tc).toMatch(/categoryRefusalFor\(category, teamId, t as RatingTournament\)/);
+    expect(tc).toMatch(/categoryRefusalFor\(category, teamId, t as RatingTournament & \{ id: string; start_date\?: string \| null; settings\?: unknown \}, undefined,/); // + p5-sec3's check
     expect(src('controllers/categoryPrizes.controller.ts')).toMatch(/sportclanRatings\(order, x\.t\)/);
     for (const f of ['controllers/tournaments.controller.ts', 'controllers/pairEntries.controller.ts', 'controllers/boardFederation.controller.ts', 'utils/rankExtras.ts']) {
       expect([f, /from\('user_sport_profiles'\)\.select\('user_id, rating(, matches_played)?'\)/.test(src(f))]).toEqual([f, false]);

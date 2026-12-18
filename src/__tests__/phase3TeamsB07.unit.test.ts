@@ -114,12 +114,12 @@ describe('F11 · malformed input is a worded 400, not a 500', () => {
 });
 
 describe('F3b · a captain can\'t add someone blocked with a member', () => {
-  test('block either way → 403 BLOCKED_FROM_TEAM, nothing inserted, no names', async () => {
+  test('block either way → 403, nothing inserted, no names — and (re-audit round 10 N10-6) no word that a block exists', async () => {
     mockBlocked = new Set([ME]);
     mockNext = (q) => (q[0] === 'from:users' ? { data: { id: D } } : q[0] === 'from:team_members' ? { data: [{ user_id: ME }], count: 2 } : { data: null });
     const r = await call(addTeamMember, { params: { id: TEAM }, body: { user_id: D } });
     expect(r.statusCode).toBe(403);
-    expect(r.body).toEqual({ error: 'You can’t add this person.', code: 'BLOCKED_FROM_TEAM' });
+    expect(r.body).toEqual({ error: 'This player can’t be added yet.', code: 'USER_NEEDS_PARENT_APPROVAL' }); // the same as a limited minor
     expect(writes()).toHaveLength(0);
   });
 });

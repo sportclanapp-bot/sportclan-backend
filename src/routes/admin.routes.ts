@@ -14,6 +14,7 @@ import {
   adminRemoveTeam,
   adminRestoreTeam,
 } from '../controllers/admin.controller';
+import { adminListDobRequests, adminDecideDobRequest } from '../controllers/dobChange.controller';
 import { authenticateToken } from '../middleware/auth.middleware';
 import { requireAdmin } from '../middleware/admin.middleware';
 
@@ -39,5 +40,8 @@ router.patch('/feedback/:id', adminUpdateFeedback);
 router.patch('/teams/:id', adminUpdateTeam);
 router.delete('/teams/:id', adminRemoveTeam);
 router.post('/teams/:id/restore', adminRestoreTeam);
+// SEC-W-3 root fix (Dipak, 14 Dec 2026): date-of-birth change requests (after a person's first 7 days)
+router.get('/dob-requests', adminListDobRequests);
+router.post('/dob-requests/:id/:action', adminDecideDobRequest);
 
 export default router;

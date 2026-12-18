@@ -3,6 +3,8 @@
  * at any scale. Now a number whose owner can't be found by the caller (Who can find you: No one / Followers they don't
  * follow; a block; suspended) reads "can't be added by phone — share the join link"; an account the caller doesn't
  * know (no follow either way, no shared team) is only "on SportClan" — no id, no name — until it is added. No cap.
+ * SEC-W-2b (audit B2, 13 Dec 2026): a hidden number now reads exactly as a number with no account (the old
+ * `not_findable` told them apart); "known" no longer includes someone who merely follows the caller.
  */
 import { mock, res } from './r6Mock';
 jest.mock('../utils/supabase', () => require('./r6Mock').supabaseStandIn());
@@ -10,7 +12,7 @@ jest.mock('../utils/notify', () => ({ notifyUser: jest.fn(), notifyUsers: jest.f
 jest.mock('../utils/teamAuth', () => ({ isTeamManager: jest.fn(async (_t: string, u: string) => u === CAPTAIN) }));
 jest.mock('../utils/tournamentAuth', () => ({ isTournamentOrganiser: jest.fn(async () => true) }));
 // eslint-disable-next-line import/first
-import { bulkPlayers, NOT_FINDABLE } from '../controllers/bulkAdd.controller';
+import { bulkPlayers } from '../controllers/bulkAdd.controller';
 
 const uid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const TEAM = uid(1); const CAPTAIN = uid(10); const ORGANISER = uid(11);
@@ -61,10 +63,11 @@ const preview = async (as: string, apply = false) => {
 };
 const line = (b: Awaited<ReturnType<typeof preview>>, id: string) => b.lines.find((l) => l.raw.includes(people[id]!.phone))!;
 
-test('can’t be found by this caller → "can’t be added by phone", the same as no account (nothing says it exists)', async () => {
+test('can’t be found by this caller → "not on SportClan yet", the same as no account (nothing says it exists)', async () => {
   const b = await preview(CAPTAIN);
   for (const id of [NOBODY, FOLLOWERS_ONLY, BLOCKED, SUSPENDED]) {
-    expect(line(b, id)).toEqual(expect.objectContaining({ status: 'not_findable', error: NOT_FINDABLE }));
+    expect(line(b, id)).toEqual(expect.objectContaining({ status: 'not_on_sportclan' }));
+    expect(line(b, id).error).toBeUndefined();
     expect(JSON.stringify(line(b, id))).not.toContain(people[id]!.name);
     expect(JSON.stringify(line(b, id))).not.toContain(id);
   }
@@ -95,7 +98,7 @@ test('a private team’s join code only to the people who run it; a public team�
   isPublic = false;
 });
 
-test('bulk-teams: a captain the organiser doesn’t know is "on SportClan" only; a hidden one can’t be added by phone', async () => {
+test('bulk-teams: a captain the organiser doesn’t know is "on SportClan" only; a hidden one reads as no account', async () => {
   const base = mock.next;
   mock.next = (q) => (q[0] === 'from:tournaments' ? { data: { id: uid(2), name: 'Cup', sport_id: 's', entry_code: 'CUP1' } } : q[0] === 'from:team_members' && q.some((c) => c.startsWith('in:["role"')) ? { data: [] } : base(q));
   const { bulkTeams } = require('../controllers/bulkAdd.controller');
@@ -105,5 +108,6 @@ test('bulk-teams: a captain the organiser doesn’t know is "on SportClan" only;
   expect(s).toEqual(expect.objectContaining({ status: 'new_team', on_sportclan: true, captain: null }));
   expect(JSON.stringify(s)).not.toContain('Stranger Sam');
   expect(f.captain).toEqual({ id: FRIEND, name: 'Friend Fia' });
-  expect(h).toEqual(expect.objectContaining({ status: 'not_findable', error: NOT_FINDABLE }));
+  expect(h).toEqual(expect.objectContaining({ status: 'not_on_sportclan' }));
+  expect(JSON.stringify(h)).not.toContain('Hidden Hari');
 });

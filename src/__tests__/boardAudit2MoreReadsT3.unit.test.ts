@@ -222,7 +222,7 @@ test('categoryRefusalFor: a failed roster read is never "the team fits" (tournam
   const seed = (opts = {}) => world({ team_members: [{ team_id: A, user_id: 'w' }], users: [{ id: 'w', name: 'Wina', gender: 'female', dob: '1995-01-01' }] }, opts);
   const t = { id: T, sport_id: 's-fb', start_date: '2027-01-10' } as never;
   db = seed();
-  expect(await categoryRefusalFor({ gender: 'men' } as never, A, t)).toMatch(/Wina/);
+  expect((await categoryRefusalFor({ gender: 'men' } as never, A, t)).why).toMatch(/Wina/); // integration: p5-sec3's { why, confirm, pair }
   db = seed(failNth('team_members', cols('user_id')));
   await expect(categoryRefusalFor({ gender: 'men' } as never, A, t)).rejects.toThrow(ReadFailed);
 });

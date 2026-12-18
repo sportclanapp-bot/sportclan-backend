@@ -53,7 +53,7 @@ test('a member who blocked the creator stops a 300-person group', async () => {
   scenario = 'block';
   const r = await make();
   expect(r.statusCode).toBe(403);
-  expect(r.body.code).toBe('BLOCKED_FROM_GROUP');
+  expect(r.body.code).toBe('USER_NEEDS_PARENT_APPROVAL'); // re-audit round 10 N10-6: no word of a block
   expect(mock.log.some((q) => q[0] === 'from:chats')).toBe(false);
 });
 

@@ -13,6 +13,11 @@ import { initSentry, installProcessHandlers } from './utils/sentry';
 import { countServerErrors, jobFailed } from './utils/alerts';
 initSentry();
 installProcessHandlers();
+// Re-audit round 9 N6: the birth-date fingerprint key is checked when the server STARTS, as the JWT secrets are — in
+// production a missing or short DOB_PRINT_KEY refuses to start (before, it started and every age-limited check with a
+// private player answered 500 / 503, silently until used).
+import { checkDobPrintKeyAtBoot } from './utils/privateAttrs';
+checkDobPrintKeyAtBoot();
 
 import path from 'path';
 import express, { Request, Response } from 'express';
@@ -66,6 +71,7 @@ import { sweepStaleLiveMatches, sweepUnplayedScheduledMatches } from './controll
 import { sweepAvailabilityAutoOff } from './utils/availability';
 import { sweepTournamentsDue, sweepStalledDraws } from './controllers/tournaments.controller';
 import { purgeExpiredAccountsCore } from './controllers/account.controller';
+import { pruneTieAskSnapshots } from './utils/dobTraces';
 import { checkPushReceipts } from './utils/expoPush';
 import {
   runPublishScheduledPosts,
@@ -449,6 +455,9 @@ app.listen(PORT, () => {
     try {
       const { purged } = await purgeExpiredAccountsCore();
       if (purged) console.log(`[purge-accounts] scrubbed ${purged}`); // eslint-disable-line no-console
+      // Phase 5 security, re-audit round 7 N2: tie-order snapshots nothing can need any more are dropped
+      const pruned = await pruneTieAskSnapshots();
+      if (pruned) console.log(`[purge-accounts] dropped ${pruned} tie-order snapshots`); // eslint-disable-line no-console
     } catch (e) {
       jobFailed('purge-accounts', e); // Phase 5: logs and alerts
     }

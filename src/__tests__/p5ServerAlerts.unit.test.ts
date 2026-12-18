@@ -110,7 +110,7 @@ describe('alerts · jobs, SMS cap, process, wiring', () => {
   test('wired: every background job, the 5xx counter, the SMS cap and the process handlers', () => {
     const src = (p: string) => readFileSync(join(__dirname, '..', p), 'utf8');
     const idx = src('index.ts');
-    for (const job of ['publish-scheduled-posts', 'match-reminder', 'sweep-stale-live', 'sweep-unplayed', 'sweep-tournaments', 'purge-accounts', 'availability', 'push-receipts', 'smart-match', 'reengagement', 'weekly-digest']) {
+    for (const job of ['publish-scheduled-posts', 'match-reminder', 'sweep-stale-live', 'sweep-unplayed', 'sweep-tournaments', 'sweep-draws', 'purge-accounts', 'availability', 'push-receipts', 'smart-match', 'reengagement', 'weekly-digest']) {
       expect(idx).toContain(`jobFailed('${job}', e);`);
     }
     expect(idx).not.toMatch(/console\.warn\('\[[a-z-]+\] failed', e instanceof Error/);

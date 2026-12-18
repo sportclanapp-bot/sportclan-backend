@@ -432,7 +432,7 @@ app.listen(PORT, () => {
       const { retried } = await sweepStalledDraws();
       if (retried) console.log(`[sweep-draws] retried ${retried}`); // eslint-disable-line no-console
     } catch (e) {
-      console.warn('[sweep-draws] failed', e instanceof Error ? e.message : e); // eslint-disable-line no-console
+      jobFailed('sweep-draws', e); // Phase 5: logs and alerts (integration: the board's job joins p5-early's alerts)
     }
   };
   void runMatchSweeps();

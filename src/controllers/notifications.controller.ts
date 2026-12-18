@@ -1,5 +1,5 @@
 import { deleteMatching } from '../utils/softDelete';
-import { selectAll } from '../utils/selectAll';
+import { selectAll, pagedRead } from '../utils/selectAll';
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
 import { notifyUser } from '../utils/notify';
@@ -165,12 +165,12 @@ export async function weeklyDigest(req: Request, res: Response) {
   }).length;
 
   // Rating delta sum from rating_history.
-  const { data: deltas } = await supabase
+  const { data: deltas } = await pagedRead(() => supabase
     .from('rating_history')
     .select('delta, match:matches!inner(voided_at)')
     .eq('user_id', userId)
     .is('match.voided_at', null)
-    .gte('created_at', sinceIso);
+    .gte('created_at', sinceIso));
   const rating_change = (deltas || []).reduce((sum, row: any) => sum + (row.delta ?? 0), 0);
 
   // New followers.
@@ -186,11 +186,11 @@ export async function weeklyDigest(req: Request, res: Response) {
   // so the query errored, the discarded error left myPosts null, and the weekly
   // digest reported "0 likes received" for everyone, always. Found by sweeping
   // for tables the code references that no migration creates.
-  const { data: myPosts } = await supabase
+  const { data: myPosts } = await pagedRead(() => supabase
     .from('community_posts')
     .select('id')
     .eq('author_id', userId)
-    .is('deleted_at', null); // hard-delete list #1
+    .is('deleted_at', null)); // hard-delete list #1
   const postIds = (myPosts || []).map((p) => p.id);
   let posts_liked = 0;
   if (postIds.length > 0) {

@@ -7,6 +7,7 @@ import { excludeDeletedEmbed } from '../utils/activeUser';
 import { sanitizeError } from '../utils/response';
 import { syncMatchChatMembers } from '../utils/matchChat';
 import { syncAfterSuccess } from '../utils/tournamentChat';
+import { pagedRead } from '../utils/selectAll';
 
 // SC-279: match join request/approve — the match mirror of the team pattern
 // (SC-267 / migration 065). Casual OPEN matches only (tournament fixtures are
@@ -73,7 +74,7 @@ export async function requestToJoinMatch(req: Request, res: Response) {
     // participant can't join a shared match space.
     const blocked = await blockedUserIds(userId);
     if (blocked.size > 0) {
-      const { data: parts } = await supabase.from('match_participants').select('user_id').eq('match_id', id);
+      const { data: parts } = await pagedRead(() => supabase.from('match_participants').select('user_id').eq('match_id', id));
       const others = new Set<string>([
         ...(match.created_by ? [match.created_by as string] : []),
         ...((parts ?? []).map((p) => p.user_id as string)),
@@ -145,12 +146,12 @@ export async function listMatchJoinRequests(req: Request, res: Response) {
     // Scoped to actionable: a started/finished match's pending rows are inert.
     if (match.status !== 'scheduled') return res.json({ requests: [] });
 
-    const { data } = await excludeDeletedEmbed(supabase
+    const { data } = await pagedRead(() => excludeDeletedEmbed(supabase
       .from('match_join_requests')
       .select('id, user_id, status, requested_at, user:user_id!inner (id, name, username, profile_picture_url)')
       .eq('match_id', id)
       .eq('status', 'pending')
-      .order('requested_at', { ascending: true }), 'user');
+      .order('requested_at', { ascending: true }), 'user'));
     return res.json({ requests: data ?? [] });
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
@@ -201,7 +202,7 @@ export async function decideMatchJoinRequest(req: Request, res: Response) {
       // approve (the both-ends gate). Same semantics as instant-join.
       const blocked = await blockedUserIds(targetUserId);
       if (blocked.size > 0) {
-        const { data: parts } = await supabase.from('match_participants').select('user_id').eq('match_id', id);
+        const { data: parts } = await pagedRead(() => supabase.from('match_participants').select('user_id').eq('match_id', id));
         const others = new Set<string>([
           ...(match.created_by ? [match.created_by as string] : []),
           ...((parts ?? []).map((p) => p.user_id as string)),

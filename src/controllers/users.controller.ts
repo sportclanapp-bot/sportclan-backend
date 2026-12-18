@@ -8,7 +8,7 @@ import { matchNamesForNotice } from '../utils/matchNames';
 import { inDisplayOrder, orderedSportIds, profileSportIds } from '../utils/userSports';
 import { deleteMatching } from '../utils/softDelete';
 import { orIlikeContains } from '../utils/likeSearch';
-import { allRows, allRowsParallel, selectAll, selectAllIn, IN_CHUNK } from '../utils/selectAll';
+import { allRows, allRowsParallel, selectAll, selectAllIn, IN_CHUNK, pagedRead } from '../utils/selectAll';
 import { bumpCounter } from '../utils/otpStore';
 import { hideTestFor, excludeTest, excludeTestEmbed } from '../utils/testContent';
 import { Request, Response } from 'express';
@@ -73,10 +73,10 @@ async function runSmartNotifications(userId: string): Promise<void> {
 
     // 1. Match reminders for matches starting in the next 15 minutes where
     //    the user is a participant and a reminder hasn't been sent yet.
-    const { data: parts } = await supabase
+    const { data: parts } = await pagedRead(() => supabase
       .from('match_participants')
       .select('match_id, match:matches(id, team_a_name, team_b_name, team_a_id, team_b_id, scheduled_at, status, voided_at)')
-      .eq('user_id', userId);
+      .eq('user_id', userId));
 
     const soonMatches = (parts || []).filter((p) => {
       const m: any = p.match;
@@ -1156,11 +1156,11 @@ export async function unblockUser(req: Request, res: Response) {
 export async function getBlockedUsers(req: Request, res: Response) {
   const userId = req.userId;
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
-  const { data, error } = await supabase
+  const { data, error } = await pagedRead(() => supabase
     .from('user_blocks')
     .select('blocked_id, users:blocked_id (id, name, username, profile_picture_url)')
     .eq('blocker_id', userId)
-    .order('created_at', { ascending: false });
+    .order('created_at', { ascending: false }));
   if (error) return res.status(500).json({ error: error.message });
   return res.json({ users: (data || []).map((r: any) => r.users).filter(Boolean) });
 }
@@ -1244,14 +1244,14 @@ export async function discoverPlayers(req: Request, res: Response) {
   const ratingHigh = myRating * 1.15;
 
   // Get blocked user IDs (in both directions)
-  const { data: blocksOut } = await supabase
+  const { data: blocksOut } = await pagedRead(() => supabase
     .from('user_blocks')
     .select('blocked_id')
-    .eq('blocker_id', userId);
-  const { data: blocksIn } = await supabase
+    .eq('blocker_id', userId));
+  const { data: blocksIn } = await pagedRead(() => supabase
     .from('user_blocks')
     .select('blocker_id')
-    .eq('blocked_id', userId);
+    .eq('blocked_id', userId));
 
   const blockedIds = new Set<string>();
   blockedIds.add(userId);

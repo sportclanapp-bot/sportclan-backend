@@ -25,6 +25,7 @@ import { fixtureSlotWords } from '../utils/fixtureSlot';
 import { matchLabelOnce } from '../utils/matchNames';
 import { sportSlugOf } from '../utils/sportSlug';
 import { sportTerms, isAssistantRole } from '../utils/sportTerms';
+import { pagedRead } from '../utils/selectAll';
 
 export const REPORT_MAX = 2000;
 
@@ -48,7 +49,7 @@ async function canName(m: MatchRow, userId: string): Promise<boolean> {
 }
 
 async function liveAssistants(matchId: string) {
-  const data = await mustRead(supabase.from('match_officials').select('id, role, user_id').eq('match_id', matchId).is('removed_at', null), 'the officials');
+  const data = await mustRead(pagedRead(() => supabase.from('match_officials').select('id, role, user_id').eq('match_id', matchId).is('removed_at', null)), 'the officials');
   return (data ?? []) as Array<{ id: string; role: string; user_id: string }>;
 }
 
@@ -116,7 +117,7 @@ export async function setMatchAssistants(req: Request, res: Response) {
     const who = await people(named);
     for (const id of named) if (!who.has(id)) return res.status(404).json({ error: 'That person isn’t on SportClan.', code: 'OFFICIAL_NOT_FOUND' });
     if (m.is_ranked && named.length) {
-      const parts = await mustRead(supabase.from('match_participants').select('user_id').eq('match_id', m.id), 'the line-up');
+      const parts = await mustRead(pagedRead(() => supabase.from('match_participants').select('user_id').eq('match_id', m.id)), 'the line-up');
       const players = new Set(((parts ?? []) as Array<{ user_id: string }>).map((p) => p.user_id));
       if (named.some((id) => players.has(id))) return res.status(409).json({ error: 'They play in this ranked match, so they can’t officiate it.', code: 'OFFICIAL_IS_PLAYER' });
     }

@@ -9,7 +9,7 @@
  */
 import type { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
-import { selectAllIn } from '../utils/selectAll';
+import { selectAllIn, pagedRead } from '../utils/selectAll';
 import { computeStats, rankTeams, withPointsAdjust, pointsFor } from '../utils/standings';
 import { rankExtrasFor } from '../utils/rankExtras';
 import { pointsAdjustMap } from '../utils/tournamentSettings';
@@ -105,7 +105,7 @@ export async function exportTrf(req: Request, res: Response) {
 
   // Arbiters: the chief and the deputies (an event's are its tournament's).
   const fam = await familyLookupIds(id);
-  const offs = ((await supabase.from('tournament_officials').select('user_id, role').in('tournament_id', fam).in('role', ['chief_referee', 'deputy_referee'])).data ?? []) as Array<{ user_id: string; role: string }>;
+  const offs = ((await pagedRead(() => supabase.from('tournament_officials').select('user_id, role').in('tournament_id', fam).in('role', ['chief_referee', 'deputy_referee']))).data ?? []) as Array<{ user_id: string; role: string }>;
   const offNames = new Map(((await selectAllIn([...new Set(offs.map((o) => o.user_id))], (c, f, to) => supabase.from('users').select('id, name').in('id', c).order('id').range(f, to))) as Array<{ id: string; name: string | null }>).map((u) => [u.id, u.name ?? '']));
   const arb = (role: string) => [...new Set(offs.filter((o) => o.role === role).map((o) => offNames.get(o.user_id) ?? '').filter(Boolean))];
   const city = t.city_id ? (((await supabase.from('cities').select('name').eq('id', t.city_id).maybeSingle()).data as { name?: string } | null)?.name ?? null) : null;

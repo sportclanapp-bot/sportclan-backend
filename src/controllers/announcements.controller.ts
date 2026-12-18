@@ -11,7 +11,7 @@
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
 import { isUuid } from '../utils/uuid';
-import { selectAllIn } from '../utils/selectAll';
+import { selectAllIn, pagedRead } from '../utils/selectAll';
 import { isTournamentOrganiser } from '../utils/tournamentAuth';
 import { familyIds, rootTournamentId } from '../utils/tournamentEvents';
 import { notifyUsers } from '../utils/notify';
@@ -32,9 +32,9 @@ export async function tournamentAudience(rootId: string, ids: string[], family: 
   }
   const { data: t } = await supabase.from('tournaments').select('created_by').eq('id', rootId).maybeSingle();
   if ((t as { created_by?: string } | null)?.created_by) people.add((t as { created_by: string }).created_by);
-  const { data: orgs } = await supabase.from('tournament_organisers').select('user_id').in('tournament_id', family);
+  const { data: orgs } = await pagedRead(() => supabase.from('tournament_organisers').select('user_id').in('tournament_id', family));
   for (const o of (orgs ?? []) as Array<{ user_id: string }>) people.add(o.user_id);
-  const { data: offs } = await supabase.from('tournament_officials').select('user_id').in('tournament_id', family);
+  const { data: offs } = await pagedRead(() => supabase.from('tournament_officials').select('user_id').in('tournament_id', family));
   for (const o of (offs ?? []) as Array<{ user_id: string }>) people.add(o.user_id);
   return [...people];
 }

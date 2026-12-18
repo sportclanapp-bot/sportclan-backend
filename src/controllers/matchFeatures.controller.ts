@@ -1,7 +1,7 @@
 import { correctionEditor } from '../utils/correctionMask'; // audit D3 v2
 import { inBackground } from '../utils/background';
 import { hubRefusal } from '../utils/hubReadOnly';
-import { selectAll } from '../utils/selectAll';
+import { selectAll, pagedRead } from '../utils/selectAll';
 import { isAdminUser } from '../middleware/admin.middleware';
 import { matchEventsAll } from '../utils/matchEventsAll';
 import { getSport, normSportSlug } from '../utils/sportCache';
@@ -89,7 +89,7 @@ async function notifyChallengerOfAnswer(matchId: string, userId: string, accepte
   try {
     const [{ data: match }, { data: parts }] = await Promise.all([
       supabase.from('matches').select('id, created_by, team_a_id, team_b_id, team_b_name, is_ranked, status, is_open').eq('id', matchId).maybeSingle(),
-      supabase.from('match_participants').select('user_id, team_side').eq('match_id', matchId),
+      pagedRead(() => supabase.from('match_participants').select('user_id, team_side').eq('match_id', matchId)),
     ]);
     if (!match || isTerminalMatchStatus(match.status)) return;
     if (!isSinglesShape(match, parts ?? [])) return;
@@ -130,10 +130,10 @@ export async function calculateAndSetMVP(matchId: string): Promise<string | null
 
   // Audit #38: every event, not the first 1000.
   const events = await matchEventsAll<{ event_type: string; payload: any; created_by: string | null }>(matchId, 'event_type, payload, created_by');
-  const { data: participants } = await supabase
+  const { data: participants } = await pagedRead(() => supabase
     .from('match_participants')
     .select('user_id, team_side')
-    .eq('match_id', matchId);
+    .eq('match_id', matchId));
 
   // Attribution rollup — the authoritative per-player source for every sport,
   // and the ONLY source for casual/guest matches (which have no participants).
@@ -352,10 +352,10 @@ export async function getMatchMVP(req: Request, res: Response) {
 export async function getMatchAvailability(req: Request, res: Response) {
   try {
     const { id } = req.params;
-    const { data, error } = await supabase
+    const { data, error } = await pagedRead(() => supabase
       .from('match_availability')
       .select('id, user_id, team_id, status, user:users!user_id(id, name, profile_picture_url)')
-      .eq('match_id', id);
+      .eq('match_id', id));
     if (error) return res.status(500).json({ error: sanitizeError(error) });
     return res.json({ availability: data ?? [] });
   } catch {
@@ -384,7 +384,7 @@ export async function setMatchAvailability(req: Request, res: Response) {
     if (isTerminalMatchStatus(m.status)) {
       return res.status(409).json({ error: 'This match is over — there is nothing to answer.', code: 'MATCH_OVER' });
     }
-    const { data: parts } = await supabase.from('match_participants').select('user_id').eq('match_id', id);
+    const { data: parts } = await pagedRead(() => supabase.from('match_participants').select('user_id').eq('match_id', id));
     if (!(await viewerCanPlay(m, userId, (parts ?? []).map((p) => p.user_id as string)))) {
       return res.status(403).json({ error: 'Only a player in this match can answer.', code: 'NOT_A_PLAYER' });
     }
@@ -449,7 +449,7 @@ export async function applyDLS(req: Request, res: Response) {
       .maybeSingle(), 'the match');
     const ss = (match?.score_summary ?? {}) as Record<string, any>;
     // F143: Team 2's own all-out (players − 1, + 1 with last man stands), not 10 for every side.
-    const lineup = await mustRead(supabase.from('match_participants').select('team_side').eq('match_id', id), 'the line-up');
+    const lineup = await mustRead(pagedRead(() => supabase.from('match_participants').select('team_side').eq('match_id', id)), 'the line-up');
     const cr = rulesOf('cricket', (match ?? {}) as never);
     const chaser = chasingSide(ss.toss_winner_side ?? null, (match as { toss_choice?: string | null } | null)?.toss_choice ?? null, ss.first_batting_side ?? null);
     const facedFromMatch = chaser ? Number(ss[chaser]?.balls ?? 0) / 6 : 0;
@@ -534,7 +534,7 @@ export async function reduceOvers(req: Request, res: Response) {
     const firstSide: 'A' | 'B' = chaser === 'A' ? 'B' : 'A';
     const first = facts(cs[firstSide]);
     const chase = facts(cs[firstSide === 'A' ? 'B' : 'A']);
-    const parts = await mustRead(supabase.from('match_participants').select('team_side').eq('match_id', id), 'the line-up');
+    const parts = await mustRead(pagedRead(() => supabase.from('match_participants').select('team_side').eq('match_id', id)), 'the line-up');
     const allOut = allOutBySide(parts ?? [], rules.players, rules.lastManStands);
     const to = Number.isFinite(Number(req.body?.overs)) ? Number(req.body.overs) : req.body?.overs;
     const refusal = reduceOversRefusal({
@@ -774,7 +774,7 @@ export async function upsertInningsStats(req: Request, res: Response) {
     {
       const refusal = inningsRowRefusal(stats);
       if (refusal) return res.status(400).json(refusal);
-      const { data: lineup } = await supabase.from('match_participants').select('user_id').eq('match_id', id);
+      const { data: lineup } = await pagedRead(() => supabase.from('match_participants').select('user_id').eq('match_id', id));
       const inLineup = new Set(((lineup ?? []) as Array<{ user_id: string }>).map((p) => p.user_id));
       if (stats.some((s: { user_id: string }) => !inLineup.has(s.user_id))) {
         return res.status(400).json({ error: 'Every player must be in this match’s line-up.', code: 'NOT_IN_LINEUP' });

@@ -16,6 +16,7 @@ import { allowedRecipients, sendPushToUsers } from './notify';
 import { blockedUserIds } from './blocks';
 import { deletedIdSet } from './activeUser';
 import { testUserIdSet } from './testContent';
+import { pagedRead } from './selectAll';
 
 export const QUIET_MS = 2 * 60 * 1000;
 const lastPush = new Map<string, number>(); // `${chatId}:${userId}` → ms
@@ -68,7 +69,7 @@ export async function pushChatMessage(chatId: string, senderId: string, senderNa
     const [{ data: chat }, { data: members }] = await Promise.all([
       supabase.from('chats').select('is_group, name, deleted_at').eq('id', chatId).maybeSingle(),
       // Current members only — someone who left (left_at set) gets nothing.
-      supabase.from('chat_participants').select('user_id').eq('chat_id', chatId).is('left_at', null),
+      pagedRead(() => supabase.from('chat_participants').select('user_id').eq('chat_id', chatId).is('left_at', null)),
     ]);
     // A deleted chat pushes nothing (sendMessage already refuses one; this
     // holds even if called from elsewhere).

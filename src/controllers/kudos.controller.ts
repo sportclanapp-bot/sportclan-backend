@@ -5,6 +5,7 @@ import { notifyUser } from '../utils/notify';
 import { consentedParticipants } from '../utils/matchConsent';
 import { excludeDeletedEmbed } from '../utils/activeUser';
 import { blockedUserIds, excludeIds, isBlockedBetween, targetUserHidden } from '../utils/blocks';
+import { pagedRead } from '../utils/selectAll';
 
 const KUDOS_COINS = 2;
 /** Audit #12: one paid kudos per sender → receiver a week. */
@@ -128,13 +129,13 @@ export async function sendKudos(req: Request, res: Response) {
     let recent = 0;
     if (ranked) {
       const since = new Date(Date.now() - KUDOS_COIN_WINDOW_MS).toISOString();
-      const { data: recentRows } = await supabase
+      const { data: recentRows } = await pagedRead(() => supabase
         .from('kudos')
         .select('id, match_id')
         .eq('from_user_id', senderId)
         .eq('to_user_id', toUserId)
         .neq('id', inserted.id)
-        .gte('created_at', since);
+        .gte('created_at', since));
       const mids = [...new Set(((recentRows ?? []) as Array<{ match_id: string }>).map((r) => r.match_id))];
       if (mids.length) {
         const { data: rankedRows } = await supabase.from('matches').select('id').in('id', mids).eq('is_ranked', true);

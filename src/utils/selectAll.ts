@@ -70,6 +70,28 @@ export function allRows<T = any>(build: () => any, order = 'id'): Promise<T[]> {
 }
 
 /**
+ * Unpaged-reads sweep (18 Dec 2026, "no quantity caps"): every row of a query, answered the way the query
+ * itself answers — `{ data, error }`, data null on an error — so a call site keeps its own error handling
+ * (a strict `mustRead(...)`, a 500, or its old best-effort path). `build()` returns a fresh query (no
+ * range); its own `.order()`s stay first and `id` breaks ties, so the 1000-row pages never miss or double
+ * a row. Never a cap.
+ */
+export async function pagedRead<T = any>(build: () => any, order = 'id'): Promise<{ data: T[] | null; error: any }> {
+  try { return { data: await allRows<T>(build, order), error: null }; } catch (error) { return { data: null, error }; }
+}
+
+/**
+ * The same for a list of ids of any length (each id can have many rows): the ids go in chunks of IN_CHUNK
+ * (a request URL can't hold thousands), each chunk read 1000 rows at a time. `build(chunk)` returns a fresh
+ * query with `.in(col, chunk)`.
+ */
+export async function pagedReadIn<T = any>(ids: readonly string[], build: (chunk: string[]) => any, order = 'id'): Promise<{ data: T[] | null; error: any }> {
+  try {
+    return { data: await selectAllIn<T>(ids, (c, f, to) => build(c).order(order, { ascending: true }).range(f, to)), error: null };
+  } catch (error) { return { data: null, error }; }
+}
+
+/**
  * N-R7-S169 · every row of a query, the pages read at the same time: one count first
  * (`build()` with `{ count: 'exact', head: true }` semantics via `count()`), then every
  * 1000-row page in parallel. For reads that are many pages long (a player's 15k matches

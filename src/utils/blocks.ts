@@ -1,5 +1,6 @@
 import { supabase } from './supabase';
 import { excludeDeleted } from './activeUser';
+import { pagedRead } from './selectAll';
 
 /**
  * SC-81/82 — hide BLOCKED users (either direction) from a viewer's read paths.
@@ -20,8 +21,8 @@ import { excludeDeleted } from './activeUser';
 export async function blockedUserIds(viewerId?: string): Promise<Set<string>> {
   if (!viewerId) return new Set();
   const [outRes, inRes] = await Promise.all([
-    supabase.from('user_blocks').select('blocked_id').eq('blocker_id', viewerId),
-    supabase.from('user_blocks').select('blocker_id').eq('blocked_id', viewerId),
+    pagedRead(() => supabase.from('user_blocks').select('blocked_id').eq('blocker_id', viewerId)),
+    pagedRead(() => supabase.from('user_blocks').select('blocker_id').eq('blocked_id', viewerId)),
   ]);
   const s = new Set<string>();
   for (const b of outRes.data || []) s.add((b as { blocked_id: string }).blocked_id);

@@ -19,7 +19,7 @@ import { swissProgress } from '../utils/swissFinished'; // follow-up gap 3
 import type { Request, Response } from 'express';
 import { createHash } from 'crypto';
 import { supabase } from '../utils/supabase';
-import { selectAllIn } from '../utils/selectAll';
+import { selectAllIn, pagedRead } from '../utils/selectAll';
 import { writeSettings } from '../utils/settingsKeys';
 import { sameSwissFence } from '../utils/swissCorrectionImpact'; // board audit round 2 (the A2 race)
 import { ReadFailed, mustRead } from '../utils/mustRead';
@@ -104,7 +104,7 @@ export async function getSwiss(req: Request, res: Response) {
   const curBye = ctx.ms.find((m) => Number(m.round ?? 0) === paired && m.team_a_id && !m.team_b_id && m.score_summary?.bye === true && !m.score_summary?.bye_kind);
   const swappable = paired >= 1 && cur.length > 0 && cur.every((m) => m.status === 'scheduled');
   // Stage 12 follow-up: the byes players asked for, waiting for a decision.
-  const waiting = await mustRead(supabase.from('swiss_bye_requests').select('id, team_id, round, kind, note, created_at').eq('tournament_id', id).eq('status', 'pending').order('round').order('created_at'), 'the bye requests');
+  const waiting = await mustRead(pagedRead(() => supabase.from('swiss_bye_requests').select('id, team_id, round, kind, note, created_at').eq('tournament_id', id).eq('status', 'pending').order('round').order('created_at')), 'the bye requests');
   const asked = ((waiting ?? []) as Array<{ id: string; team_id: string; round: number; kind: ByeKind; note: string | null; created_at: string }>)
     .map((w) => ({ ...w, name: ctx.nameOf.get(w.team_id) ?? 'Player', too_late: w.round <= (sw.paired ?? 0) }));
   return res.json({

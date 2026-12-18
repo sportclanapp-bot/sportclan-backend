@@ -8,6 +8,7 @@
  *   await deleteMatching('team_members', (q) => q.eq('team_id', t).eq('user_id', u), actorId, 'removed by a captain');
  */
 import { supabase } from './supabase';
+import { pagedRead } from './selectAll';
 
 export async function deleteWithReason(table: string, ids: string[], by: string | null, reason: string): Promise<{ error: string | null; count: number }> {
   if (ids.length === 0) return { error: null, count: 0 };
@@ -32,7 +33,7 @@ export async function deleteMatching(
   by: string | null,
   reason: string,
 ): Promise<{ error: string | null; count: number; ids: string[] }> {
-  const { data, error } = await narrow(supabase.from(table).select('id'));
+  const { data, error } = await pagedRead(() => narrow(supabase.from(table).select('id')));
   if (error) return { error: error.message, count: 0, ids: [] };
   const ids = (Array.isArray(data) ? (data as Array<{ id: string }>) : []).map((r) => r.id);
   const out = await deleteWithReason(table, ids, by, reason);

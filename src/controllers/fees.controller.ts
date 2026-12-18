@@ -14,7 +14,7 @@ import { isTournamentOrganiserStrict, tournamentOrganiserIds } from '../utils/to
 import { notifyUsers } from '../utils/notify';
 import { settingsOf } from '../utils/tournamentSettings';
 import { isUuid } from '../utils/uuid';
-import { allRows, selectAll, selectAllIn } from '../utils/selectAll';
+import { allRows, selectAll, selectAllIn, pagedRead } from '../utils/selectAll';
 
 /** The teams the user captains / co-captains. N-j (Dipak, 16 Dec 2026): a failed read THROWS — it is never an empty list
  *  (that read as "no team here": the fee card vanished silently and "I've paid" said NOT_CAPTAIN). */
@@ -30,7 +30,7 @@ async function entryOf(tid: string, entryId: string) {
   return data as { id: string; team_id: string; status: string; fee_paid_at: string | null; fee_claimed_at: string | null; fee_claim_ref: string | null; team: { name?: string } | null } | null;
 }
 async function captainsOf(teamId: string): Promise<string[]> {
-  const { data } = await supabase.from('team_members').select('user_id').eq('team_id', teamId).in('role', ['captain', 'vice_captain']);
+  const { data } = await pagedRead(() => supabase.from('team_members').select('user_id').eq('team_id', teamId).in('role', ['captain', 'vice_captain']));
   return ((data ?? []) as Array<{ user_id: string }>).map((r) => r.user_id);
 }
 

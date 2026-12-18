@@ -6,6 +6,7 @@ import { sendPushToTokens } from './expoPush';
 import { blockedUserIds } from './blocks';
 import { deletedIdSet } from './activeUser';
 import { getSport, normSportSlug } from './sportCache';
+import { pagedRead, pagedReadIn } from './selectAll';
 
 // Soft-deleted lookup in bounded chunks — deletedIdSet does one `.in()`, which a
 // very large fan-out would overflow (the SC-4/SC-10 `.in()`-at-scale class).
@@ -200,7 +201,7 @@ async function teamsOfNotification(data?: Record<string, string>): Promise<strin
 // a push. Assumes prefs were already checked by the caller (SC-140).
 export async function sendPushToUser(userId: string, payload: Omit<NotifyArgs, 'userId'>): Promise<void> {
   try {
-    const { data: tokens } = await supabase.from('push_tokens').select('token').eq('user_id', userId);
+    const { data: tokens } = await pagedRead(() => supabase.from('push_tokens').select('token').eq('user_id', userId));
     if (tokens && tokens.length > 0) {
       await sendPushToTokens(
         tokens.map((t) => t.token),
@@ -222,7 +223,7 @@ export async function sendPushToUsers(
   if (items.length === 0) return;
   try {
     const ids = items.map((i) => i.userId);
-    const { data: tokens } = await supabase.from('push_tokens').select('user_id, token').in('user_id', ids);
+    const { data: tokens } = await pagedReadIn<{ user_id: string; token: string }>(ids, (c) => supabase.from('push_tokens').select('user_id, token').in('user_id', c));
     const byUser = new Map<string, string[]>();
     for (const t of tokens ?? []) {
       const arr = byUser.get(t.user_id) ?? [];
@@ -279,10 +280,10 @@ export async function notifyUser(args: NotifyArgs): Promise<void> {
       data: args.data ?? {},
     });
 
-    const { data: tokens } = await supabase
+    const { data: tokens } = await pagedRead(() => supabase
       .from('push_tokens')
       .select('token')
-      .eq('user_id', args.userId);
+      .eq('user_id', args.userId));
 
     if (tokens && tokens.length > 0) {
       await sendPushToTokens(
@@ -360,7 +361,7 @@ export async function notifyUsers(
     // Push in the same chunks (bounds the `.in()` token fetch too).
     for (let i = 0; i < uniqueIds.length; i += CHUNK) {
       const slice = uniqueIds.slice(i, i + CHUNK);
-      const { data: tokens } = await supabase.from('push_tokens').select('token').in('user_id', slice);
+      const { data: tokens } = await pagedReadIn<{ token: string }>(slice, (c) => supabase.from('push_tokens').select('token').in('user_id', c));
       if (tokens && tokens.length > 0) {
         await sendPushToTokens(
           tokens.map((t) => t.token),
@@ -408,7 +409,7 @@ export async function notifyUnlessBlocked(actorId: string, args: NotifyArgs): Pr
  * never who won.
  */
 export async function matchFollowerIds(matchId: string): Promise<string[]> {
-  const { data } = await supabase.from('match_followers').select('user_id').eq('match_id', matchId);
+  const { data } = await pagedRead(() => supabase.from('match_followers').select('user_id').eq('match_id', matchId));
   return Array.from(new Set((data ?? []).map((f: { user_id: string }) => f.user_id).filter(Boolean)));
 }
 
@@ -424,9 +425,9 @@ export async function matchAudienceIds(
 ): Promise<string[]> {
   const teamIds = [teamAId, teamBId].filter(Boolean) as string[];
   const [pRes, mRes] = await Promise.all([
-    supabase.from('match_participants').select('user_id').eq('match_id', matchId),
+    pagedRead(() => supabase.from('match_participants').select('user_id').eq('match_id', matchId)),
     teamIds.length
-      ? supabase.from('team_members').select('user_id').in('team_id', teamIds)
+      ? pagedRead(() => supabase.from('team_members').select('user_id').in('team_id', teamIds))
       : Promise.resolve({ data: [] as { user_id: string }[] }),
   ]);
   const set = new Set<string>();

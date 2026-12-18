@@ -1,4 +1,4 @@
-import { selectAll, selectAllIn } from '../utils/selectAll';
+import { selectAll, selectAllIn, pagedRead } from '../utils/selectAll';
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
 import { resolveSportId } from '../utils/sportId';
@@ -389,7 +389,7 @@ export async function getTeamInsights(req: Request, res: Response) {
     // P2C-28 (Dipak: A): every match played — an abandoned one with play too (its rows exist only then), not only
     // those the W/L record keeps (it keeps an abandoned match only with a winner)
     const matchIds = rows.map((m) => m.id as string);
-    const { data: members } = await supabase.from('team_members').select('user_id').eq('team_id', teamId);
+    const { data: members } = await pagedRead(() => supabase.from('team_members').select('user_id').eq('team_id', teamId));
     const memberIds = new Set((members ?? []).map((x) => x.user_id as string));
     let cricket = false;
     let topScorers: Array<{ userId: string; name: string; runs: number }> = [];

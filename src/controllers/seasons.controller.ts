@@ -3,6 +3,7 @@ import { hideTestFor, testFlagReady } from '../utils/testContent';
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
 import { notifyUsers } from '../utils/notify';
+import { pagedRead } from '../utils/selectAll';
 
 // GET /seasons/current
 // Returns the active season, days remaining, the caller's per-sport stats
@@ -223,9 +224,9 @@ export async function endSeason(req: Request, res: Response) {
 
   // Fan out push to all users with push tokens. Pulls distinct user_ids.
   try {
-    const { data: tokenUsers } = await supabase
+    const { data: tokenUsers } = await pagedRead(() => supabase
       .from('push_tokens')
-      .select('user_id');
+      .select('user_id'));
     const ids = Array.from(new Set((tokenUsers ?? []).map((t) => t.user_id)));
     if (ids.length > 0) {
       await notifyUsers(ids, {

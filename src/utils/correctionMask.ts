@@ -6,7 +6,7 @@
  * everyone else reads them as they stood (the snapshot in tournament_changes.before) until the corrected result is in.
  */
 import { supabase } from './supabase';
-import { selectAllIn } from './selectAll';
+import { selectAllIn, pagedRead } from './selectAll';
 import { isTournamentOrganiser } from './tournamentAuth';
 import { isAdminUser } from '../middleware/admin.middleware';
 
@@ -82,7 +82,7 @@ export async function eventsAsStood<T extends Record<string, any>>(rows: T[], ma
   if (!matchIds.length) return rows;
   let openIds: string[];
   try {
-    const { data } = await supabase.from('tournament_changes').select('match_id').eq('kind', 'result_correction').is('closed_at', null);
+    const { data } = await pagedRead(() => supabase.from('tournament_changes').select('match_id').eq('kind', 'result_correction').is('closed_at', null));
     const wanted = new Set(matchIds);
     openIds = [...new Set(((data ?? []) as Array<{ match_id: string | null }>).map((r) => r.match_id).filter((m): m is string => !!m && wanted.has(m)))];
   } catch { return rows; }

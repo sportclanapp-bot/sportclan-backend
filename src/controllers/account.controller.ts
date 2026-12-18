@@ -7,7 +7,7 @@ import { findSessionByToken, hashRefreshToken } from '../utils/refreshTokenStore
 import { reauthRefusal } from '../utils/reauth';
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
-import { selectAll, selectAllIn } from '../utils/selectAll';
+import { selectAll, selectAllIn, pagedRead } from '../utils/selectAll';
 import { revokeSessionsNow } from '../utils/sessionRevocation';
 import { generateAccessTokenAt } from '../utils/jwt';
 import { denySessions } from '../utils/sessionDeny';
@@ -256,12 +256,12 @@ export function tombstoneFields(userId: string, nowIso: string) {
 export async function purgeExpiredAccountsCore(): Promise<{ purged: number; ids: string[] }> {
   const cutoff = new Date(Date.now() - PURGE_AFTER_MS).toISOString();
 
-  const { data: expired, error: fetchErr } = await supabase
+  const { data: expired, error: fetchErr } = await pagedRead(() => supabase
     .from('users')
     .select('id')
     .lt('deleted_at', cutoff)
     .not('deleted_at', 'is', null)
-    .is('purged_at', null);
+    .is('purged_at', null));
   if (fetchErr) throw new Error(fetchErr.message);
   if (!expired || expired.length === 0) return { purged: 0, ids: [] };
 
@@ -317,21 +317,21 @@ export async function getSessions(req: Request, res: Response) {
   {
     // B15 (D17, migration 100): the device columns. Signed-out sessions
     // (revoked) are not "active" and are no longer listed.
-    const rich = await supabase
+    const rich = await pagedRead(() => supabase
       .from('refresh_tokens')
       .select('id, token, token_hash, created_at, device_name, device_os, app_version, last_used_at')
       .eq('user_id', userId)
       .eq('revoked', false)
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: false }));
     if (!rich.error) {
       rows = rich.data ?? [];
     } else {
-      const fallback = await supabase
+      const fallback = await pagedRead(() => supabase
         .from('refresh_tokens')
         .select('id, token, created_at')
         .eq('user_id', userId)
         .eq('revoked', false)
-        .order('created_at', { ascending: false });
+        .order('created_at', { ascending: false }));
       if (fallback.error) return res.status(500).json({ error: fallback.error.message });
       rows = fallback.data ?? [];
     }
@@ -490,9 +490,11 @@ async function exportAll(
   const PAGE = 1000;
   const rows: any[] = [];
   for (let from = 0; ; from += PAGE) {
+    // Unpaged-reads sweep (18 Dec 2026): the pages in a stable order (the slice's own order first, then id) —
+    // unordered pages could repeat a row and leave another out of the file.
     const { data, error } = await filter(
       supabase.from(table).select(columns),
-    ).range(from, from + PAGE - 1);
+    ).order('id', { ascending: true }).range(from, from + PAGE - 1);
     if (error) return { rows, error };
     rows.push(...(data ?? []));
     if (!data || data.length < PAGE) break;

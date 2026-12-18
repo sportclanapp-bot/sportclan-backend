@@ -6,13 +6,14 @@
  */
 import { supabase } from './supabase';
 import { notifyUsers } from './notify';
+import { pagedRead } from './selectAll';
 
 export type ByeKind = 'half' | 'zero' | 'absent';
 export const byeWords = (k: ByeKind): string => (k === 'half' ? 'a half-point bye' : k === 'zero' ? 'a zero-point bye' : 'to be absent');
 
 /** The players of an entry (a singles entry: the player; a team: its members). */
 export async function entryPlayers(teamId: string): Promise<string[]> {
-  const { data } = await supabase.from('team_members').select('user_id').eq('team_id', teamId);
+  const { data } = await pagedRead(() => supabase.from('team_members').select('user_id').eq('team_id', teamId));
   return ((data ?? []) as Array<{ user_id: string }>).map((r) => r.user_id);
 }
 

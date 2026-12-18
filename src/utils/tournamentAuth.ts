@@ -9,6 +9,7 @@
 import { supabase } from './supabase';
 import { isAdminUser } from '../middleware/admin.middleware';
 import { familyLookupIds } from './tournamentEvents';
+import { pagedRead } from './selectAll';
 
 /** Creator OR a co-organiser row. NO admin (admins only get the narrow carve-outs). */
 export async function isTournamentOrganiser(
@@ -217,7 +218,7 @@ export async function swissDeskPeople(tournamentId: string): Promise<string[]> {
   const ids = await familyLookupIds(tournamentId);
   const [organisers, { data: offs }] = await Promise.all([
     tournamentOrganiserIds(tournamentId),
-    supabase.from('tournament_officials').select('user_id').in('tournament_id', ids).in('role', PAIRINGS_ROLES),
+    pagedRead(() => supabase.from('tournament_officials').select('user_id').in('tournament_id', ids).in('role', PAIRINGS_ROLES)),
   ]);
   return [...new Set([...organisers, ...((offs ?? []) as Array<{ user_id: string }>).map((r) => r.user_id)])];
 }
@@ -227,7 +228,7 @@ export async function tournamentOrganiserIds(tournamentId: string): Promise<stri
   const ids = await familyLookupIds(tournamentId);
   const [{ data: t }, { data: co }] = await Promise.all([
     supabase.from('tournaments').select('created_by').eq('id', tournamentId).maybeSingle(),
-    supabase.from('tournament_organisers').select('user_id').in('tournament_id', ids),
+    pagedRead(() => supabase.from('tournament_organisers').select('user_id').in('tournament_id', ids)),
   ]);
   const people = new Set<string>();
   const creator = (t as { created_by?: string | null } | null)?.created_by;

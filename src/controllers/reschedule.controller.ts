@@ -14,7 +14,7 @@ import { supabase } from '../utils/supabase';
 import { mustRead } from '../utils/mustRead';
 import { isTournamentOrganiser } from '../utils/tournamentAuth';
 import { familyIds, rootTournamentId } from '../utils/tournamentEvents';
-import { selectAllIn } from '../utils/selectAll';
+import { selectAllIn, pagedRead, pagedReadIn } from '../utils/selectAll';
 import { notifyUsers, matchAudienceIds } from '../utils/notify';
 import { groundClashes, teamClashes } from '../utils/groundClash';
 import { writeSettings } from '../utils/settingsKeys';
@@ -141,9 +141,9 @@ export async function postponeTournament(req: Request, res: Response) {
     const newStart = root?.start_date ? addDays(root.start_date.slice(0, 10), days) : null;
     // everyone entered hears once (not just the moved matches' people)
     try {
-      const { data: ents } = await supabase.from('tournament_entries').select('team_id').in('tournament_id', f.ids).in('status', ['approved', 'pending', 'waitlisted']);
+      const { data: ents } = await pagedRead(() => supabase.from('tournament_entries').select('team_id').in('tournament_id', f.ids).in('status', ['approved', 'pending', 'waitlisted']));
       const teamIds = [...new Set(((ents ?? []) as Array<{ team_id: string }>).map((e) => e.team_id))];
-      const { data: mem } = teamIds.length ? await supabase.from('team_members').select('user_id').in('team_id', teamIds) : { data: [] };
+      const { data: mem } = teamIds.length ? await pagedReadIn(teamIds, (c) => supabase.from('team_members').select('user_id').in('team_id', c)) : { data: [] };
       const people = [...new Set(((mem ?? []) as Array<{ user_id: string }>).map((x) => x.user_id))];
       if (people.length) await notifyUsers(people, { type: 'tournament_updated', title: 'Tournament postponed', body: `Postponed by ${days} day${days === 1 ? '' : 's'}${newStart ? ` — it now starts on ${newStart}` : ''}${reason ? ` (${reason})` : ''}. Every match still to play moved with it.`, data: { tournamentId: f.root } }, { actorId: userId });
     } catch { /* best effort */ }

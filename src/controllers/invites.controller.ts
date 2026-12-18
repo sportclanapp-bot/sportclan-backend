@@ -6,6 +6,7 @@ import { supabase } from '../utils/supabase';
 import { blockedUserIds, isBlockedBetween } from '../utils/blocks';
 import { sanitizeError } from '../utils/response';
 import { notifyUnlessBlocked, notifyUser } from '../utils/notify';
+import { pagedRead } from '../utils/selectAll';
 
 // SC-332: play invites auto-expire 48h after created_at. Freshness is the SOURCE
 // OF TRUTH and works WITHOUT cron — every read + the dedup guard treat a pending
@@ -268,8 +269,8 @@ export async function listInvites(req: Request, res: Response) {
       .order('id', { ascending: false })
       .range(p.from, p.to),
     // N-R7-S55: the fresh pending ones' senders (a few at most), so the count leaves out the hidden ones.
-    supabase.from('invites').select('sender_id, sender:sender_id (deleted_at)')
-      .eq('receiver_id', userId).eq('status', 'pending').gte('created_at', inviteFreshCutoffIso()),
+    pagedRead(() => supabase.from('invites').select('sender_id, sender:sender_id (deleted_at)')
+      .eq('receiver_id', userId).eq('status', 'pending').gte('created_at', inviteFreshCutoffIso())),
   ]);
   if (error && !isRangeError(error)) return res.status(500).json({ error: sanitizeError(error) });
   // N-R7-S55: invites from a blocked account (either way) or a deleted one leave the list.
@@ -291,11 +292,11 @@ export async function listInvites(req: Request, res: Response) {
 // (cron-gated), which activates when CRON_SECRET is set at launch.
 export async function sweepExpiredInvites(): Promise<{ expired: number }> {
   const cutoff = inviteFreshCutoffIso();
-  const { data } = await supabase
+  const { data } = await pagedRead(() => supabase
     .from('invites')
     .select('id')
     .eq('status', 'pending')
-    .lt('created_at', cutoff);
+    .lt('created_at', cutoff));
   const ids = (data || []).map((r: any) => r.id);
   if (ids.length) {
     await supabase

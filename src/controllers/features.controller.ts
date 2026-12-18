@@ -1,7 +1,7 @@
 import { matchNamesForNotice } from '../utils/matchNames';
 import { BOARD_PREVIEW } from '../utils/sportLeaders';
 import { deleteMatching } from '../utils/softDelete';
-import { allRows, selectAll, selectAllIn } from '../utils/selectAll';
+import { allRows, selectAll, selectAllIn, pagedRead, pagedReadIn } from '../utils/selectAll';
 import { rankExtrasFor } from '../utils/rankExtras';
 import { applyDeciders } from './decider.controller';
 import { sportBoards, type SportLeaderMatch, type Board } from '../utils/sportLeaders';
@@ -167,8 +167,8 @@ export async function getTournamentStandings(req: Request, res: Response) {
     const level: Array<{ group: string | null; team_ids: string[] }> = [];
     // A draw of lots matters only once a group has played out: a group with a
     // match still to play (or a team that never played) isn't reported level.
-    const { data: pendingRows } = await supabase.from('matches').select('group_label, round')
-      .eq('tournament_id', id).in('status', ['scheduled', 'live']).is('voided_at', null);
+    const { data: pendingRows } = await pagedRead(() => supabase.from('matches').select('group_label, round')
+      .eq('tournament_id', id).in('status', ['scheduled', 'live']).is('voided_at', null));
     const pendingGroups = new Set(((pendingRows ?? []) as Array<{ group_label: string | null; round: number | null }>)
       .filter((m) => tournament.format !== 'groups_knockout' || !!m.group_label || !(Number(m.round) >= 1))
       .map((m) => m.group_label ?? 'default'));
@@ -558,7 +558,7 @@ async function clearRemovedOfficialSeatList(rootId: string, officialUserId: stri
   const { data: still } = await supabase.from('tournament_officials').select('id')
     .eq('tournament_id', rootId).eq('user_id', officialUserId).limit(1);
   if ((still ?? []).length > 0) return [];
-  const { data: events } = await supabase.from('tournaments').select('id').eq('parent_id', rootId);
+  const { data: events } = await pagedRead(() => supabase.from('tournaments').select('id').eq('parent_id', rootId));
   const family = [rootId, ...((events ?? []) as Array<{ id: string }>).map((e) => e.id)];
   const cleared: ClearedSeat[] = [];
   for (const seat of ['umpire_id', 'scorer_id'] as const) {
@@ -653,10 +653,10 @@ export async function getTournamentOfficials(req: Request, res: Response) {
     // B08-F19: an unknown tournament is a 404, not an empty list.
     const { data: tournament } = await supabase.from('tournaments').select('id').eq('id', id).maybeSingle();
     if (!tournament) return res.status(404).json({ error: 'Tournament not found' });
-    const { data, error } = await supabase
+    const { data, error } = await pagedRead(() => supabase
       .from('tournament_officials')
       .select('id, role, created_at, user:users!user_id(id, name, username, profile_picture_url, deleted_at)')
-      .eq('tournament_id', id);
+      .eq('tournament_id', id));
     if (error) return res.status(500).json({ error: sanitizeError(error) });
     // N-RWG1-15 (launch test plan): a deleted account isn't an official any more — it was offered as
     // 'Deleted User' to name as a match's umpire / scorer, and saving it failed.
@@ -857,13 +857,13 @@ const POTW_TTL = 24 * 60 * 60 * 1000; // 24h
  */
 async function matchesThisWeek(userIds: string[], since: string): Promise<Map<string, number> | null> {
   if (userIds.length === 0) return new Map();
-  const { data, error } = await supabase
+  const { data, error } = await pagedReadIn(userIds, (c) => supabase
     .from('match_participants')
     .select('user_id, match:matches!inner(sport_id, status, voided_at, completed_at)')
-    .in('user_id', userIds)
+    .in('user_id', c)
     .eq('match.status', 'completed')
     .is('match.voided_at', null)
-    .gte('match.completed_at', since);
+    .gte('match.completed_at', since));
   if (error) return null;
   const out = new Map<string, number>();
   for (const r of (data ?? []) as unknown as Array<{ user_id: string; match: { sport_id: string } | null }>) {
@@ -1216,7 +1216,7 @@ export async function runSmartMatchNotifications(): Promise<{ sent: number }> {
   //   (3) a bounded claim+notify (no per-user SELECT — the match comes from the
   //       in-memory map). Work is O(open-match-cities + candidates-in-them), not
   //       O(all inactive users). Dedupe (notification_sends) is unchanged.
-  const { data: openMatches } = await supabase
+  const { data: openMatches } = await pagedRead(() => supabase
     .from('matches')
     .select('id, team_a_id, team_a_name, venue, city_id')
     .eq('is_open', true)
@@ -1226,7 +1226,7 @@ export async function runSmartMatchNotifications(): Promise<{ sent: number }> {
     .eq('status', 'scheduled')
     .gte('scheduled_at', today.toISOString())
     .lt('scheduled_at', tomorrow.toISOString())
-    .not('city_id', 'is', null);
+    .not('city_id', 'is', null));
   if (!openMatches || openMatches.length === 0) return { sent: 0 };
 
   // One representative open match per city.
@@ -1241,12 +1241,12 @@ export async function runSmartMatchNotifications(): Promise<{ sent: number }> {
   if (cityIds.length === 0) return { sent: 0 };
 
   // Inactive, city'd users only in the cities that have a match today.
-  const { data: candidates } = await supabase
+  const { data: candidates } = await pagedRead(() => supabase
     .from('users')
     .select('id, city_id, name')
     .lt('last_active_at', threeDaysAgo)
     .in('city_id', cityIds)
-    .is('deleted_at', null); // SC-140: never notify a soft-deleted account
+    .is('deleted_at', null)); // SC-140: never notify a soft-deleted account
   const cands = (candidates ?? []).filter(
     (u) => u.city_id && matchByCity.has(u.city_id as string),
   );
@@ -1347,7 +1347,7 @@ export async function runMatchReminderSweep(): Promise<{ sent: number }> {
   const now = new Date();
   const until = new Date(now.getTime() + REMINDER_LEAD_MS);
   const since = new Date(now.getTime() - REMINDER_CATCHUP_MS); // F007: missed while asleep
-  const { data: soon } = await supabase
+  const { data: soon } = await pagedRead(() => supabase
     .from('matches')
     .select('id, team_a_name, team_b_name, team_a_id, team_b_id, scheduled_at, umpire_id, status')
     .gte('scheduled_at', since.toISOString())
@@ -1355,7 +1355,7 @@ export async function runMatchReminderSweep(): Promise<{ sent: number }> {
     // V007 (visual review): a match that already started (live), or was voided,
     // does not "start in 15 minutes". Scheduled and not voided only.
     .eq('status', 'scheduled')
-    .is('voided_at', null);
+    .is('voided_at', null));
   if (!soon || soon.length === 0) return { sent: 0 };
 
   let sent = 0;
@@ -1460,11 +1460,11 @@ export async function runReEngagement(): Promise<{ sent: number }> {
   const COOLDOWN_DAYS = 7;
   const BATCH = 200;
   const cooldownCutoffOn = istDateStr(new Date(Date.now() - COOLDOWN_DAYS * 86400000));
-  const { data: recent } = await supabase
+  const { data: recent } = await pagedRead(() => supabase
     .from('notification_sends')
     .select('user_id')
     .eq('job_type', 'reengagement')
-    .gte('sent_on', cooldownCutoffOn);
+    .gte('sent_on', cooldownCutoffOn));
   const cooling = new Set((recent ?? []).map((r) => r.user_id as string));
 
   const { data: dormant } = await supabase

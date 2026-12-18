@@ -146,6 +146,16 @@ test('its events’ entry codes clash once (one insert for all events): every ev
   expect(new Set([...codes, r.body.tournament.entry_code]).size).toBe(3);
 });
 
+// integration/next (p4 0a + the board's all-or-nothing events, merged): every try of the events' insert clashes — a clean
+// 503 CODE_BUSY with the parent taken back (never a parent left with no events, never a bare 500)
+test('its events’ entry codes clash on every try: 503 CODE_BUSY, the parent taken back', async () => {
+  plan('tournaments', 'entry_code', [false, ...Array(50).fill(true)]);
+  const before = db.t('tournaments').length;
+  const r = await call(createTournament, ORG, {}, { sport_id: SPORT, name: 'Busy Open', events: [{ label: 'MS', format: 'knockout', max_teams: 8 }, { label: 'WS', format: 'knockout', max_teams: 8 }] });
+  expect([r.statusCode, r.body.code]).toEqual([503, 'CODE_BUSY']);
+  expect(db.t('tournaments')).toHaveLength(before);
+});
+
 test('a new account’s referral code clashes once: the account is made with a fresh one', async () => {
   plan('users', 'referral_code', [true]);
   mockOtp.set('+919876543210', { code: '482913', purpose: 'register' });

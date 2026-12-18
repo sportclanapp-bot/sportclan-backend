@@ -157,7 +157,9 @@ test('UR-150 a match chat\'s audience has the 1,100th player', async () => {
 
 test('UR-151 a match chat already holding 1,100 players adds nobody back', async () => {
   db({
-    matches: [{ id: 'm1', chat_id: 'chat-m', created_by: 'creator' }],
+    // integration/next (p5-sec2 SEC-W-9): the sync adds only people who said yes; a tournament fixture's line-up entered the
+    // tournament, so all 1,100 may be added — a chat read that stops at 1,000 would add the last 100 back
+    matches: [{ id: 'm1', chat_id: 'chat-m', created_by: 'creator', tournament_id: 't1' }],
     match_participants: lineup('m1', N),
     users: [],
     chat_participants: [{ id: 'cp-c', chat_id: 'chat-m', user_id: 'creator', role: 'admin', left_at: null }, ...many(N, (i) => ({ id: uid('cp', i), chat_id: 'chat-m', user_id: uid('u', i), role: 'member', left_at: null }))],

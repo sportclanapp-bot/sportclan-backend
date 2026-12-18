@@ -18,6 +18,8 @@ jest.mock('../utils/supabase', () => {
       eq: (k: string, v: unknown) => { f[k] = v; return chain; },
       in: (k: string, v: unknown) => { f[k] = v; return chain; },
       limit: () => chain,
+      order: () => chain,
+      range: () => chain,
       upsert: (row: unknown) => { db.upserts.push(row); return chain; },
       single: async () => ({ data: db.upserts[db.upserts.length - 1], error: null }),
       maybeSingle: async () => ({ data: table === 'matches' ? db.match : null, error: null }),

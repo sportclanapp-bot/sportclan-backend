@@ -98,7 +98,7 @@ test('UR-115 a withdrawn group team can\'t be replaced once the knockout\'s 1,10
     matches: ko1(), team_members: [],
   });
   const res = mockRes();
-  await replaceWithdrawnTeam(req(U, { id: T, entryId: 'e0' }, { team_id: TC }), res);
+  await replaceWithdrawnTeam(Object.assign(req(U, { id: T, entryId: 'e0' }, { team_id: TC }), { internal: { acceptedInvite: true } }) /* SEC-W-8: the captain's accepted replay */, res);
   expect(res.body.code).toBe('KO_DRAWN');
 });
 
@@ -110,7 +110,7 @@ test('UR-118 a replacement team\'s 1,100th member hears it is in', async () => {
     matches: [fx('m1', TB, TA)], team_members: members(TC), tournament_changes: [],
   });
   const res = mockRes();
-  await replaceWithdrawnTeam(req(U, { id: T, entryId: 'e0' }, { team_id: TC }), res);
+  await replaceWithdrawnTeam(Object.assign(req(U, { id: T, entryId: 'e0' }, { team_id: TC }), { internal: { acceptedInvite: true } }) /* SEC-W-8: the captain's accepted replay */, res);
   expect(res.statusCode).toBe(200);
   expect(recipients()).toContain(P);
 });

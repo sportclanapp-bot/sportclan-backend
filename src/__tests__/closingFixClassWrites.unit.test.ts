@@ -31,7 +31,9 @@ import { replaceVoidedMatch, undoReplacement } from '../controllers/matchReplace
 import { createDecider } from '../controllers/decider.controller';
 
 const res = () => { const r: any = { statusCode: 200, body: null, setHeader: jest.fn(), on: jest.fn(), once: jest.fn() }; r.status = (c: number) => { r.statusCode = c; return r; }; r.json = (b: unknown) => { r.body = b; return r; }; return r; };
-const run = async (fn: any, userId: string, params: object, body: object = {}) => { const r = res(); await fn({ userId, params, body, query: {}, headers: {}, header: () => undefined } as any, r); return r; };
+// integration/next (board + p5-sec2 SEC-W-8): a replacement team the organiser doesn't run is replaced when its captain accepts —
+// the take-over below is that accepted replay (req.internal.acceptedInvite; no request body can set it)
+const run = async (fn: any, userId: string, params: object, body: object = {}) => { const r = res(); await fn({ userId, params, body, query: {}, headers: {}, header: () => undefined, ...(fn === replaceWithdrawnTeam ? { internal: { acceptedInvite: true } } : {}) } as any, r); return r; };
 const uid = (n: number) => `00000000-0000-4000-8000-${String(900 + n).padStart(12, '0')}`;
 beforeEach(() => { hook = null; mockSportCheck = async () => null; mockSportChecks = 0; jest.spyOn(console, 'error').mockImplementation(() => undefined); });
 afterEach(() => jest.restoreAllMocks());

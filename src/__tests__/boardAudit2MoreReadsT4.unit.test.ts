@@ -27,11 +27,13 @@ const failWhen = (table: string, when: (q: Sel) => boolean) => ({ jsonPaths: tru
 const cols = (c: string) => (q: Sel) => q.cols === c;
 const writes = () => db.log.filter((l) => l.op !== 'select');
 /** The handler's answer; a ReadFailed it lets through is what the error handler answers 503. */
+// integration/next (board + p5-sec2 SEC-W-8): a replacement team the organiser doesn't run is replaced when its captain accepts —
+// the take-over below is that accepted replay (req.internal.acceptedInvite; no request body can set it)
 const run = async (fn: any, params: object, body: object = {}) => {
   const r: any = { statusCode: 200, body: null, setHeader: jest.fn(), on: jest.fn(), once: jest.fn() };
   r.status = (c: number) => { r.statusCode = c; return r; };
   r.json = (b: unknown) => { r.body = b; return r; };
-  try { await fn({ userId: ORG, params, body, query: {}, headers: {}, header: () => undefined } as any, r); } catch (e) {
+  try { await fn({ userId: ORG, params, body, query: {}, headers: {}, header: () => undefined, ...(fn === replaceWithdrawnTeam ? { internal: { acceptedInvite: true } } : {}) } as any, r); } catch (e) {
     if (!(e instanceof ReadFailed)) throw e;
     r.statusCode = e.status; r.body = { code: e.code };
   }

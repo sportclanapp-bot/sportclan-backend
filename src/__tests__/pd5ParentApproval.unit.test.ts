@@ -229,12 +229,15 @@ describe('PD-5 · the parent withdraws (spec 5)', () => {
     expect(db.t('parental_consent_events')).toEqual([]);
     expect(db.t('users').find((u) => u.id === CHILD)!.deleted_at).toBeTruthy();
   });
-  test('declining a request (never approved) drops it — nothing is closed; the child can ask again', async () => {
+  // integration/next (p5-early W-4 + p5-sec2 SEC-W-6 merged): a declined request is kept as 'declined' (SQL 188) and logged
+  // 'declined' (SEC-W-6, p5secW6PendingWithdrawIsDecline) instead of W-4's dropped row; W-4's outcome for the child holds:
+  // nothing is closed, no session revoked, and the child can name another number.
+  test('declining a request (never approved) is a decline — nothing is closed; the child can ask again', async () => {
     db = seed([pending]);
     const r = await call(withdrawChild, PARENT, {}, { childId: CHILD });
-    expect(r.body).toEqual({ ok: true, status: 'declined' });
-    expect(db.t('parental_consents')).toEqual([]);
-    expect(db.t('parental_consent_events')).toEqual([expect.objectContaining({ action: 'withdrawn', method: 'parent_declined' })]);
+    expect(r.body).toEqual({ ok: true, status: 'declined', declined_at: expect.any(String) });
+    expect(db.t('parental_consents')).toEqual([expect.objectContaining({ child_id: CHILD, status: 'declined' })]);
+    expect(db.t('parental_consent_events')).toEqual([expect.objectContaining({ action: 'declined' })]);
     expect(db.t('users').find((u) => u.id === CHILD)!.deleted_at).toBeUndefined();
     expect(revoked).toEqual([]);
     expect((await call(requestParentApproval, CHILD, { parent_phone: '9833333333' })).statusCode).toBe(200);

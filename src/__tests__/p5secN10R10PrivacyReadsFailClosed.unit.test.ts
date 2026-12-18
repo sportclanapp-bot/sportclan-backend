@@ -39,6 +39,7 @@ const failReadsOf = (table: string) => {
 /** only the reads of user_blocks filtered on `col` fail (one of blockedUserIds' two reads) */
 const failBlockReadsOn = (col: string) => {
   const broken: any = { then: (ok: (v: unknown) => unknown) => Promise.resolve(ok({ data: null, error: { code: 'XX000', message: 'read failed' } })) };
+  broken.order = () => broken; broken.range = () => broken; // integration/next: the reads are paged (unpaged-reads pagedRead)
   const from = db.client.from;
   (db.client as any).from = (t: string) => (t !== 'user_blocks' ? from(t) : { select: (cols: string) => ({ eq: (c: string, v: unknown) => (c === col ? broken : from(t).select(cols).eq(c, v)) }) });
 };

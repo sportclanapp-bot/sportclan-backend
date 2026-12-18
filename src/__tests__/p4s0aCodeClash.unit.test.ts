@@ -149,7 +149,7 @@ test('its events’ entry codes clash once (one insert for all events): every ev
 test('a new account’s referral code clashes once: the account is made with a fresh one', async () => {
   plan('users', 'referral_code', [true]);
   mockOtp.set('+919876543210', { code: '482913', purpose: 'register' });
-  const r = await call(register, undefined, {}, { phone: '9876543210', code: '482913', name: 'Arjun', username: 'arjun_new' });
+  const r = await call(register, undefined, {}, { phone: '9876543210', code: '482913', name: 'Arjun', username: 'arjun_new', dob: '1995-04-10' /* integration/next: p5-early W-3 asks a date of birth at sign-up */ });
   expect(r.statusCode).toBe(200);
   expect(clash.users!.tried).toHaveLength(2);
   expect(r.body.user.referral_code).toBe(clash.users!.tried[1]);

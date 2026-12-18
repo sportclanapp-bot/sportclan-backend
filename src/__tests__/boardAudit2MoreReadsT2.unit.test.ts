@@ -94,6 +94,8 @@ test('bulkEntries: a failed approved count is never "there is room" (bulkAdd.con
   const seed = (opts = {}) => fakeDb({
     users, tournaments: [tour()], tournament_entries: [{ id: 'e0', tournament_id: T, team_id: TEAM, status: 'approved' }],
     teams: [{ id: TEAM, name: 'Priya', kind: 'entry' }], team_members: [{ team_id: TEAM, user_id: PRIYA, role: 'captain' }], tournament_organisers: [],
+    // integration/next (p5-sec2 SEC-W-2): the organiser follows Ravi, so the line may say why (an unknown account reads CANT_ADD)
+    follow_relationships: [{ follower_id: ORG, following_id: RAVI }],
   }, opts);
   const body = { text: 'Ravi, 9800000002' };
   db = seed(); // control

@@ -143,7 +143,8 @@ describe('postponeTournament: the dates', () => {
     expect((await run(postponeTournament, { id: T }, { days: 2 })).body.code).toBe('TOURNAMENT_FINISHED');
   });
   test('a failed dates read moves no match', async () => {
-    db = seed('completed', failWhen('tournaments', (q) => q.cols === 'id, status, start_date, end_date, registration_deadline'));
+    // integration/next: the merged dates read also takes settings (p5-sec3) — the same read, failed
+    db = seed('completed', failWhen('tournaments', (q) => q.cols === 'id, status, start_date, end_date, registration_deadline, settings'));
     expect((await run(postponeTournament, { id: T }, { days: 2 })).statusCode).toBeGreaterThanOrEqual(500);
     expect(db.t('matches')[0]!.scheduled_at).toBe(at);
   });

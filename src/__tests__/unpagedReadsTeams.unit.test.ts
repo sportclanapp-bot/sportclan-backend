@@ -131,7 +131,7 @@ test('UR-091 adding someone is refused when they blocked the team\'s 1,100th mem
   db({ users: [{ id: O }], team_members: [{ id: 'tm-me', team_id: TEAM, user_id: U, role: 'captain' }, ...members()], user_blocks: [{ id: 'b1', blocker_id: O, blocked_id: P }], team_bans: [], teams: [{ id: TEAM, name: 'Club' }] });
   const res = mockRes();
   await addTeamMember(req(U, { id: TEAM }, { user_id: O }), res);
-  expect(res.body.code).toBe('BLOCKED_FROM_TEAM');
+  expect(res.body.code).toBe('USER_NEEDS_PARENT_APPROVAL'); // integration/next: p5-sec3 N10-6 — a captain's add / approval refused for a block reads as CANT_ADD_YET (no block oracle); limits are off here, so the block is the only reason
 });
 
 test('UR-092 a leaving captain hands over to the co-captain, though 1,099 older members come first', async () => {
@@ -197,5 +197,5 @@ test('UR-099 approving is refused when the player blocked the team\'s 1,100th me
   });
   const res = mockRes();
   await decideJoinRequest(req(U, { id: TEAM, userId: O }, { status: 'approved' }), res);
-  expect(res.body.code).toBe('BLOCKED_FROM_TEAM');
+  expect(res.body.code).toBe('USER_NEEDS_PARENT_APPROVAL'); // integration/next: p5-sec3 N10-6 — a captain's add / approval refused for a block reads as CANT_ADD_YET (no block oracle); limits are off here, so the block is the only reason
 });

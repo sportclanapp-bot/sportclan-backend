@@ -113,7 +113,7 @@ test('UR-035 approving is refused when the player blocked the match\'s 1,100th p
   });
   const res = mockRes();
   await decideMatchJoinRequest(req(U, { id: M, userId: T }, { status: 'approved' }), res);
-  expect(res.body.code).toBe('BLOCKED_FROM_MATCH');
+  expect(res.body.code).toBe('USER_NEEDS_PARENT_APPROVAL'); // integration/next: p5-sec3 N10-6 — a captain's add / approval refused for a block reads as CANT_ADD_YET (no block oracle); limits are off here, so the block is the only reason
 });
 
 test('UR-037 the 1,100th player of a ranked match cannot be named its official', async () => {

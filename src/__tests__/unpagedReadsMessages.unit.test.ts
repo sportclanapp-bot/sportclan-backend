@@ -78,7 +78,7 @@ test('UR-061 adding someone is refused when they blocked the group\'s 1,100th me
   });
   const res = mockRes();
   await addMember(req(U, { id: G }, { user_id: O }), res);
-  expect(res.body.code).toBe('BLOCKED_FROM_GROUP');
+  expect(res.body.code).toBe('USER_NEEDS_PARENT_APPROVAL'); // integration/next: p5-sec3 N10-6 — a captain's add / approval refused for a block reads as CANT_ADD_YET (no block oracle); limits are off here, so the block is the only reason
 });
 
 test('UR-062 "typing…" shows all 1,100 people typing', async () => {

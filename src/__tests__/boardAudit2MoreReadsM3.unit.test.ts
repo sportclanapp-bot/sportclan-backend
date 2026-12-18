@@ -163,7 +163,8 @@ describe('setTieLineup', () => {
     untouched();
   });
   test('a failed ages read is a 5xx, not "no date of birth" (tieLineup:246)', async () => {
-    db = seed(aged, failWhen('users', (q) => q.cols === 'id, name, username, dob'));
+    // integration/next: the merged ages read also takes show_dob (p5-sec3 dobPrivacyFor) — the same read, failed
+    db = seed(aged, failWhen('users', (q) => q.cols === 'id, name, username, dob, show_dob'));
     refused(await run(setTieLineup, { id: M }, pair));
     untouched();
   });

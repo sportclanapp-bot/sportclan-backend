@@ -10,7 +10,7 @@ jest.mock('../utils/supabase', () => ({
   supabase: {
     from: jest.fn((t: string) => {
       const chain: any = { filters: [] as string[] };
-      for (const m of ['select', 'eq']) chain[m] = jest.fn(() => chain);
+      for (const m of ['select', 'eq', 'order', 'range']) chain[m] = jest.fn(() => chain);
       chain.is = jest.fn((c: string) => { chain.filters.push(c); return chain; });
       chain.maybeSingle = jest.fn(async () => ({ data: mockMatch, error: null }));
       chain.then = (ok: (v: unknown) => unknown) => {

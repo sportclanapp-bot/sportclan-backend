@@ -357,7 +357,8 @@ async function banChangeGuard(tid: string, userId: string): Promise<{ status: nu
   return { t, name: (row as { name?: string | null } | null)?.name ?? null };
 }
 
-async function tellBanChange(tid: string, tName: string | null, actor: string, teamId: string, nextMatchId: string | null, body: string): Promise<void> {
+/** Exported for the unpaged-reads test (UR-083). */
+export async function tellBanChange(tid: string, tName: string | null, actor: string, teamId: string, nextMatchId: string | null, body: string): Promise<void> {
   try {
     const teams = new Set([teamId]);
     if (nextMatchId) {

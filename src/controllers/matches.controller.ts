@@ -2672,7 +2672,7 @@ export async function addParticipants(req: Request, res: Response) {
     // made it no longer "singles-shaped", which silently switched the acceptance
     // gate off (confirmed live). Its line-up is seeded at creation and final.
     if (match.is_ranked && !match.team_a_id && !match.team_b_id) {
-      const cur = await mustRead(pagedRead(() => supabase.from('match_participants').select('user_id, team_side').eq('match_id', id)), 'the line-up');
+      const cur = await mustRead(supabase.from('match_participants').select('user_id, team_side').eq('match_id', id), 'the line-up');
       if (isSinglesShape(match, cur ?? [])) {
         return res.status(409).json({ error: 'A ranked singles match has one player a side — its line-up can’t change.', code: 'SINGLES_LINEUP_FIXED' });
       }
@@ -2741,7 +2741,7 @@ export async function addParticipants(req: Request, res: Response) {
     {
       const rules = rulesOf(lineupSlug, match);
       if (DOUBLES_SPORTS.includes(lineupSlug) && rules.players === DOUBLES_PLAYERS) { // F071: tennis and pickleball too
-        const cur = await mustRead(pagedRead(() => supabase.from('match_participants').select('user_id, team_side, role').eq('match_id', id)), 'the line-up');
+        const cur = await mustRead(supabase.from('match_participants').select('user_id, team_side, role').eq('match_id', id), 'the line-up');
         const side = new Map<string, string>(((cur ?? []) as Array<{ user_id: string; team_side: string; role?: string | null }>).filter((r) => !replace || staysOnReplace(r)).map((r) => [r.user_id, r.team_side]));
         for (const p of participants as Array<{ user_id: string; team_side: string }>) side.set(p.user_id, p.team_side);
         const sides = [...side.values()];

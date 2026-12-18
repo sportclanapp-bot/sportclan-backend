@@ -159,6 +159,8 @@ describe('lists: grouped for apps that know events, flat for older apps', () => 
   const list = async (headers: object) => {
     mockLog = [];
     mockNext = (q) => {
+      // the events of the listed parents (read whole, page by page, since the unpaged-reads sweep)
+      if (q[0] === 'from:tournaments' && q.some((c) => c.startsWith('in:["parent_id"'))) return { data: [{ id: E1, parent_id: P, event_label: 'Men’s singles', event_order: 0, entry_kind: 'singles', status: 'upcoming' }] };
       if (q[0] === 'from:tournaments' && has(q, 'range:')) return { data: [{ id: P, name: 'P3 Sunday Open', is_parent: true }, { id: 'x', name: 'Solo Cup', is_parent: false }], count: 2 };
       if (q[0] === 'from:tournaments') return { data: [{ id: E1, parent_id: P, event_label: 'Men’s singles', event_order: 0, entry_kind: 'singles', status: 'upcoming' }] };
       return { data: null };
@@ -168,13 +170,13 @@ describe('lists: grouped for apps that know events, flat for older apps', () => 
   };
   test('an older app never gets the parent', async () => {
     await list({});
-    const q = mockLog.find((x) => has(x, 'range:'))!;
+    const q = mockLog.find((x) => has(x, 'range:') && !x.some((c) => c.startsWith('in:["parent_id"')))!;
     expect(q).toContain('eq:["is_parent",false]');
     expect(has(q, 'is:')).toBe(false);
   });
   test('the new app gets parents (with their events) and no events on their own', async () => {
     const r = await list({ 'x-client-features': 'events,pairs' });
-    const q = mockLog.find((x) => has(x, 'range:'))!;
+    const q = mockLog.find((x) => has(x, 'range:') && !x.some((c) => c.startsWith('in:["parent_id"')))!;
     expect(arg(q, 'is')).toEqual(['parent_id', null]);
     expect(r.body.tournaments[0]).toMatchObject({ events_count: 1, events: [{ id: E1, label: 'Men’s singles', entry_kind: 'singles', status: 'upcoming' }] });
     expect(r.body.tournaments[1]).not.toHaveProperty('events');

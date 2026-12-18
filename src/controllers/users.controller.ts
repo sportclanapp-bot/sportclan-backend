@@ -64,7 +64,8 @@ const PUBLIC_USER_FIELDS =
 
 // Fire smart engagement notifications lazily from /users/me. Best-effort,
 // never throws — failures here must not block the main profile response.
-async function runSmartNotifications(userId: string): Promise<void> {
+/** Exported for the unpaged-reads test (UR-136). */
+export async function runSmartNotifications(userId: string): Promise<void> {
   try {
     const now = new Date();
     const fifteenMinsMs = 15 * 60 * 1000;

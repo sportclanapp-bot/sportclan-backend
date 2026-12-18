@@ -11,7 +11,7 @@ let mockRows: Record<string, unknown> = {};
 jest.mock('../utils/supabase', () => {
   const start = (t: string) => {
     const chain: any = {};
-    for (const m of ['select', 'in', 'eq', 'limit', 'maybeSingle', 'order', 'is']) chain[m] = jest.fn(() => chain);
+    for (const m of ['select', 'in', 'eq', 'limit', 'maybeSingle', 'order', 'is', 'range']) chain[m] = jest.fn(() => chain);
     chain.then = (ok: (v: unknown) => unknown) => Promise.resolve(ok({ data: mockRows[t] ?? null, error: null }));
     return chain;
   };

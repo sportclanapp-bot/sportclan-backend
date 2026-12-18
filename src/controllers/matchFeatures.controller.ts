@@ -89,7 +89,7 @@ async function notifyChallengerOfAnswer(matchId: string, userId: string, accepte
   try {
     const [{ data: match }, { data: parts }] = await Promise.all([
       supabase.from('matches').select('id, created_by, team_a_id, team_b_id, team_b_name, is_ranked, status, is_open').eq('id', matchId).maybeSingle(),
-      pagedRead(() => supabase.from('match_participants').select('user_id, team_side').eq('match_id', matchId)),
+      supabase.from('match_participants').select('user_id, team_side').eq('match_id', matchId),
     ]);
     if (!match || isTerminalMatchStatus(match.status)) return;
     if (!isSinglesShape(match, parts ?? [])) return;

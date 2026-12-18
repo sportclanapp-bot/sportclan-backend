@@ -60,7 +60,7 @@ async function takeOut(t: T, teamId: string, tag: 'Q' | null): Promise<void> {
   await q;
 }
 
-async function tell(teamId: string, title: string, body: string, tournamentId: string): Promise<void> {
+export async function tell(teamId: string, title: string, body: string, tournamentId: string): Promise<void> {
   const { data } = await pagedRead(() => supabase.from('team_members').select('user_id').eq('team_id', teamId));
   const ids = [...new Set(((data ?? []) as Array<{ user_id: string | null }>).map((r) => r.user_id).filter((x): x is string => !!x))];
   if (ids.length) void notifyUsers(ids, { type: 'draw_moved', title, body, data: { tournamentId } });

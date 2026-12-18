@@ -69,15 +69,29 @@ export function allRows<T = any>(build: () => any, order = 'id'): Promise<T[]> {
   return selectAll<T>((from, to) => build().order(order, { ascending: true }).range(from, to));
 }
 
+/** A query's answer that is an error, carried up through the page loops to be answered as `{ data: null, error }`. */
+class AnsweredError { constructor(readonly error: unknown) {} }
+const answered = <T>(page: () => PromiseLike<{ data: T[] | null; error: unknown }>) => async (): Promise<{ data: T[] | null; error: unknown }> => {
+  const r = await page();
+  if (r.error) throw new AnsweredError(r.error);
+  return r;
+};
+
 /**
  * Unpaged-reads sweep (18 Dec 2026, "no quantity caps"): every row of a query, answered the way the query
  * itself answers — `{ data, error }`, data null on an error — so a call site keeps its own error handling
  * (a strict `mustRead(...)`, a 500, or its old best-effort path). `build()` returns a fresh query (no
  * range); its own `.order()`s stay first and `id` breaks ties, so the 1000-row pages never miss or double
- * a row. Never a cap.
+ * a row. Never a cap. A thrown exception goes up as the plain read's would (only an `{ error }` answer
+ * becomes `{ data: null, error }`), so a call site's own catch still sees it.
  */
 export async function pagedRead<T = any>(build: () => any, order = 'id'): Promise<{ data: T[] | null; error: any }> {
-  try { return { data: await allRows<T>(build, order), error: null }; } catch (error) { return { data: null, error }; }
+  try {
+    return { data: await selectAll<T>((from, to) => answered<T>(() => build().order(order, { ascending: true }).range(from, to))()), error: null };
+  } catch (e) {
+    if (e instanceof AnsweredError) return { data: null, error: e.error };
+    throw e;
+  }
 }
 
 /**
@@ -87,8 +101,11 @@ export async function pagedRead<T = any>(build: () => any, order = 'id'): Promis
  */
 export async function pagedReadIn<T = any>(ids: readonly string[], build: (chunk: string[]) => any, order = 'id'): Promise<{ data: T[] | null; error: any }> {
   try {
-    return { data: await selectAllIn<T>(ids, (c, f, to) => build(c).order(order, { ascending: true }).range(f, to)), error: null };
-  } catch (error) { return { data: null, error }; }
+    return { data: await selectAllIn<T>(ids, (c, f, to) => answered<T>(() => build(c).order(order, { ascending: true }).range(f, to))()), error: null };
+  } catch (e) {
+    if (e instanceof AnsweredError) return { data: null, error: e.error };
+    throw e;
+  }
 }
 
 /**

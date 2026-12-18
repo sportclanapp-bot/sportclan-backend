@@ -13,7 +13,7 @@ jest.mock('../utils/supabase', () => {
   const start = (t: string) => {
     const q: string[] = [`from:${t}`]; mockLog.push(q);
     const chain: any = {};
-    for (const m of ['select', 'in', 'not', 'eq', 'neq', 'is', 'limit', 'maybeSingle', 'single', 'update', 'delete', 'order', 'or', 'upsert', 'like']) {
+    for (const m of ['select', 'in', 'not', 'eq', 'neq', 'is', 'limit', 'maybeSingle', 'single', 'update', 'delete', 'order', 'or', 'upsert', 'like', 'range']) {
       chain[m] = jest.fn((...a: unknown[]) => { q.push(`${m}:${JSON.stringify(a)}`); return chain; });
     }
     chain.insert = jest.fn((row: unknown) => { q.push(`insert:${JSON.stringify(row)}`); return chain; });

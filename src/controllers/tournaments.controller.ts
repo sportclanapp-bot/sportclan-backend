@@ -1057,7 +1057,8 @@ async function organisedPage(
 }
 
 /** Badminton gap 1: each parent on a list page carries its events' labels and kinds. */
-async function attachEventSummaries(rows: Array<Record<string, unknown>>): Promise<void> {
+/** Exported for the unpaged-reads test. */
+export async function attachEventSummaries(rows: Array<Record<string, unknown>>): Promise<void> {
   const parents = rows.filter((r) => r.is_parent).map((r) => r.id as string);
   if (parents.length === 0) return;
   const { data } = await pagedRead(() => supabase
@@ -1259,7 +1260,8 @@ export function rosterOverlapWords(playerName: string | null | undefined, teamNa
     : `A player on this team is already registered with ${team} in this tournament.`;
 }
 
-async function rosterOverlapConflict(
+/** Exported for the unpaged-reads test. */
+export async function rosterOverlapConflict(
   tournamentId: string,
   teamId: string,
 ): Promise<{ teamName: string; playerName: string | null; playerId: string | null } | null> {
@@ -1303,7 +1305,8 @@ async function rosterOverlapConflict(
 // SC-316: when a team is approved into a tournament, re-evaluate the Tournament
 // Veteran badge for every roster member (their approved-entry count moved).
 // Best-effort — a badge failure never blocks the entry/approval.
-async function awardTournamentBadges(teamId: string): Promise<void> {
+/** Exported for the unpaged-reads test. */
+export async function awardTournamentBadges(teamId: string): Promise<void> {
   try {
     const { awardBadgesSafe } = await import('./badges.controller');
     const { data: members } = await pagedRead(() => supabase
@@ -2122,7 +2125,7 @@ export async function replaceWithdrawnTeam(req: Request, res: Response) {
     let madeTeam: string | null = null; // BD-4: a hidden entry team made for picked players (taken back if a later check refuses)
     const takeBack = async () => { if (madeTeam) await supabase.from('teams').update({ deleted_at: new Date().toISOString() }).eq('id', madeTeam); };
     if (newPlayers) {
-      const { data: outMembers } = await pagedRead(() => supabase.from('team_members').select('user_id').eq('team_id', out.team_id as string));
+      const { data: outMembers } = await supabase.from('team_members').select('user_id').eq('team_id', out.team_id as string);
       const outIds = new Set(((outMembers ?? []) as Array<{ user_id: string }>).map((m) => m.user_id));
       if (newPlayers.every((x) => outIds.has(x))) return res.status(400).json({ error: `Pick someone other than ${(Array.isArray(out.team) ? out.team[0]?.name : (out.team as { name?: string } | null)?.name) ?? 'the withdrawn entry'}.`, code: 'SAME_TEAM' });
       for (const pid of newPlayers) {
@@ -2198,7 +2201,7 @@ export async function replaceWithdrawnTeam(req: Request, res: Response) {
         await deleteMatching('match_participants', (qq) => qq.eq('match_id', m.id).eq('team_side', side), userId, 'a replacement took the withdrawn entry’s place');
       }
       await fillEntryLineups(String(id));
-      const { data: inMembers } = await pagedRead(() => supabase.from('team_members').select('user_id').eq('team_id', team_id!));
+      const { data: inMembers } = await supabase.from('team_members').select('user_id').eq('team_id', team_id!);
       await closePairInvites(String(id), ((inMembers ?? []) as Array<{ user_id: string }>).map((x) => x.user_id));
     }
     // A fixture against a team that has also withdrawn goes to the replacement by walkover, as a withdrawal gives it.
@@ -2760,7 +2763,8 @@ export async function approveEntries(req: Request, res: Response) {
 }
 
 /** E64-007: a pending entry put on the waitlist by a bulk approval (the draw was full) — its captain and co-captains hear. */
-async function tellWaitlisted(teamId: string, actorId: string, teamName: string | null, tournamentName: string | null, tournamentId: string, entryId: string): Promise<void> {
+/** Exported for the unpaged-reads test. */
+export async function tellWaitlisted(teamId: string, actorId: string, teamName: string | null, tournamentName: string | null, tournamentId: string, entryId: string): Promise<void> {
   try {
     const { data: managers } = await pagedRead(() => supabase.from('team_members').select('user_id').eq('team_id', teamId).in('role', ['captain', 'vice_captain']));
     const to = ((managers ?? []) as Array<{ user_id: string | null }>).map((m) => m.user_id).filter((u): u is string => !!u);
@@ -5276,7 +5280,8 @@ export async function seedPlayoffs(tournamentId: string, top4: string[], nameOf:
   }
 }
 
-async function insertPlayoffs(tournamentId: string, top4: string[], nameOf: Record<string, string>, made: string[]): Promise<void> {
+/** Exported for the unpaged-reads test. */
+export async function insertPlayoffs(tournamentId: string, top4: string[], nameOf: Record<string, string>, made: string[]): Promise<void> {
   const { data: t, error: tErr } = await supabase.from('tournaments')
     .select('id, name, sport_id, venue, city_id, created_by, match_rules, entry_kind, match_duration_minutes, buffer_minutes').eq('id', tournamentId).maybeSingle();
   if (tErr || !t) throw new Error(tErr?.message ?? 'Tournament not found');
@@ -6111,7 +6116,8 @@ async function applyKnockoutChangeRows(tournamentId: string, change: { plan: KoP
 }
 
 /** P2C-24 · audit A7: each knockout match whose teams changed is logged, and both sides are told (after the change stands). */
-async function tellKnockoutChange(tournamentId: string, change: { plan: KoPlan | null; changed: string[] }, before: KoSnap[], actorId: string | null, cause: string): Promise<void> {
+/** Exported for the unpaged-reads test. */
+export async function tellKnockoutChange(tournamentId: string, change: { plan: KoPlan | null; changed: string[] }, before: KoSnap[], actorId: string | null, cause: string): Promise<void> {
   for (const id of change.changed) {
     const k = before.find((x) => x.id === id);
     if (!k) continue;
@@ -6238,7 +6244,8 @@ export function buildTournamentScheduleConfig(
 
 // Load per-day window overrides (tournament_days) into a Map<'YYYY-MM-DD', {startMin,endMin}>.
 // Read defensively so generation still runs if migration 063 hasn't been applied.
-async function loadDayWindows(tournamentId: string): Promise<Map<string, { startMin: number; endMin: number }>> {
+/** Exported for the unpaged-reads test. */
+export async function loadDayWindows(tournamentId: string): Promise<Map<string, { startMin: number; endMin: number }>> {
   const map = new Map<string, { startMin: number; endMin: number }>();
   try {
     // Badminton gap 1: an event plays in its tournament's day windows.

@@ -49,7 +49,7 @@ async function canName(m: MatchRow, userId: string): Promise<boolean> {
 }
 
 async function liveAssistants(matchId: string) {
-  const data = await mustRead(pagedRead(() => supabase.from('match_officials').select('id, role, user_id').eq('match_id', matchId).is('removed_at', null)), 'the officials');
+  const data = await mustRead(supabase.from('match_officials').select('id, role, user_id').eq('match_id', matchId).is('removed_at', null), 'the officials');
   return (data ?? []) as Array<{ id: string; role: string; user_id: string }>;
 }
 

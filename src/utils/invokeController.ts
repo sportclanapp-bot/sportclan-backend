@@ -30,10 +30,13 @@ export async function invokeController<T = unknown>(
     params?: Record<string, string>;
     body?: Record<string, unknown>;
     headers?: Record<string, string>;
+    /** Phase 5 SEC-W-8: server-side context a body can never carry (e.g. an accepted invitation replaying an add) */
+    internal?: Record<string, unknown>;
   },
 ): Promise<InvokeResult<T>> {
   const headers = args.headers ?? {};
   const req = {
+    internal: args.internal ?? {},
     userId: args.userId,
     params: args.params ?? {},
     body: args.body ?? {},

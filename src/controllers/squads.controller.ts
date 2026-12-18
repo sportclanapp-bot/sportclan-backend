@@ -35,6 +35,7 @@ import { possessive } from '../utils/possessive';
 import { notifyUser, notifyUsers } from '../utils/notify';
 import { disciplineRecords, bannedFrom, openBans, disqualificationCards, type DMatch, type DCard } from '../utils/discipline';
 import { plural } from '../utils/plural';
+import { createInvite, tournamentName, personName } from '../utils/tournamentInvites'; // SEC-W-4
 
 const NAME_MAX = 60; const NOTE_MAX = 200;
 type T = { id: string; settings: unknown; fixtures_generated: boolean | null; registration_deadline: string | null; entry_kind: string | null; format: string | null; /** BB-9 B: the sport (basketball's disqualifications ban). */ sport_id?: string | null };
@@ -206,6 +207,34 @@ export async function setSquad(req: Request, res: Response) {
       const clash = ((others ?? []) as Array<{ team_id: string; user_id: string }>).find((o) => o.team_id !== teamId);
       if (clash) return res.status(409).json({ error: `${nm.get(clash.user_id) ?? 'A player'} is already in another team’s squad.`, code: 'IN_OTHER_SQUAD' });
     }
+    // Phase 5 security SEC-W-4 (S-11, Dipak 12 Dec 2026): a squad is the team's members and typed guest names. (The size and
+    // one-squad-per-tournament rules above count them too.) An
+    // account from outside the roster (not already in this squad) is no longer put in it — they get a squad
+    // invitation they accept (Invitations → Accept squad place); never someone blocked either way with the sender.
+    const invited: Array<{ user_id: string; name: string }> = []; const notInvited: Array<{ user_id: string; reason: string }> = [];
+    {
+      const outsideIds = clean.map((c) => c.user_id).filter((x): x is string => !!x);
+      if (outsideIds.length) {
+        const members = new Set((await memberRows(teamId)).map((m) => m.user_id));
+        const already = new Set((await savedRows(tid, teamId)).map((r) => r.user_id).filter((x): x is string => !!x));
+        const outside = outsideIds.filter((u) => !members.has(u) && !already.has(u));
+        if (outside.length) {
+          const nm = await names(outside);
+          const [tn, by] = await Promise.all([tournamentName(tid), personName(userId)]);
+          const { data: team } = await supabase.from('teams').select('name').eq('id', teamId).maybeSingle();
+          for (const u of outside) {
+            if (!nm.has(u)) return res.status(404).json({ error: 'That player isn’t on SportClan.', code: 'PLAYER_NOT_FOUND' });
+            const c = clean.find((x) => x.user_id === u)!;
+            const inv = await createInvite({ kind: 'squad', tournamentId: tid, userId: u, invitedBy: userId, teamId, jerseyNumber: c.jersey_number, position: c.position ?? null,
+              title: 'Squad invitation', body: `${by} asks you to play for ${(team as { name?: string } | null)?.name ?? 'their team'} in ${tn}. Accept or decline under Invitations.` });
+            if (inv.status === 200) invited.push({ user_id: u, name: nm.get(u)! });
+            else notInvited.push({ user_id: u, reason: String((inv.body as { error?: string }).error ?? 'Not invited.') });
+          }
+          const out = new Set(outside);
+          for (let i = clean.length - 1; i >= 0; i--) if (clean[i]!.user_id && out.has(clean[i]!.user_id!)) clean.splice(i, 1);
+        }
+      }
+    }
     const now = new Date().toISOString();
     const cur = await savedRows(tid, teamId);
     const keyOf = (r: { user_id: string | null; guest_name: string | null }) => (r.user_id ? `u:${r.user_id}` : `g:${(r.guest_name ?? '').toLowerCase()}`);
@@ -231,10 +260,45 @@ export async function setSquad(req: Request, res: Response) {
       }
     }
     req.params.teamId = teamId;
+    if (invited.length || notInvited.length) { // SEC-W-4: who was asked instead of added (older apps ignore these)
+      const send = res.json.bind(res);
+      res.json = ((b: Record<string, unknown>) => send({ ...b, invited, not_invited: notInvited })) as typeof res.json;
+    }
     return getSquad(req, res);
   } catch {
     return res.status(500).json({ error: 'Internal server error' });
   }
+}
+
+/**
+ * SEC-W-4: the player accepted a squad invitation — they join the team's squad for this tournament (the squad as its
+ * members first, when it wasn't saved yet). The rules a save keeps: one squad per tournament, the size, and a captain's
+ * invitation after the squads locked is the organiser's to make now.
+ */
+export async function acceptSquadInvite(inv: { tournament_id: string; team_id: string | null; user_id: string; invited_by: string | null; jersey_number: number | null; position: string | null }, userId: string): Promise<{ status: number; body: Record<string, unknown> }> {
+  const tid = inv.tournament_id; const teamId = inv.team_id;
+  const t = await loadT(tid);
+  if (!t || !teamId) return { status: 404, body: { error: 'Not found' } };
+  const status = await entryStatus(tid, teamId);
+  if (!status || status === 'withdrawn') return { status: 409, body: { error: 'That team isn’t in this tournament any more.', code: 'TEAM_NOT_ENTERED' } };
+  const byOrganiser = !!inv.invited_by && (await isTournamentOrganiser(tid, inv.invited_by));
+  if (!byOrganiser && !(inv.invited_by && (await isCaptain(teamId, inv.invited_by)))) return { status: 409, body: { error: 'Whoever sent this can’t change the squad any more.', code: 'INVITE_CLOSED' } };
+  if (!byOrganiser && squadLocked(t)) return { status: 409, body: { error: 'Squads are locked — ask the organiser.', code: 'SQUAD_LOCKED' } };
+  const { data: elsewhere } = await supabase.from('tournament_squads').select('team_id').eq('tournament_id', tid).eq('user_id', userId).is('removed_at', null);
+  const rows = (elsewhere ?? []) as Array<{ team_id: string }>;
+  if (rows.some((r) => r.team_id === teamId)) return { status: 200, body: { ok: true, already: true } };
+  if (rows.length) return { status: 409, body: { error: 'You’re already in another team’s squad in this tournament.', code: 'IN_OTHER_SQUAD' } };
+  let saved = await savedRows(tid, teamId);
+  if (!saved.length) {
+    const members = await memberRows(teamId);
+    if (members.length) await supabase.from('tournament_squads').insert(members.map((m) => ({ tournament_id: tid, team_id: teamId, user_id: m.user_id, jersey_number: m.jersey_number, added_by: inv.invited_by })));
+    saved = await savedRows(tid, teamId);
+  }
+  const size = settingsOf(t as { settings?: unknown }).squad?.size;
+  if (size != null && saved.length + 1 > size) return { status: 409, body: { error: `The squad is full (${plural(size, 'player')}).`, code: 'SQUAD_TOO_BIG' } };
+  const { error } = await supabase.from('tournament_squads').insert({ tournament_id: tid, team_id: teamId, user_id: userId, jersey_number: inv.jersey_number, position: positionOf(inv.position), added_by: inv.invited_by });
+  if (error) return (error as { code?: string }).code === '23505' ? { status: 409, body: { error: 'You’re already in another team’s squad in this tournament.', code: 'IN_OTHER_SQUAD' } } : { status: 500, body: { error: 'The squad wasn’t saved. Try again.' } };
+  return { status: 200, body: { ok: true } };
 }
 
 export async function checkSquadPlayer(req: Request, res: Response) {

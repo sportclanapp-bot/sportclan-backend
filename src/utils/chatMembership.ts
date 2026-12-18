@@ -62,7 +62,7 @@ export async function joinChat(
   chatId: string,
   members: Array<{ user_id: string; role: 'admin' | 'member' }>,
   /** Audit #16: an admin adding someone back may bring in a removed member; nothing else does. */
-  opts: { byAdmin?: boolean } = {},
+  opts: { byAdmin?: boolean; /** SEC-W-9: never bring back someone who left by themselves (removed_by = their own id) */ skipSelfLeft?: boolean } = {},
 ): Promise<void> {
   if (members.length === 0) return;
   const ids = members.map((m) => m.user_id);
@@ -70,8 +70,9 @@ export async function joinChat(
     .from('chat_participants').select('user_id, left_at, removed_by').eq('chat_id', chatId).in('user_id', ids);
   const byId = new Map((existing ?? []).map((r) => [r.user_id as string, r.left_at as string | null]));
   const removed = new Set((existing ?? []).filter((r) => r.left_at != null && (r as { removed_by?: string | null }).removed_by).map((r) => r.user_id as string));
+  const leftSelf = new Set((existing ?? []).filter((r) => r.left_at != null && (r as { removed_by?: string | null }).removed_by === r.user_id).map((r) => r.user_id as string));
   const fresh = members.filter((m) => !byId.has(m.user_id));
-  const returning = members.filter((m) => byId.has(m.user_id) && byId.get(m.user_id) != null && (opts.byAdmin || !removed.has(m.user_id)));
+  const returning = members.filter((m) => byId.has(m.user_id) && byId.get(m.user_id) != null && (opts.byAdmin || !removed.has(m.user_id)) && !(opts.skipSelfLeft && leftSelf.has(m.user_id)));
   if (fresh.length > 0) {
     await supabase.from('chat_participants').upsert(
       fresh.map((m) => ({ chat_id: chatId, user_id: m.user_id, role: m.role })),

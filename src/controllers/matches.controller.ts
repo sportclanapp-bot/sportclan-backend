@@ -100,6 +100,7 @@ import { shootoutApplies, shootoutKicksOf, shootoutProblem, shootoutWinner, shoo
 export { viewerCanPlay } from '../utils/viewerCanPlay';
 import { viewerCanPlay } from '../utils/viewerCanPlay';
 import { possessive } from '../utils/possessive';
+import { addToMatchChat } from '../utils/matchChat'; // SEC-W-9
 import { OFFICIATING_TYPES } from '../constants/accountTypes';
 import { isOlderApp, updateRequired } from '../utils/clientVersion';
 import { undoReplacement } from './matchReplace.controller';
@@ -1272,6 +1273,7 @@ export async function joinOpenMatch(req: Request, res: Response) {
         // SC-260: tell the pickup organiser someone joined — their whole reason
         // to care. Best-effort, 'matches'-gated (see PREF_CATEGORY).
         inBackground(notifyMatchParticipation(id, userId, 'joined'), 'notifyMatchParticipation'); // audit #99
+        await addToMatchChat(String(id), userId); // SEC-W-9: joining it yourself is saying yes — its chat too
         return res.json({ success: true, players_needed: playersNeeded });
       case 'already_joined':
         return res.json({ success: true, alreadyJoined: true, players_needed: playersNeeded });
@@ -2217,7 +2219,7 @@ export async function getMatch(req: Request, res: Response) {
     // one after the other (up to 9 more trips); now together. Each check is the same call as before.
     const openForPlay = !!userId && (match.status === 'scheduled' || match.status === 'live');
     const officiates = openForPlay ? canOfficiateMatch(match as never, userId, { scorers: false }) : Promise.resolve(false);
-    const offerBy = (match as { umpire_offer_by?: string | null }).umpire_offer_by ?? null;
+    const offerBy = liveUmpireOfferBy(match as { umpire_offer_by?: string | null; umpire_offer_at?: string | null }); // SEC-W-10
     const personCard = (uid: string) => Promise.resolve(supabase.from('users').select('id, name, username').eq('id', uid).is('deleted_at', null).maybeSingle())
       .then(({ data: u }) => u ?? null, () => null);
     const participantIds = (participants ?? []).map((p) => {
@@ -2850,6 +2852,19 @@ export async function selfOfficiateMode(match: SelfOfficiateMatch, userId: strin
   return match.created_by === userId ? 'assign' : 'offer';
 }
 
+/**
+ * Phase 5 security SEC-W-10 (S-23, Dipak 12 Dec 2026): an offer to officiate a casual match that its creator hasn't
+ * answered in 24 h lapses — it no longer holds the seat open against the next person's offer. Checked lazily wherever
+ * the offer is read (no job): a lapsed offer reads as none.
+ */
+export const UMPIRE_OFFER_TTL_MS = 24 * 60 * 60 * 1000;
+export function liveUmpireOfferBy(m: { umpire_offer_by?: string | null; umpire_offer_at?: string | null }, now = Date.now()): string | null {
+  if (!m.umpire_offer_by) return null;
+  const at = m.umpire_offer_at ? Date.parse(m.umpire_offer_at) : NaN;
+  if (Number.isFinite(at) && now - at >= UMPIRE_OFFER_TTL_MS) return null;
+  return m.umpire_offer_by;
+}
+
 // POST /matches/:id/umpire/offer { accept: boolean } — the casual match's creator
 // answers an offer to officiate (audit #5).
 export async function answerUmpireOffer(req: Request, res: Response) {
@@ -2862,15 +2877,21 @@ export async function answerUmpireOffer(req: Request, res: Response) {
     const accept = (req.body || {}).accept === true;
     const { data: match } = await supabase
       .from('matches')
-      .select('id, created_by, umpire_id, umpire_offer_by, status, is_ranked, team_a_id, team_b_id, team_a_name, team_b_name, sport_id, tournament_id, voided_at')
+      .select('id, created_by, umpire_id, umpire_offer_by, umpire_offer_at, status, is_ranked, team_a_id, team_b_id, team_a_name, team_b_name, sport_id, tournament_id, voided_at')
       .eq('id', id)
       .maybeSingle();
     if (!match) return res.status(404).json({ error: 'Match not found' });
     if (match.tournament_id || match.created_by !== userId) {
       return res.status(403).json({ error: 'Only the match’s creator can answer an offer to officiate.' });
     }
-    const offerBy = (match as { umpire_offer_by?: string | null }).umpire_offer_by;
-    if (!offerBy) return res.status(409).json({ error: 'There is no offer to answer.', code: 'NO_OFFER' });
+    const offerBy = liveUmpireOfferBy(match as { umpire_offer_by?: string | null; umpire_offer_at?: string | null }); // SEC-W-10
+    if (!offerBy) {
+      if ((match as { umpire_offer_by?: string | null }).umpire_offer_by) {
+        await supabase.from('matches').update({ umpire_offer_by: null, umpire_offer_at: null }).eq('id', id).eq('umpire_offer_by', (match as { umpire_offer_by: string }).umpire_offer_by);
+        return res.status(409).json({ error: 'That offer lapsed — it wasn’t answered within 24 hours.', code: 'OFFER_LAPSED' });
+      }
+      return res.status(409).json({ error: 'There is no offer to answer.', code: 'NO_OFFER' });
+    }
     const off = sportTerms(await sportSlugOf((match as { sport_id?: string | null }).sport_id)).official;
     const label = matchLabelOnce(match, 'a match'); // E64 decisions D-30: a registered team's name too
     if (!accept) {
@@ -2931,7 +2952,7 @@ export async function selfAssignUmpire(req: Request, res: Response) {
 
     const { data: match } = await supabase
       .from('matches')
-      .select('id, umpire_id, created_by, status, team_a_name, team_b_name, is_ranked, team_a_id, team_b_id, tournament_id, sport_id, umpire_offer_by, voided_at')
+      .select('id, umpire_id, created_by, status, team_a_name, team_b_name, is_ranked, team_a_id, team_b_id, tournament_id, sport_id, umpire_offer_by, umpire_offer_at, voided_at')
       .eq('id', id)
       .maybeSingle();
     if (!match) return res.status(404).json({ error: 'Match not found' });
@@ -2983,7 +3004,7 @@ export async function selfAssignUmpire(req: Request, res: Response) {
       // Release prep 2.16.0: 2.15.0 would send the offer and then say "You are now
       // officiating" — it has no offer screens. It asks for the update instead.
       if (isOlderApp(req)) { const u = updateRequired(`offer to be this match’s ${off.toLowerCase()}`); return res.status(u.status).json(u.body); }
-      const pending = (match as { umpire_offer_by?: string | null }).umpire_offer_by;
+      const pending = liveUmpireOfferBy(match as { umpire_offer_by?: string | null; umpire_offer_at?: string | null }); // SEC-W-10: a lapsed offer holds nothing
       if (pending && pending !== userId) {
         return res.status(409).json({ error: `Someone has already offered to be this match’s ${off.toLowerCase()}.`, code: 'OFFER_PENDING' });
       }
@@ -3285,6 +3306,8 @@ export async function getMatchChat(req: Request, res: Response) {
     }
     // Q38 (Dipak, 21 Nov 2026: A) · N-R6-E131: the chat holds exactly the match's people (the
     // creator, the umpire and scorer, the line-up) — made so here, and on every change to them.
+    // SEC-W-9: opening it yourself is your say — you're in (even after leaving it), the others as the sync decides.
+    await addToMatchChat(String(id), userId);
     await syncMatchChatMembers(id);
     return res.json({ chat_id: chatId, name: chatName, conversationId: chatId });
   } catch {

@@ -1,0 +1,191 @@
+/**
+ * Phase 5 security SEC-W-8 / SEC-W-4 (Dipak 12 Dec 2026) · invitations a person accepts or declines (see
+ * utils/tournamentInvites.ts for what makes them).
+ *
+ *   GET    /tournaments/invites/mine                    my waiting invitations (and entry ones for teams I captain)
+ *   POST   /tournaments/invites/:inviteId/accept        replays the add it stands for, as the inviter, then 'accepted'
+ *   POST   /tournaments/invites/:inviteId/decline       'declined'; the inviter is told
+ *   DELETE /tournaments/invites/:inviteId               the inviter (or an organiser) takes it back: 'cancelled'
+ *   GET    /tournaments/:id/invites                     the tournament's waiting ones (organisers: all; a captain: their team's squad ones)
+ */
+import type { Request, Response } from 'express';
+import { supabase } from '../utils/supabase';
+import { isUuid } from '../utils/uuid';
+import { isBlockedBetween } from '../utils/blocks';
+import { notifyUsers } from '../utils/notify';
+import { isTeamManager } from '../utils/teamAuth';
+import { isTournamentOrganiser } from '../utils/tournamentAuth';
+import { invokeController } from '../utils/invokeController';
+import { INVITE_COLS, personName, tournamentName, type Invite } from '../utils/tournamentInvites';
+import { directAddTeam, addTournamentOrganiser, replaceWithdrawnTeam } from './tournaments.controller';
+import { addTournamentOfficial } from './features.controller';
+import { lateEntry } from './lateEntry.controller';
+import { cleanTeamName, generateJoinCode } from './teams.controller';
+import { selectAllIn } from '../utils/selectAll';
+import { acceptSquadInvite } from './squads.controller';
+
+const KIND_WORDS: Record<string, string> = { entry: 'tournament entry', official: 'official role', organiser: 'co-organiser role', squad: 'squad place' };
+
+/** Who may answer: an entry for an existing team → any of its captain / co-captains; anything else → the person asked. */
+async function mayAnswer(inv: Invite, userId: string): Promise<boolean> {
+  if (inv.kind === 'entry' && inv.team_id) return isTeamManager(inv.team_id, userId);
+  return inv.user_id === userId;
+}
+
+export async function listMyInvites(req: Request, res: Response) {
+  const userId = req.userId!;
+  try {
+    const { data: mine } = await supabase.from('tournament_invites').select(INVITE_COLS).eq('user_id', userId).eq('status', 'pending').order('created_at', { ascending: false });
+    const { data: managed } = await supabase.from('team_members').select('team_id').eq('user_id', userId).in('role', ['captain', 'vice_captain']);
+    const teamIds = [...new Set(((managed ?? []) as Array<{ team_id: string }>).map((m) => m.team_id))];
+    const forTeams = teamIds.length ? await selectAllIn<Invite>(teamIds, (c, f, to) => supabase.from('tournament_invites').select(INVITE_COLS).eq('kind', 'entry').eq('status', 'pending').in('team_id', c).order('id').range(f, to)) : [];
+    const all = new Map<string, Invite>();
+    for (const i of [...((mine ?? []) as Invite[]), ...forTeams]) all.set(i.id, i);
+    const list = [...all.values()];
+    const tIds = [...new Set(list.map((i) => i.tournament_id))];
+    const uIds = [...new Set(list.map((i) => i.invited_by).filter((x): x is string => !!x))];
+    const tmIds = [...new Set(list.map((i) => i.team_id).filter((x): x is string => !!x))];
+    const [ts, us, tms] = await Promise.all([
+      tIds.length ? selectAllIn<{ id: string; name: string | null; sport_id: string | null }>(tIds, (c, f, to) => supabase.from('tournaments').select('id, name, sport_id').in('id', c).order('id').range(f, to)) : [],
+      uIds.length ? selectAllIn<{ id: string; name: string | null; username: string | null }>(uIds, (c, f, to) => supabase.from('users').select('id, name, username').in('id', c).order('id').range(f, to)) : [],
+      tmIds.length ? selectAllIn<{ id: string; name: string | null }>(tmIds, (c, f, to) => supabase.from('teams').select('id, name').in('id', c).order('id').range(f, to)) : [],
+    ]);
+    const tBy = new Map(ts.map((t) => [t.id, t])); const uBy = new Map(us.map((u) => [u.id, u])); const tmBy = new Map(tms.map((t) => [t.id, t]));
+    return res.json({
+      invites: list.sort((a, b) => b.created_at.localeCompare(a.created_at)).map((i) => ({
+        id: i.id, kind: i.kind, tournament: { id: i.tournament_id, name: tBy.get(i.tournament_id)?.name ?? 'Tournament' },
+        team: i.team_id ? { id: i.team_id, name: tmBy.get(i.team_id)?.name ?? 'Team' } : i.team_name ? { id: null, name: i.team_name, short_name: i.short_name, is_new: true } : null,
+        role: i.role, jersey_number: i.jersey_number, position: i.position,
+        invited_by: i.invited_by ? { id: i.invited_by, name: uBy.get(i.invited_by)?.name ?? 'Someone', username: uBy.get(i.invited_by)?.username ?? null } : null,
+        created_at: i.created_at,
+      })),
+    });
+  } catch {
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+}
+
+/** The captain accepting a bulk-teams invitation for a team that doesn't exist yet: their own team of that name in the
+ *  sport, else one made now — in their name, because they said yes. */
+async function teamForNewEntry(inv: Invite, userId: string): Promise<{ teamId: string } | { status: number; body: Record<string, unknown> }> {
+  const { data: t } = await supabase.from('tournaments').select('sport_id').eq('id', inv.tournament_id).maybeSingle();
+  const sportId = (t as { sport_id?: string | null } | null)?.sport_id ?? null;
+  const name = cleanTeamName(inv.team_name ?? '');
+  if (name.error || !name.value) return { status: 400, body: { error: name.error ?? 'The team needs a name.', code: 'BAD_TEAM_NAME' } };
+  const { data: own } = await supabase.from('team_members').select('team_id, team:teams!team_id(id, name, sport_id, deleted_at)').eq('user_id', userId).in('role', ['captain', 'vice_captain']);
+  const mine = ((own ?? []) as Array<{ team_id: string; team: { name?: string; sport_id?: string; deleted_at?: string | null } | null }>)
+    .find((r) => r.team && !r.team.deleted_at && r.team.sport_id === sportId && String(r.team.name ?? '').toLowerCase() === name.value!.toLowerCase());
+  if (mine) return { teamId: mine.team_id };
+  let join_code = generateJoinCode();
+  for (let i = 0; i < 5; i++) { const { data: ex } = await supabase.from('teams').select('id').eq('join_code', join_code).maybeSingle(); if (!ex) break; join_code = generateJoinCode(); }
+  const { data: team, error } = await supabase.from('teams').insert({ sport_id: sportId, name: name.value, created_by: userId, join_code, ...(inv.short_name ? { short_name: inv.short_name } : {}) }).select('id').single();
+  if (error || !team) return { status: 500, body: { error: 'The team couldn’t be made. Try again.' } };
+  const teamId = (team as { id: string }).id;
+  await supabase.from('team_members').insert({ team_id: teamId, user_id: userId, role: 'captain' });
+  return { teamId };
+}
+
+/** Replay what the invitation stands for, as the organiser who sent it (every rule of that add applies again). */
+async function replay(inv: Invite, userId: string): Promise<{ status: number; body: unknown }> {
+  const by = inv.invited_by;
+  if (!by) return { status: 409, body: { error: 'Whoever sent this can’t add it any more.', code: 'INVITE_CLOSED' } };
+  const internal = { acceptedInvite: true };
+  const opts = (inv.options ?? {}) as { late?: boolean; mode?: string; replace?: string };
+  switch (inv.kind) {
+    case 'entry': {
+      let teamId = inv.team_id;
+      if (!teamId) { const made = await teamForNewEntry(inv, userId); if ('status' in made) return made; teamId = made.teamId; }
+      if (opts.replace) return invokeController(replaceWithdrawnTeam, { userId: by, params: { id: inv.tournament_id, entryId: opts.replace }, body: { team_id: teamId }, internal });
+      if (opts.late) return invokeController(lateEntry, { userId: by, params: { id: inv.tournament_id }, body: { team_id: teamId, mode: opts.mode ?? 'fit' }, internal });
+      return invokeController(directAddTeam, { userId: by, params: { id: inv.tournament_id }, body: { team_id: teamId }, internal });
+    }
+    case 'official':
+      return invokeController(addTournamentOfficial, { userId: by, params: { id: inv.tournament_id }, body: { user_id: userId, role: inv.role ?? '' }, internal });
+    case 'organiser':
+      return invokeController(addTournamentOrganiser, { userId: by, params: { id: inv.tournament_id }, body: { user_id: userId }, internal });
+    case 'squad':
+      return acceptSquadInvite(inv, userId);
+    default:
+      return { status: 400, body: { error: 'Unknown invitation.' } };
+  }
+}
+
+export async function answerInvite(req: Request, res: Response) {
+  const userId = req.userId!;
+  try {
+    const inviteId = String(req.params.inviteId);
+    const action = String(req.params.action);
+    if (!isUuid(inviteId)) return res.status(404).json({ error: 'Invitation not found', code: 'NOT_FOUND' });
+    if (action !== 'accept' && action !== 'decline') return res.status(400).json({ error: 'Accept or decline.', code: 'BAD_ACTION' });
+    const { data } = await supabase.from('tournament_invites').select(INVITE_COLS).eq('id', inviteId).maybeSingle();
+    const inv = data as Invite | null;
+    if (!inv || !(await mayAnswer(inv, userId))) return res.status(404).json({ error: 'Invitation not found', code: 'NOT_FOUND' });
+    if (inv.status !== 'pending') return res.status(409).json({ error: 'This invitation was already answered or taken back.', code: 'INVITE_CLOSED' });
+    const now = new Date().toISOString();
+    const close = (status: 'accepted' | 'declined') => supabase.from('tournament_invites').update({ status, decided_at: now }).eq('id', inv.id).eq('status', 'pending');
+    const [tn, me] = await Promise.all([tournamentName(inv.tournament_id), personName(userId)]);
+    const tell = async (accepted: boolean) => {
+      if (!inv.invited_by) return;
+      try {
+        await notifyUsers([inv.invited_by], { type: 'tournament_invite_answered', title: accepted ? 'Invitation accepted' : 'Invitation declined',
+          body: `${me} ${accepted ? 'accepted' : 'declined'} the ${KIND_WORDS[inv.kind] ?? 'invitation'} for ${tn}.`,
+          data: { tournamentId: inv.tournament_id, inviteId: inv.id, kind: inv.kind } }, { actorId: userId });
+      } catch { /* best effort */ }
+    };
+    if (action === 'decline') {
+      await close('declined');
+      await tell(false);
+      return res.json({ ok: true, status: 'declined' });
+    }
+    // never across a block — one that landed after the invitation was sent
+    if (inv.invited_by && (await isBlockedBetween(inv.invited_by, userId))) return res.status(403).json({ error: 'This invitation can’t be accepted.', code: 'BLOCKED' });
+    const r = await replay(inv, userId);
+    if (r.status !== 200) return res.status(r.status).json(r.body);
+    await close('accepted');
+    await tell(true);
+    return res.json({ ok: true, status: 'accepted', result: r.body });
+  } catch {
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+}
+
+export async function cancelInvite(req: Request, res: Response) {
+  const userId = req.userId!;
+  try {
+    const inviteId = String(req.params.inviteId);
+    if (!isUuid(inviteId)) return res.status(404).json({ error: 'Invitation not found', code: 'NOT_FOUND' });
+    const { data } = await supabase.from('tournament_invites').select(INVITE_COLS).eq('id', inviteId).maybeSingle();
+    const inv = data as Invite | null;
+    if (!inv) return res.status(404).json({ error: 'Invitation not found', code: 'NOT_FOUND' });
+    const allowed = inv.invited_by === userId || (await isTournamentOrganiser(inv.tournament_id, userId));
+    if (!allowed) return res.status(403).json({ error: 'Only whoever sent it, or an organiser, can take it back.' });
+    if (inv.status !== 'pending') return res.status(409).json({ error: 'This invitation was already answered or taken back.', code: 'INVITE_CLOSED' });
+    await supabase.from('tournament_invites').update({ status: 'cancelled', decided_at: new Date().toISOString() }).eq('id', inv.id).eq('status', 'pending');
+    return res.json({ ok: true, status: 'cancelled' });
+  } catch {
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+}
+
+export async function listTournamentInvites(req: Request, res: Response) {
+  const userId = req.userId!;
+  try {
+    const id = String(req.params.id);
+    if (!isUuid(id)) return res.status(404).json({ error: 'Tournament not found' });
+    const organiser = await isTournamentOrganiser(id, userId);
+    const teamId = typeof req.query?.team_id === 'string' && isUuid(req.query.team_id) ? req.query.team_id : null;
+    if (!organiser && !(teamId && (await isTeamManager(teamId, userId)))) return res.status(403).json({ error: 'Only an organiser or the team’s captain can see these.' });
+    let q = supabase.from('tournament_invites').select(INVITE_COLS).eq('tournament_id', id).eq('status', 'pending');
+    if (!organiser) q = q.eq('kind', 'squad').eq('team_id', teamId as string);
+    else if (teamId) q = q.eq('team_id', teamId);
+    const { data } = await q.order('created_at', { ascending: false });
+    const list = (data ?? []) as Invite[];
+    const ids = [...new Set(list.map((i) => i.user_id))];
+    const people = ids.length ? await selectAllIn<{ id: string; name: string | null; username: string | null }>(ids, (c, f, to) => supabase.from('users').select('id, name, username').in('id', c).order('id').range(f, to)) : [];
+    const pBy = new Map(people.map((p) => [p.id, p]));
+    return res.json({ invites: list.map((i) => ({ id: i.id, kind: i.kind, team_id: i.team_id, team_name: i.team_name, role: i.role, created_at: i.created_at,
+      person: { id: i.user_id, name: pBy.get(i.user_id)?.name ?? 'Player', username: pBy.get(i.user_id)?.username ?? null } })) });
+  } catch {
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+}

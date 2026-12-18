@@ -14,7 +14,7 @@ import { isUuid } from '../utils/uuid';
 import { isTournamentOrganiser } from '../utils/tournamentAuth';
 import { supabase } from '../utils/supabase';
 import { redraw } from './redraw.controller';
-import { directAddTeam, entryCheck, fitLateTeam, generateFixtures } from './tournaments.controller';
+import { directAddTeam, entryCheck, entryInviteInstead, fitLateTeam, generateFixtures } from './tournaments.controller';
 import { addPlayersEntry, closePairInvites, loadTournament as loadPairTournament, makeEntryTeam, playersRefusal } from './pairEntries.controller';
 import { isBlockedBetween } from '../utils/blocks';
 
@@ -39,6 +39,9 @@ export async function lateEntry(req: Request, res: Response) {
     const verdict = check.body?.teams?.[0];
     if (check.status !== 200 || !verdict) return res.status(check.status === 200 ? 500 : check.status).json(check.body ?? { error: 'Couldn’t check the team.' });
     if (!verdict.ok) return res.status(409).json({ error: verdict.reason ?? 'This team can’t be added.', code: verdict.code ?? 'CANT_ENTER' });
+    // Phase 5 security SEC-W-8: a team the organiser doesn't run comes in late only when its captain accepts
+    const askCaptain = await entryInviteInstead(req, id, String(teamId), userId, { late: true, mode: (req.body ?? {}).mode === 'redraw' ? 'redraw' : 'fit' });
+    if (askCaptain) return res.status(askCaptain.status).json(askCaptain.body);
     // AD-18 changed (Dipak, 2 Dec 2026): fitted in without remaking the draw, unless the organiser chose to make it again
     if ((req.body ?? {}).mode !== 'redraw') {
       const fit = await fitLateTeam(id, teamId, userId);
@@ -47,7 +50,7 @@ export async function lateEntry(req: Request, res: Response) {
     // clear the draw (refused once a match has started — then nothing changed)
     const cleared = await invokeController(redraw, { userId, params: { id } });
     if (cleared.status !== 200) return res.status(cleared.status).json(cleared.body);
-    const added = await invokeController<{ entry?: unknown; error?: string }>(directAddTeam, { userId, params: { id }, body: { team_id: teamId } });
+    const added = await invokeController<{ entry?: unknown; error?: string }>(directAddTeam, { userId, params: { id }, body: { team_id: teamId }, internal: (req as { internal?: Record<string, unknown> }).internal }); // SEC-W-8: an accepted invite replays
     if (added.status !== 200) {
       // the draw is made again without it, as it was before
       const back = await invokeController(generateFixtures, { userId, params: { id } });

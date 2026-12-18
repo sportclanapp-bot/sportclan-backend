@@ -98,7 +98,7 @@ describe('BUILD 4.14 · entries', () => {
     mockLog = [];
     mockNext = (q) => {
       if (q[0] === 'from:team_members') return has(q, 'maybeSingle:') ? { data: { role: 'captain' } } : { data: users.map((u: any) => ({ user_id: u.id })) };
-      if (q[0] === 'from:users') return { data: users };
+      if (q[0] === 'from:users') return { data: users.map((u) => ({ show_dob: true, ...u })) }; // SEC-W-3: a shown birth date keeps the named reason
       if (q[0] === 'from:teams') return { data: { id: TEAM, name: 'P3 XI', sport_id: 'sp', deleted_at: null } };
       if (q[0] === 'from:tournaments') return { data: { id: T, name: 'P3 U14', status: 'upcoming', sport_id: 'sp', max_teams: 8, registration_deadline: null, fixtures_generated: false, created_by: 'me', start_date: '2026-10-10', settings: { v: 1, category } } };
       if (q[0] === 'from:tournament_entries' && has(q, 'insert:')) return { data: { id: 'e1', status: 'pending' } };
@@ -132,7 +132,7 @@ describe('BUILD 4.14 · the draw re-checks', () => {
       if (q[0] === 'from:tournaments') return { data: { id: T, status: 'upcoming', sport_id: 'sp', format: 'knockout', start_date: '2026-10-10', settings: { v: 1, category: { underAge: 14 } } } };
       if (q[0] === 'from:tournament_entries') return { data: [{ id: 'e1', team_id: 'tA', team: { name: 'P3 Juniors' } }, { id: 'e2', team_id: 'tB', team: { name: 'P3 Colts' } }] };
       if (q[0] === 'from:team_members') return { data: [{ user_id: 'u9' }] };
-      if (q[0] === 'from:users') return { data: [{ id: 'u9', name: 'Late Joiner', gender: 'male', dob: '2000-01-01' }] };
+      if (q[0] === 'from:users') return { data: [{ id: 'u9', name: 'Late Joiner', gender: 'male', dob: '2000-01-01', show_dob: true }] };
       return { data: [] };
     };
     const r = await run(generateFixtures, {});

@@ -333,7 +333,7 @@ import {
   buildSchedule, timeToMinutes, keyOf, formatSlotIst, absMinutesOf,
   type SchedulingConfig, type FixtureShape, type SlotAssign,
 } from '../utils/scheduleFixtures';
-import { isTournamentOrganiser, authorizeCarveout, logAdminAction, swissTakesLateEntries, swissDeskPeople } from '../utils/tournamentAuth';
+import { isTournamentOrganiser, authorizeCarveout, logAdminAction, swissTakesLateEntries, swissDeskPeople, userIsAdmin } from '../utils/tournamentAuth';
 import { escapeLike } from '../utils/likeSearch';
 import { isUuid } from '../utils/uuid';
 import { ENTRY_CAP_BODY, isEntryCapError } from '../utils/entryCap';
@@ -343,7 +343,9 @@ import { possessive } from '../utils/possessive';
 import { TOURNAMENT_STATUSES, ALL_LIST_ORDER, bucketSlices, listStatusFilter, tournamentNameRefusal, tournamentDetailsRefusal } from '../utils/tournamentRules';
 import { entryCategory } from '../utils/tournamentSettings'; // CH-5 B
 import { typedBandRating, typedDrawRatings } from '../utils/boardFederation'; // CH-5 B
-import { settingsRefusal, storedSettings, settingsOf, tiebreakRefusal, storedTiebreaks, changedDrawKey, categoryProblem, swissCreateRefusal, ladderCreateRefusal, swissRoundsProblem, tableInputs, withdrawnRule, deletedWithdrawn, pointsAdjustMap, pointAdjustRefusal, playoffsOn, playoffsDrawn, playoffName, amateurDeclarationRefusal, waitlistOn } from '../utils/tournamentSettings';
+import { noteOrganiserCheck, eligibilityLocked } from '../utils/eligibilityLock';
+import { createInvite, teamManagers, tournamentName, personName } from '../utils/tournamentInvites'; // SEC-W-8
+import { settingsRefusal, storedSettings, settingsOf, tiebreakRefusal, storedTiebreaks, changedDrawKey, categoryProblem, eligibilityChanged, ELIGIBILITY_LOCKED, swissCreateRefusal, ladderCreateRefusal, swissRoundsProblem, tableInputs, withdrawnRule, deletedWithdrawn, pointsAdjustMap, pointAdjustRefusal, playoffsOn, playoffsDrawn, playoffName, amateurDeclarationRefusal, waitlistOn } from '../utils/tournamentSettings';
 import { CONSOLATION_ONLY, consolationWaiting, drawLinkProblem, enterInto, luckyLosers, onKnockoutDecided, qualifyingPending } from '../utils/drawLinks';
 import { promoteWaitlist } from '../utils/waitlist';
 import { tellOrganisers } from '../utils/organiserNotices';
@@ -1235,6 +1237,8 @@ export async function getTournament(req: Request, res: Response) {
     // Audit #37: whether the viewer organises it (the creator or a co-organiser)
     // comes with the tournament, so a co-organiser's controls show at once.
     Object.assign(tournament as object, follow); // E64-023: is_following / follower_count
+    // SEC-W-3: an organiser's edit screen says up front that who can play (age / birth date / gender) is fixed now
+    if (organiser === true) (tournament as { eligibility_locked?: boolean }).eligibility_locked = await eligibilityLocked({ id: String(id), settings: (tournament as { settings?: unknown }).settings }).catch(() => false);
     return res.json({ tournament: { ...tournament, can_manage: organiser === true }, entries: entries || [], can_open_chat, ...family, ...(paged ? { entries_paged: true, entry_summary } : {}) });
   } catch (e) {
     return res.status(500).json({ error: 'Internal server error' });
@@ -1358,12 +1362,14 @@ export async function categoryRefusalFor(
   category: NonNullable<ReturnType<typeof settingsOf>['category']>, teamId: string, t: RatingTournament & { start_date?: string | null },
   /** CH-5 B: the entry's typed federation rating stands for every player's (undefined: the SportClan ratings, as before). */
   typedRating?: number | null,
+  /** SEC-W-3: an organiser's check (direct add): the tournament, so a private birth date checked locks the limits. */
+  organiserCheck?: { tournament: { id: string; settings?: unknown }; userId: string },
 ): Promise<string | null> {
   const startDate = t.start_date ?? null;
   const roster = await mustRead(pagedRead(() => supabase.from('team_members').select('user_id').eq('team_id', teamId)), 'the team\u2019s players');
   const ids = Array.from(new Set(((roster ?? []) as Array<{ user_id: string | null }>).map((m) => m.user_id).filter((x): x is string => !!x)));
   if (ids.length === 0) return null;
-  const users = await selectAllIn(ids, (c, f, to) => supabase.from('users').select('id, name, username, gender, dob').in('id', c).order('id').range(f, to));
+  const users = await selectAllIn(ids, (c, f, to) => supabase.from('users').select('id, name, username, gender, dob, show_dob').in('id', c).order('id').range(f, to));
   const ratings = new Map<string, number>();
   let read = new Map<string, { rating: number; speed: Awaited<ReturnType<typeof tournamentSpeed>> }>();
   let speed: Awaited<ReturnType<typeof tournamentSpeed>> = null;
@@ -1374,16 +1380,18 @@ export async function categoryRefusalFor(
     for (const [u, r] of read) ratings.set(u, r.rating);
   }
   const on = startDate && Number.isFinite(Date.parse(startDate)) ? new Date(startDate) : new Date();
-  const players = ((users ?? []) as Array<{ id: string; name?: string | null; username?: string | null; gender?: string | null; dob?: string | null }>).map((u) => ({
+  const players = ((users ?? []) as Array<{ id: string; name?: string | null; username?: string | null; gender?: string | null; dob?: string | null; show_dob?: boolean | null }>).map((u) => ({
     name: u.name || u.username || 'A player', gender: u.gender ?? null, dob: u.dob ?? null, rating: ratings.get(u.id) ?? null, ratingAt: ratingAtWords(speed, read.get(u.id)),
+    dobPrivate: u.show_dob !== true, isSelf: u.id === organiserCheck?.userId, // SEC-W-3
   }));
+  if (organiserCheck) await noteOrganiserCheck(organiserCheck.tournament, category, players);
   return categoryProblem(category, players, on);
 }
 
 async function entryRefusal(
   t: EntryTournament,
   teamId: string,
-  opts: { capCounts: Array<'pending' | 'approved'>; deadline: boolean; overlap: boolean; allowFull?: boolean; replacement?: boolean },
+  opts: { capCounts: Array<'pending' | 'approved'>; deadline: boolean; overlap: boolean; allowFull?: boolean; replacement?: boolean; /** SEC-W-3: the organiser adding */ organiser?: string },
 ): Promise<EntryRefusal | null> {
   // Badminton gap 1: a tournament made of events is entered through an event.
   if (t.is_parent) return { status: 409, body: ENTER_AN_EVENT };
@@ -1439,7 +1447,8 @@ async function entryRefusal(
   // BUILD 4.14: every player on the team fits the tournament's category (CH-5: a typed-rating band waits for the typed rating).
   const category = entryCategory(settingsOf(t as { settings?: unknown }).category, settingsOf(t as { settings?: unknown }));
   if (category) {
-    const why = await categoryRefusalFor(category, teamId, t as RatingTournament);
+    const why = await categoryRefusalFor(category, teamId, t as RatingTournament, undefined,
+      opts.organiser ? { tournament: t as { id: string; settings?: unknown }, userId: opts.organiser } : undefined);
     if (why) return { status: 400, body: { error: why, code: 'CATEGORY' } };
   }
   // Badminton gap 3: the tournament's limit of events per player (its roster).
@@ -1632,7 +1641,7 @@ async function entryVerdicts(tournament: EntryTournament, ids: string[], asOrgan
       ? membersOfEntered()
       : Promise.resolve({ data: [] }),
     category && allPlayers.length
-      ? selectAllIn(allPlayers, (c, f, to) => supabase.from('users').select('id, name, username, gender, dob').in('id', c).order('id').range(f, to)).then((data) => ({ data }))
+      ? selectAllIn(allPlayers, (c, f, to) => supabase.from('users').select('id, name, username, gender, dob, show_dob').in('id', c).order('id').range(f, to)).then((data) => ({ data }))
       : Promise.resolve({ data: [] }),
     // BG-F1: the tournament's ratings (chess: at its speed, else overall), every row
     ratingsNeeded && allPlayers.length
@@ -1642,7 +1651,7 @@ async function entryVerdicts(tournament: EntryTournament, ids: string[], asOrgan
       ? supabase.from('sports').select('name').eq('id', t.sport_id).maybeSingle()
       : Promise.resolve({ data: null }),
   ]);
-  const userById = new Map(((users ?? []) as Array<{ id: string; name?: string | null; username?: string | null; gender?: string | null; dob?: string | null }>).map((u) => [u.id, u]));
+  const userById = new Map(((users ?? []) as Array<{ id: string; name?: string | null; username?: string | null; gender?: string | null; dob?: string | null; show_dob?: boolean | null }>).map((u) => [u.id, u]));
   const ratingOf = new Map<string, number>();
   for (const [u, r] of profs.data) ratingOf.set(u, r.rating);
   const teamsOfPlayer = new Map<string, string[]>();
@@ -1654,6 +1663,7 @@ async function entryVerdicts(tournament: EntryTournament, ids: string[], asOrgan
   const clashIdOf = new Map<string, string>();
   const clashUserOf = new Map<string, string>(); // E64-010: the player on two teams
   const no = (teamId: string, code: string, reason: string) => ({ team_id: teamId, ok: false, code, reason });
+  const organiserChecked: Array<{ dobPrivate?: boolean; isSelf?: boolean }> = []; // SEC-W-3
   const verdicts = ids.map((teamId) => {
     if (t.is_parent) return no(teamId, ENTER_AN_EVENT.code, ENTER_AN_EVENT.error);
     if (t.entry_kind === 'singles' || t.entry_kind === 'doubles') return no(teamId, ENTER_AS_PLAYERS.code, ENTER_AS_PLAYERS.error);
@@ -1683,8 +1693,9 @@ async function entryVerdicts(tournament: EntryTournament, ids: string[], asOrgan
     if (category && roster.length) {
       const players = roster.filter((u) => userById.has(u)).map((u) => {
         const x = userById.get(u)!;
-        return { name: x.name || x.username || 'A player', gender: x.gender ?? null, dob: x.dob ?? null, rating: ratingOf.get(u) ?? null, ratingAt: ratingAtWords(profs.speed, profs.data.get(u)) };
+        return { name: x.name || x.username || 'A player', gender: x.gender ?? null, dob: x.dob ?? null, rating: ratingOf.get(u) ?? null, ratingAt: ratingAtWords(profs.speed, profs.data.get(u)), dobPrivate: x.show_dob !== true, isSelf: u === userId }; // SEC-W-3
       });
+      if (asOrganiser) organiserChecked.push(...players);
       const why = categoryProblem(category, players, on);
       if (why) return no(teamId, 'CATEGORY', why);
     }
@@ -1709,6 +1720,7 @@ async function entryVerdicts(tournament: EntryTournament, ids: string[], asOrgan
       if (c) v.reason = rosterOverlapWords(u ? personOf.get(u) : null, nameOf.get(c)); // E64-010
     }
   }
+  if (organiserChecked.length) await noteOrganiserCheck(t as { id: string; settings?: unknown }, category, organiserChecked); // SEC-W-3
   return verdicts;
 }
 
@@ -1737,6 +1749,26 @@ export async function entryCheck(req: Request, res: Response) {
   }
 }
 
+/**
+ * Phase 5 security SEC-W-8 (S-21, Dipak 12 Dec 2026): an organiser entering (or late-adding, or putting in as a
+ * replacement) a team they don't run sends its captain an entry invitation instead; the add replays when a captain /
+ * co-captain accepts (req.internal.acceptedInvite, which no request body can set). Null = go ahead (the organiser
+ * runs the team, or this is the accepted replay). `options` is what the accept replays (late entry, replacement).
+ */
+export async function entryInviteInstead(req: Request, tournamentId: string, teamId: string, organiserId: string, options?: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> } | null> {
+  if ((req as { internal?: { acceptedInvite?: boolean } }).internal?.acceptedInvite === true) return null;
+  if (await isTeamManager(teamId, organiserId)) return null;
+  const mg = await teamManagers(teamId);
+  if (!mg.captain) return { status: 409, body: { error: 'This team has no captain to accept the entry.', code: 'NO_CAPTAIN' } };
+  const [{ data: team }, tn, by] = await Promise.all([
+    supabase.from('teams').select('name').eq('id', teamId).maybeSingle(), tournamentName(tournamentId), personName(organiserId),
+  ]);
+  const teamWords = (team as { name?: string | null } | null)?.name ?? 'your team';
+  const inv = await createInvite({ kind: 'entry', tournamentId, userId: mg.captain, invitedBy: organiserId, teamId, options: options ?? null, notify: mg.all,
+    title: 'Tournament entry invitation', body: `${by} invites ${teamWords} to ${tn}. Accept or decline under Invitations.` });
+  return inv.status === 200 ? { status: 200, body: { ...inv.body, entry: null } } : inv;
+}
+
 export async function directAddTeam(req: Request, res: Response) {
   const userId = req.userId;
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
@@ -1761,7 +1793,7 @@ export async function directAddTeam(req: Request, res: Response) {
       return res.status(403).json({ error: 'Only the organiser can directly add teams' });
     }
 
-    const refusal = await entryRefusal(tournament as EntryTournament, team_id, { capCounts: ['approved'], deadline: false, overlap: false });
+    const refusal = await entryRefusal(tournament as EntryTournament, team_id, { capCounts: ['approved'], deadline: false, overlap: false, organiser: userId });
     if (refusal) return res.status(refusal.status).json(refusal.body);
 
     // Check not already entered. 6 Oct 2026: a rejected or withdrawn entry is
@@ -1786,6 +1818,10 @@ export async function directAddTeam(req: Request, res: Response) {
         ...(overlap.playerId ? { user_id: overlap.playerId } : {}),
       });
     }
+    // Phase 5 security SEC-W-8 (S-21): a team the organiser doesn't run is entered only when its captain says yes —
+    // an invitation (entry) to the captain and co-captains; the entry is made when one of them accepts.
+    const askCaptain = await entryInviteInstead(req, String(id), String(team_id), userId);
+    if (askCaptain) return res.status(askCaptain.status).json(askCaptain.body);
 
     const { data, error } = existing
       ? await supabase
@@ -2110,6 +2146,10 @@ export async function replaceWithdrawnTeam(req: Request, res: Response) {
     if (out.status !== 'withdrawn') return res.status(409).json({ error: `Only a withdrawn ${who} can be replaced.`, code: 'NOT_WITHDRAWN' });
     if (!newPlayers && out.team_id === team_id) return res.status(400).json({ error: 'Pick another team.', code: 'SAME_TEAM' });
     if (!newPlayers && await isTeamDisbanded(team_id!)) return res.status(410).json(TEAM_DISBANDED);
+    if (!newPlayers) { // SEC-W-8: a replacement team the organiser doesn't run — its captain accepts first
+      const askCaptain = await entryInviteInstead(req, String(id), String(team_id), userId, { replace: String(entryId) });
+      if (askCaptain) return res.status(askCaptain.status).json(askCaptain.body);
+    }
     if (format === 'groups_knockout') {
       const ko1 = await mustRead(pagedRead(() => supabase.from('matches').select('id, team_a_id, team_b_id').eq('tournament_id', id).is('group_label', null).is('bracket', null).eq('round', 1)), 'the knockout'); // round 2: never "not drawn" on a failed read
       if ((ko1 ?? []).some((k) => k.team_a_id || k.team_b_id)) {
@@ -2132,7 +2172,7 @@ export async function replaceWithdrawnTeam(req: Request, res: Response) {
         if (pid !== userId && (await isBlockedBetween(userId, pid))) return res.status(403).json({ error: 'You can’t add this player.', code: 'BLOCKED' });
       }
       const pt = await loadPairTournament(String(id));
-      const bad = pt ? await playersRefusal(pt, newPlayers, { asOrganiser: true, replacement: true }) : { status: 404, body: { error: 'Tournament not found', code: 'NOT_FOUND' } };
+      const bad = pt ? await playersRefusal(pt, newPlayers, { asOrganiser: true, organiser: userId, replacement: true }) : { status: 404, body: { error: 'Tournament not found', code: 'NOT_FOUND' } };
       if (bad) return res.status(bad.status).json(bad.body);
       const made = await makeEntryTeam(tournament as { sport_id: string | null }, newPlayers, userId);
       if (!made.team) return res.status(500).json({ error: made.error ?? 'Couldn’t make the entry.' });
@@ -3132,6 +3172,12 @@ export async function updateTournament(req: Request, res: Response) {
       if (changedDrawKey(current, incoming, ['walkoverScore']) && (await tournamentHasResult(id!))) {
         return res.status(409).json({ error: 'Results are already in, so the walkover score can’t change.', code: 'WALKOVER_LOCKED' });
       }
+      // Phase 5 security SEC-W-3 (S-5): who can play by age, birth date or gender is fixed once an entry exists (or an
+      // organiser's check has run the age limits against a private birth date) — no reading a birth date by moving it.
+      if ('category' in incoming && eligibilityChanged(current.category, incoming.category as never)
+          && (await eligibilityLocked({ id: String(id), settings: (tournament as { settings?: unknown }).settings }))) {
+        return res.status(409).json(ELIGIBILITY_LOCKED);
+      }
       // BUILD 4.5 (and the draw settings after it): fixed once the draw is made.
       const drawKey = changedDrawKey(current, incoming);
       if (drawKey && (tournament as { fixtures_generated?: boolean }).fixtures_generated) {
@@ -3502,6 +3548,15 @@ export async function addTournamentOrganiser(req: Request, res: Response) {
     if (user_id === t.created_by) return res.status(400).json({ error: 'That user is already the tournament creator.' });
     const { data: target } = await supabase.from('users').select('id, name').eq('id', user_id).is('deleted_at', null).maybeSingle(); // audit #27: never a deleted account
     if (!target) return res.status(404).json({ error: 'User not found.' });
+    // Phase 5 security SEC-W-8 (S-21): a co-organiser is asked first — an invitation they accept (never across a block);
+    // they become one only then. The accepted invitation's replay adds them below.
+    if (!(req as { internal?: { acceptedInvite?: boolean } }).internal?.acceptedInvite) {
+      const { data: already } = await supabase.from('tournament_organisers').select('user_id').eq('tournament_id', id).eq('user_id', user_id).maybeSingle();
+      if (already) return res.status(409).json({ error: 'That user is already a co-organiser.' });
+      const inv = await createInvite({ kind: 'organiser', tournamentId: id, userId: user_id, invitedBy: userId,
+        title: 'Co-organise a tournament?', body: `${await personName(userId)} asks you to co-organise "${t.name ?? 'a tournament'}". Accept or decline under Invitations.` });
+      return res.status(inv.status).json(inv.body);
+    }
 
     const { error: insErr } = await supabase
       .from('tournament_organisers')
@@ -3590,8 +3645,10 @@ export async function reassignTournamentOrganiser(req: Request, res: Response) {
     if (!user_id || !isUuid(user_id)) return res.status(400).json({ error: 'A valid user_id is required.' });
     const { data: t } = await supabase.from('tournaments').select('created_by, name').eq('id', id).maybeSingle();
     if (!t) return res.status(404).json({ error: 'Tournament not found' });
-    const auth = await authorizeCarveout(t.created_by, userId);
-    if (!auth.ok) return res.status(403).json({ error: 'Only the tournament creator (or a platform admin) can reassign the organiser.' });
+    // Phase 5 security SEC-W-8 (S-21): platform admins only — a creator could make any account the organiser
+    // without its say. The user path is the handover (offered, and accepted by the new organiser).
+    const auth = { ok: await userIsAdmin(userId), viaAdmin: true };
+    if (!auth.ok) return res.status(403).json({ error: 'Only SportClan support can reassign the organiser. Use Hand over the tournament: the new organiser accepts it.', code: 'USE_HANDOVER' });
     const { data: target } = await supabase.from('users').select('id, name').eq('id', user_id).is('deleted_at', null).maybeSingle(); // audit #27: never a deleted account
     if (!target) return res.status(404).json({ error: 'User not found.' });
 

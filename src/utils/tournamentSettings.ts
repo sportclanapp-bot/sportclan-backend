@@ -508,6 +508,12 @@ export type TournamentSettings = {
   separateClubs?: boolean;
   /** 4.14 · who may play: gender, an age limit on the start date, a rating band in the sport. Absent = open. */
   category?: Category;
+  /**
+   * Phase 5 security SEC-W-3 (S-5): when an organiser's check (add / paste preview / entry check) first ran the age or
+   * birth-date limits against a player whose date of birth is private. From then on — as once the first entry exists —
+   * the age, birth-date and gender limits can't change. Server-owned: no client sends it; kept as stored by an edit.
+   */
+  eligibilityLockedAt?: string;
   /** 4.15 · a Swiss (chess): how many rounds; `paired` is the last round the server paired (it writes that, not the app). */
   /**
    * BUILD 4.15 · a Swiss's rounds; `paired` is the server's bookkeeping.
@@ -857,9 +863,32 @@ export function categoryLabel(c: Category | null | undefined, sport?: string | n
   return parts.length ? parts.join(' · ') : null;
 }
 
+/** `dobPrivate`: the player's date of birth isn't shown on their profile (SEC-W-3: an age refusal names no rule). */
 export type CategoryPlayer = { name: string; gender?: string | null; dob?: string | null; rating?: number | null;
   /** BG-F1: which rating `rating` is, named beside it in a band's refusal ("rapid"); left out, the words are as before. */
-  ratingAt?: string | null };
+  ratingAt?: string | null; dobPrivate?: boolean };
+
+/**
+ * Phase 5 security SEC-W-3 (S-5, Dipak 12 Dec 2026): who may play by age, birth date or gender. These parts of a
+ * category lock once an entry exists (or an organiser's check has run them against a private date of birth), so an
+ * organiser can't move the limit a day at a time and read a stranger's birth date from yes / no.
+ */
+export const ELIGIBILITY_KEYS = ['gender', 'underAge', 'minAge', 'ageBasis', 'bornFrom', 'bornTo', 'pairAgeMin'] as const;
+export function eligibilityChanged(before: Category | null | undefined, after: Category | null | undefined): boolean {
+  const b = storedCategory((before ?? null) as Record<string, unknown> | null) ?? {};
+  const a = storedCategory((after ?? null) as Record<string, unknown> | null) ?? {};
+  return ELIGIBILITY_KEYS.some((k) => ((b as Record<string, unknown>)[k] ?? null) !== ((a as Record<string, unknown>)[k] ?? null));
+}
+/** The category has an age or birth-date limit (what a private date of birth is checked against). */
+export function hasAgeRule(c: Category | null | undefined): boolean {
+  return !!c && (c.underAge != null || c.minAge != null || !!c.bornFrom || !!c.bornTo || c.pairAgeMin != null);
+}
+export const ELIGIBILITY_LOCKED = {
+  error: 'Players have entered (or been checked against it), so who can play — age, birth dates and gender — can’t change now. Make a new event for a different age group.',
+  code: 'ELIGIBILITY_LOCKED',
+} as const;
+/** SEC-W-3: an age refusal for a player whose date of birth is private names no rule. */
+export const doesntMeetRules = (name: string) => `${name} doesn’t meet this event’s rules.`;
 
 /** Full years on `on` (a date), from a 'YYYY-MM-DD' birth date. */
 export function ageOn(dob: string, on: Date): number | null {
@@ -926,8 +955,8 @@ export function categoryProblem(c: Category | null | undefined, players: Categor
       if (!dob) return `${poss(p.name)} profile doesn’t list their date of birth, and this event has an age limit. Add it to the profile first.`;
       // Q15 (Dipak, 21 Nov 2026, N-R3B-1): the organiser sees the player's name only — never their
       // birth date (it may be private) or their age; the event's own limit is named instead.
-      if (c.bornFrom && dob < c.bornFrom) return `This event is for players born on or after ${dateWords(c.bornFrom)}, and ${p.name} is over the age limit.`;
-      if (c.bornTo && dob > c.bornTo) return `This event is for players born on or before ${dateWords(c.bornTo)}, and ${p.name} is under the age limit.`;
+      if (c.bornFrom && dob < c.bornFrom) return p.dobPrivate ? doesntMeetRules(p.name) : `This event is for players born on or after ${dateWords(c.bornFrom)}, and ${p.name} is over the age limit.`;
+      if (c.bornTo && dob > c.bornTo) return p.dobPrivate ? doesntMeetRules(p.name) : `This event is for players born on or before ${dateWords(c.bornTo)}, and ${p.name} is under the age limit.`;
     }
     if ((c.underAge != null && !c.bornFrom) || (c.minAge != null && !c.bornTo)) {
       // 7.11: by birth year, the age a player turns in the start date's year.
@@ -938,10 +967,12 @@ export function categoryProblem(c: Category | null | undefined, players: Categor
       // N-R7-S123: the start date in day-month-year, as the born-on-or-after refusal names its dates.
       const onWords = dateWords(on.toISOString().slice(0, 10));
       if (c.underAge != null && !c.bornFrom && age >= c.underAge) {
+        if (p.dobPrivate) return doesntMeetRules(p.name);
         return byYear ? `This is an under-${c.underAge} event by birth year (born ${year - c.underAge + 1} or later), and ${p.name} is over the age limit.`
           : `This is an under-${c.underAge} event (age on the start date, ${onWords}), and ${p.name} is over the age limit.`;
       }
       if (c.minAge != null && !c.bornTo && age < c.minAge) {
+        if (p.dobPrivate) return doesntMeetRules(p.name);
         return byYear ? `This event is for ${c.minAge} and over by birth year (born ${year - c.minAge} or earlier), and ${p.name} is under the age limit.`
           : `This event is for ${c.minAge} and over (age on the start date, ${onWords}), and ${p.name} is under the age limit.`;
       }
@@ -966,6 +997,7 @@ export function categoryProblem(c: Category | null | undefined, players: Categor
     const missing = players.find((_, i) => ages[i] == null);
     if (missing) return `${poss(missing.name)} profile doesn’t list their date of birth, and this event is for pairs ${c.pairAgeMin}+ combined. Add it to the profile first.`;
     const sum = (ages[0] as number) + (ages[1] as number);
+    if (sum < c.pairAgeMin && players.some((p) => p.dobPrivate)) return `${players[0]!.name} and ${players[1]!.name} don’t meet this event’s rules.`;
     if (sum < c.pairAgeMin) return `This event is for pairs ${c.pairAgeMin}+ combined${byYear ? ' (by birth year)' : ''}, and ${players[0]!.name} and ${players[1]!.name} are under it together.`; // Q15: no ages
   }
   return null;

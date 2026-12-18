@@ -1,5 +1,5 @@
 import { eventsAsStood } from '../utils/correctionMask'; // audit D3 v2
-import { reauthMethods } from '../utils/reauth';
+import { reauthMethods, reauthRefusal } from '../utils/reauth';
 import { dobChangeRefusal, enforced as parentApprovalEnforced, forgetConsent, limitedAmong } from '../utils/parentalConsent';
 import { ballBowled } from '../utils/tournamentLeaders'; // P2C-28
 import { inBackground } from '../utils/background';
@@ -820,6 +820,19 @@ export async function updateMe(req: Request, res: Response) {
       });
     }
     patch.email = email;
+  }
+  if ('email' in patch) {
+    // Phase 5 security SEC-W-11 (S-25, Dipak 12 Dec 2026): the sign-in email changed with a token alone. A new
+    // (or cleared) address now asks "Confirm it's you" first — the same check as Change phone (password, or a code
+    // to the current number). Sending the address the account already has (Edit profile saves the whole form) asks
+    // nothing.
+    const next = patch.email === null || patch.email === '' ? null : String(patch.email); // checked and lower-cased above
+    const { data: cur } = await supabase.from('users').select('email').eq('id', userId).maybeSingle();
+    const was = (cur as { email?: string | null } | null)?.email ? String((cur as { email: string }).email).trim().toLowerCase() : null;
+    if (next !== was) {
+      const re = await reauthRefusal(req, userId);
+      if (re) return res.status(re.status).json(re.body);
+    }
   }
 
   // SC-96: validate profile photo + link are well-formed URLs (was arbitrary text).

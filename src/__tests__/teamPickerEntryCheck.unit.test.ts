@@ -31,6 +31,8 @@ jest.mock('../utils/tournamentAuth', () => ({
   isTournamentOrganiser: jest.fn(async () => mockOrganiser),
   logAdminAction: jest.fn(),
 }));
+// SEC-W-8: the organiser here runs the teams they add (a stranger's team is an entry invitation — p5secW8InvitesNotForced)
+jest.mock('../utils/teamAuth', () => ({ ...jest.requireActual('../utils/teamAuth'), isTeamManager: jest.fn(async () => true) }));
 const mockDisbanded = new Set<string>();
 jest.mock('../utils/teamVisibility', () => ({ ...jest.requireActual('../utils/teamVisibility'), isTeamDisbanded: jest.fn(async (id: string) => mockDisbanded.has(id)) }));
 jest.mock('../utils/tournamentChat', () => ({ syncTournamentChatMembers: jest.fn(async () => undefined), syncAfterSuccess: jest.fn(), canOpenTournamentChat: jest.fn(async () => false) }));
@@ -87,7 +89,7 @@ beforeEach(() => {
     }
     if (q[0] === 'from:team_members' && ins('team_id')) return { data: ins('team_id')!.flatMap((tid) => (roster[tid] ?? ['u-' + tid]).map((u) => ({ team_id: tid, user_id: u }))) };
     if (q[0] === 'from:team_members') { const tid = arg(q, 'eq')?.[1]; return { data: (roster[tid] ?? ['u-' + tid]).map((u) => ({ user_id: u })) }; }
-    if (q[0] === 'from:users') return { data: (arg(q, 'in')[1] as string[]).map((u) => ({ id: u, name: u === 'uOld' ? 'Arjun' : 'Kid', dob: u === 'uOld' ? '2000-01-01' : '2010-01-01', gender: 'male' })) };
+    if (q[0] === 'from:users') return { data: (arg(q, 'in')[1] as string[]).map((u) => ({ id: u, name: u === 'uOld' ? 'Arjun' : 'Kid', dob: u === 'uOld' ? '2000-01-01' : '2010-01-01', gender: 'male', show_dob: true })) };
     if (q[0] === 'from:tournament_entries' && arg(q, 'select')?.[0] === 'team_id, status') return { data: [{ team_id: PENDING, status: 'pending' }, { team_id: REJECTED, status: 'rejected' }] };
     if (q[0] === 'from:tournament_entries' && has(q, 'neq:')) return { data: [] }; // directAddTeam's own overlap check
     if (q[0] === 'from:tournament_entries' && arg(q, 'select')?.[0] === 'team_id') return { data: Object.keys(enteredRoster).map((tid) => ({ team_id: tid })) };

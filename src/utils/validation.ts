@@ -156,7 +156,17 @@ export function isAllowedImageUrl(v: unknown): boolean {
     return false;
   }
   if (imageAllowlistHosts().includes(host)) return true;
+  // Phase 5 security SEC-W-7 (S-20, Dipak 12 Dec 2026): once R2_PUBLIC_BASE_URL names the live public host, only that
+  // exact host (and the account's own R2 endpoint) is ours — any other *.r2.dev bucket or *.googleusercontent.com
+  // address is someone else's. The wildcards stay only while it is unset (local / before the launch setting).
+  if (publicImageHost()) return false;
   return IMAGE_HOST_SUFFIXES.some((suf) => host.endsWith(suf));
+}
+/** The host of R2_PUBLIC_BASE_URL, or null when it is unset or not a URL. */
+function publicImageHost(): string | null {
+  const pub = process.env.R2_PUBLIC_BASE_URL || '';
+  if (!pub) return null;
+  try { return new URL(pub).host.toLowerCase() || null; } catch { return null; }
 }
 /** First image-url field whose (present) value isn't an allowed storage URL, or null. */
 export function firstDisallowedImageUrl(obj: Record<string, any>, keys: string[]): string | null {

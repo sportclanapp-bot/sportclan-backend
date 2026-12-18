@@ -14,7 +14,7 @@ import { parsePagination, pageMeta } from '../utils/pagination';
 import { isActiveMember, leaveChat, joinChat, softDeleteChat } from '../utils/chatMembership';
 import { pushChatMessage } from '../utils/chatPush';
 import { taggableBy } from '../utils/tagPrivacy';
-import { matchOfChat, MATCH_CHAT, MATCH_LEAVE } from '../utils/matchChat';
+import { matchOfChat, casualMatchOfChat, MATCH_CHAT, MATCH_LEAVE } from '../utils/matchChat';
 
 // ─── Phase 3 B09 · shared checks ─────────────────────────────────────────────
 /** The app's six reactions (ChatScreens) — nothing else is stored (B09-F10). */
@@ -423,7 +423,9 @@ export async function getChat(req: Request, res: Response) {
   const tournamentId = (chat as { is_group?: boolean }).is_group ? await tournamentOfChat(id) : null;
   // Q38: a match's chat says so too (its members follow the match; the app hides the hand controls).
   const matchId = (chat as { is_group?: boolean }).is_group && !tournamentId ? await matchOfChat(id) : null;
-  const full = { ...chat, participants: participants || [], tournament_id: tournamentId, match_id: matchId };
+  // SEC-W-9: a casual match's chat can be left (a tournament fixture's can't) — the app shows Leave on it
+  const matchCasual = matchId ? await casualMatchOfChat(id) : false;
+  const full = { ...chat, participants: participants || [], tournament_id: tournamentId, match_id: matchId, match_casual: matchCasual };
   return res.json({ data: full, chat: full });
 }
 
@@ -956,7 +958,10 @@ export async function leaveGroup(req: Request, res: Response) {
   // E-127 (Round 6): a tournament's chat holds exactly its organisers and players (D7), so the next
   // sync put a leaver straight back — leaving never stuck. It's refused instead; muting still works.
   if (await tournamentOfChat(id)) return res.status(409).json(TOURNAMENT_LEAVE);
-  if (await matchOfChat(id)) return res.status(409).json(MATCH_LEAVE); // Q38
+  // SEC-W-9 (Dipak 12 Dec 2026): a CASUAL match's chat can be left; the leave is marked as the person's own
+  // (removed_by = them) so the match's sync never puts them back. A tournament fixture's chat still can't (Q38).
+  const leavingCasualMatch = await casualMatchOfChat(id);
+  if (!leavingCasualMatch && (await matchOfChat(id))) return res.status(409).json(MATCH_LEAVE); // Q38
 
   // SC-301 (SC-243 sibling): if an ADMIN leaves, hand the group to an heir BEFORE
   // removing them — otherwise the group is left admin-less and becomes a
@@ -1002,7 +1007,8 @@ export async function leaveGroup(req: Request, res: Response) {
   }
 
   // 098: leaving is a soft leave (left_at), never a delete.
-  await leaveChat(id, [userId]);
+  if (leavingCasualMatch) await leaveChat(id, [userId], { removedBy: userId });
+  else await leaveChat(id, [userId]);
 
   // SC-301: if that was the LAST participant, the now-empty group is removed so
   // it can't linger as an undeletable orphan (deleteGroup requires a current

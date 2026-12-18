@@ -3,7 +3,8 @@ import { fakeDb } from './helpers/fakeSupabase';
 
 let db = fakeDb();
 jest.mock('../utils/supabase', () => ({ get supabase() { return db.client; } }));
-jest.mock('../utils/tournamentAuth', () => ({ ...jest.requireActual('../utils/tournamentAuth'), isTournamentOrganiser: jest.fn(async () => true), userIsAdmin: jest.fn(async () => false) }));
+// SEC-W-8: reassigning the organiser is for platform admins now — the admin here, so the deleted target is what refuses
+jest.mock('../utils/tournamentAuth', () => ({ ...jest.requireActual('../utils/tournamentAuth'), isTournamentOrganiser: jest.fn(async () => true), userIsAdmin: jest.fn(async () => true) }));
 jest.mock('../utils/notify', () => ({ notifyUser: jest.fn(), notifyUsers: jest.fn() }));
 jest.mock('../utils/tournamentChat', () => ({ syncTournamentChatMembers: jest.fn(), syncAfterSuccess: jest.fn(), canOpenTournamentChat: jest.fn() }));
 // eslint-disable-next-line import/first

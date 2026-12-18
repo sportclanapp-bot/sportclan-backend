@@ -1,3 +1,4 @@
+import { mayMessage, MESSAGE_WITHHELD } from '../utils/messagePrivacy'; // SEC-W-9
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
 import { sanitizeError } from '../utils/response';
@@ -90,10 +91,14 @@ export async function sendGift(req: Request, res: Response) {
   if (message != null && typeof message !== 'string') {
     return res.status(400).json({ error: 'The message must be text.' });
   }
-  const note = typeof message === 'string' && message.trim() ? message.trim() : null;
+  let note = typeof message === 'string' && message.trim() ? message.trim() : null;
   if (note && note.length > GIFT_MESSAGE_MAX) {
     return res.status(400).json({ error: `Keep the message under ${GIFT_MESSAGE_MAX} characters.` });
   }
+  // Phase 5 security SEC-W-9 (S-22): the note follows the receiver's "Who can message you"; the gift itself still goes.
+  const withheld = !!note && isUuid(receiverId) && !(await mayMessage(senderId, receiverId));
+  if (withheld) note = null;
+  const told = withheld ? { message_withheld: true, notice: MESSAGE_WITHHELD } : {};
 
   // SC-207: block gate — a blocked user must not be able to reach the blocker via
   // a gift (the last user→user channel missing this; mirrors the DM gate). Checked
@@ -184,7 +189,7 @@ export async function sendGift(req: Request, res: Response) {
     // SC-206: gift committed → notify receiver (fire-and-forget, post-transaction).
     notifyGiftReceived(receiverId, senderId, senderName, gift);
     void awardGiftBadge(senderId); // SC-316: sender's gift count moved → Gift Giver
-    return res.json({ success: true, giftTransaction: giftTx, remainingBalance: newBalance });
+    return res.json({ success: true, giftTransaction: giftTx, remainingBalance: newBalance, ...told });
   }
   if (rpc.error) return res.status(500).json({ error: sanitizeError(rpc.error) });
   const out = (rpc.data ?? {}) as { status?: string; gift?: any; new_balance?: number };
@@ -199,6 +204,7 @@ export async function sendGift(req: Request, res: Response) {
     void awardGiftBadge(senderId); // SC-316: sender's gift count moved → Gift Giver
   }
   return res.json({
+    ...told,
     success: true,
     giftTransaction: out.gift,
     remainingBalance: out.new_balance,

@@ -348,9 +348,10 @@ export async function getTeam(req: Request, res: Response) {
     // "Request to join" again (and 409) after a reopen.
     if (!viewerIsMember) {
       const { data: reqRow } = await supabase
-        .from('team_join_requests').select('status')
+        .from('team_join_requests').select('status, proposed_by')
         .eq('team_id', id).eq('user_id', userId).maybeSingle();
-      (team as { my_request?: 'pending' | null }).my_request = reqRow?.status === 'pending' ? 'pending' : null;
+      // SEC-W-1: an organiser's suggestion isn't the viewer's own request
+      (team as { my_request?: 'pending' | null }).my_request = reqRow?.status === 'pending' && !(reqRow as { proposed_by?: string | null }).proposed_by ? 'pending' : null;
     }
     return res.json({ team: stripJoinCode(team as any, viewerIsMember), members: members || [] });
   } catch (e) {
@@ -771,9 +772,15 @@ async function createJoinRequest(
 
   // One row per (team,user) — re-request flips the same row back to pending.
   const { data: prior } = await supabase
-    .from('team_join_requests').select('id, status, decided_at')
+    .from('team_join_requests').select('id, status, decided_at, proposed_by')
     .eq('team_id', teamId).eq('user_id', userId).maybeSingle();
   if (prior) {
+    // SEC-W-1: an organiser suggested this player; their own request now stands in its place (still pending)
+    if (prior.status === 'pending' && (prior as { proposed_by?: string | null }).proposed_by) {
+      const { error } = await supabase.from('team_join_requests').update({ proposed_by: null, requested_at: new Date().toISOString() }).eq('id', prior.id);
+      if (error) return { status: 500, body: { error: sanitizeError(error) } };
+      return { status: 200, body: { requested: true } };
+    }
     if (prior.status === 'pending') {
       return { status: 409, body: { error: 'You already have a pending request to join this team.' } };
     }
@@ -1064,7 +1071,7 @@ export async function listJoinRequests(req: Request, res: Response) {
       isTeamManager(id, userId),
       pagedRead(() => excludeDeletedEmbed(supabase
         .from('team_join_requests')
-        .select('id, user_id, status, requested_at, user:user_id!inner (id, name, username, profile_picture_url)')
+        .select('id, user_id, status, requested_at, proposed_by, proposer:proposed_by (id, name, username), user:user_id!inner (id, name, username, profile_picture_url)') // SEC-W-1: who suggested it
         .eq('team_id', id)
         .eq('status', 'pending')
         .order('requested_at', { ascending: true }), 'user')),

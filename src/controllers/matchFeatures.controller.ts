@@ -1,3 +1,5 @@
+import { syncMatchChatMembers } from '../utils/matchChat'; // SEC-W-9
+import { syncAfterSuccess } from '../utils/tournamentChat';
 import { correctionEditor } from '../utils/correctionMask'; // audit D3 v2
 import { inBackground } from '../utils/background';
 import { hubRefusal } from '../utils/hubReadOnly';
@@ -364,6 +366,8 @@ export async function getMatchAvailability(req: Request, res: Response) {
 }
 
 export async function setMatchAvailability(req: Request, res: Response) {
+  // SEC-W-9: answering "In" is accepting the match — its chat follows (syncMatchChatMembers adds the consented)
+  if (req.params?.id) syncAfterSuccess(res, () => syncMatchChatMembers(String(req.params.id)));
   const userId = req.userId;
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
   try {

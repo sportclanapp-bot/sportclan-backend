@@ -82,10 +82,10 @@ beforeEach(() => {
 });
 
 describe('K2-28 · image URLs must point at our own storage (SC-146/147)', () => {
-  it('K2-28 (8aabcd8): the allowlist — https + our R2 public host / *.r2.dev / *.googleusercontent.com only', () => {
+  it('K2-28 (8aabcd8): the allowlist — https + our R2 public host only (SEC-W-7: no wildcards once it is set)', () => {
     expect(isAllowedImageUrl('https://media.sportclan.test/u/a.jpg')).toBe(true);
-    expect(isAllowedImageUrl('https://pub-123.r2.dev/a.jpg')).toBe(true);
-    expect(isAllowedImageUrl('https://lh3.googleusercontent.com/a')).toBe(true);
+    expect(isAllowedImageUrl('https://pub-123.r2.dev/a.jpg')).toBe(false);
+    expect(isAllowedImageUrl('https://lh3.googleusercontent.com/a')).toBe(false);
     for (const bad of [EVIL, 'http://media.sportclan.test/a.jpg', 'javascript:alert(1)', 'data:image/png;base64,AAAA', 'not a url', `https://media.sportclan.test/${'a'.repeat(2500)}`]) {
       expect(isAllowedImageUrl(bad)).toBe(false);
     }

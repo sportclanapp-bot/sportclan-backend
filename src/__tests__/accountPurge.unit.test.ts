@@ -133,8 +133,11 @@ describe('it is actually called', () => {
   });
 
   it('a failure is logged, never thrown into the boot path', () => {
-    // Phase 5 (12 Dec 2026): jobFailed logs '[purge-accounts] failed' and alerts (utils/alerts).
-    expect(index).toContain("jobFailed('purge-accounts', e);");
+    // Phase 5 monitoring (cf8720be): the catch hands the error to jobFailed, which writes the same
+    // "[purge-accounts] failed" line and sends an alert — it never rethrows.
+    expect(index).toMatch(/catch \(e\) \{\s*jobFailed\('purge-accounts', e\)/);
+    const alerts = fs.readFileSync(path.join(__dirname, '..', 'utils', 'alerts.ts'), 'utf8');
+    expect(alerts).toMatch(/console\.warn\(`\[\$\{name\}\] failed`/);
   });
 });
 

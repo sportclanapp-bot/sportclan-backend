@@ -45,6 +45,8 @@ beforeEach(() => {
       return { data: [] };
     }
     if (q[0] === 'from:parental_consents') return { data: [] };
+    // SEC-W-2: the organiser follows everyone here, so the preview may name them
+    if (q[0] === 'from:follow_relationships') return { data: Object.keys(phoneOf).map((id) => ({ following_id: id, follower_id: id })) };
     return { data: [] };
   };
 });
@@ -57,13 +59,13 @@ const preview = async (as: string) => {
   return new Map((r.body.lines as Array<{ player?: { id: string }; status: string }>).map((l) => [l.player?.id, l.status]));
 };
 
-test('an organiser who does not run the team: only the plain player can be added', async () => {
+test('an organiser who does not run the team: only the plain player can even be asked for', async () => {
   const s = await preview(ORGANISER);
   expect(s.get(ORGANISER)).toBe('error');
   expect(s.get(BANNED)).toBe('error');
   expect(s.get(BLOCKER)).toBe('error');
   expect(s.get(MINOR)).toBe('error');
-  expect(s.get(PLAIN)).toBe('add');
+  expect(s.get(PLAIN)).toBe('request'); // SEC-W-1: a request the captain approves, not an add
 });
 
 test('the captain may add the organiser and put back a removed player; blocks and minors still refused', async () => {

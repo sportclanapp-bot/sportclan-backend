@@ -55,7 +55,8 @@ describe('V069 · who can tag you', () => {
   });
   it('post and chat mentions both go through it', () => {
     expect(code('controllers/community.controller.ts')).toMatch(/const taggable = await taggableBy\(userId, mentionIds\);/);
-    expect(code('controllers/messages.controller.ts')).toMatch(/await taggableBy\(userId, \(mentioned \?\? \[\]\)\.map/);
+    // integration/next: the mentioned users are a paged read (selectAllIn: an array, never null) — the same call on it
+    expect(code('controllers/messages.controller.ts')).toMatch(/await taggableBy\(userId, mentioned\.map\(\(u\) => u\.id\)\)/);
   });
 });
 

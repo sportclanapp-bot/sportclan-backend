@@ -63,7 +63,9 @@ describe('audit #23–#25: deletes are archived, reads skip them', () => {
 });
 
 describe('every delete in the code is on an archived table, or a credential / lock', () => {
-  const EXEMPT = new Set(['otp_codes', 'refresh_tokens', 'push_tokens', 'notification_sends', 'VAR:table']);
+  // dob_change_requests (integration/next, p5-sec3 re-audit round 7 N2, utils/dobTraces): a deleted account's birth-date requests are
+  // ERASED — archiving them whole in deleted_records would keep the very dates the erasure removes
+  const EXEMPT = new Set(['otp_codes', 'refresh_tokens', 'push_tokens', 'notification_sends', 'VAR:table', 'dob_change_requests']);
   const mig = MIG;
   const files: string[] = [];
   const walk = (d: string) => { for (const f of fs.readdirSync(d)) { const p = path.join(d, f); if (fs.statSync(p).isDirectory()) { if (f !== '__tests__') walk(p); } else if (p.endsWith('.ts')) files.push(p); } };

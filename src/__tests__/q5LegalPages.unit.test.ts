@@ -1,7 +1,7 @@
 /**
  * Q5 (Dipak, 21 Nov 2026, F011) · the privacy policy and the "delete my account" pages stay on
  * the backend's own pages, worded like the current app: no payments, no premium, and the
- * Pvt Ltd company details a clearly marked placeholder.
+ * Pvt Ltd company details (a placeholder until 18 Dec 2026; now filled — companyDetails.unit.test.ts).
  */
 import fs from 'fs';
 import path from 'path';
@@ -17,13 +17,14 @@ it.each(Object.entries(pages))('%s: no premium, subscription or paid plan is off
   const t = text(h);
   expect(t).not.toMatch(/premium|razorpay|subscri(be|ption)|per month|₹|upgrade|buy coins|coin pack|5 posts/i);
 });
-it.each(Object.entries(pages))('%s: ends with the company details, clearly marked as a placeholder', (_n, h) => {
-  expect(COMPANY_DETAILS_PLACEHOLDER).toBe(true);
+it.each(Object.entries(pages))('%s: ends with the company details — name, CIN, email; no placeholder (18 Dec 2026)', (_n, h) => {
+  expect(COMPANY_DETAILS_PLACEHOLDER).toBe(false);
   expect(h).toContain('<h2>Who runs SportClan</h2>');
-  expect(h).toContain('class="company placeholder"');
-  expect(h).toMatch(/\[PLACEHOLDER — company not registered yet\] SportClan _+ Private Limited/);
-  expect(h).toMatch(/\[PLACEHOLDER\] CIN: _+/);
-  expect(h).toContain('These company details are a placeholder and will be filled in once the company is registered.');
+  expect(h).toContain('<div class="company">');
+  expect(text(h)).not.toMatch(/placeholder|_{4,}/i);
+  expect(h).toContain('<p>SportClan is owned and operated by NEXCLAN TECHNOLOGIES PRIVATE LIMITED.</p>');
+  expect(h).toContain('<p>CIN: U62011MR2026PTC483889</p>');
+  expect(h).toContain('<p>Contact email: sportclanapp@gmail.com</p>');
 });
 it('privacy: says there are no payments, and links the deletion page', () => {
   expect(text(pages.privacy)).toContain('There are no payments: coins can’t be bought and have no cash value.');

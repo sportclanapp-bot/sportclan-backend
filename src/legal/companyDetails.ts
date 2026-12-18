@@ -1,16 +1,30 @@
 /**
- * Q5 (Dipak, 21 Nov 2026) · who runs SportClan, for the public web pages (privacy policy, terms,
- * delete my account). The company is not registered yet, so its details are a CLEARLY MARKED
- * placeholder on every page until Dipak fills them in (name, CIN, registered address, contact).
- * When the details are known: set COMPANY_DETAILS_PLACEHOLDER to false and fill in the lines.
+ * Who runs SportClan (Dipak, 18 Dec 2026 · company incorporated 17 Dec 2026). ONE place for the
+ * company's name, CIN and contact email, read by the privacy policy, the terms, the web pages
+ * (privacy, terms, delete my account) and, in the app, Settings / About / Help.
+ *
+ * This file is byte-identical in the app, the server and the website (src/legal/companyDetails.ts);
+ * the app's companyDetails test fails if the app's and the server's copies differ, and the
+ * website's `npm run check:legal` if the site's copy is out of date. Edit all three, or none.
+ *
+ * Rules (Dipak, 18 Dec 2026):
+ *  - the registered office ADDRESS is NOT here on purpose: it appears only in the privacy
+ *    policy and the terms (privacyPolicy.ts, termsOfService.ts) — never in a footer, the
+ *    delete-account page, or the app's About / Help / Settings screens;
+ *  - no phone number anywhere; never the company's tax numbers (permanent account number, tax deduction account number).
  */
-export const COMPANY_DETAILS_PLACEHOLDER = true;
+export const COMPANY_DETAILS_PLACEHOLDER = false;
 
+export const COMPANY_NAME = 'NEXCLAN TECHNOLOGIES PRIVATE LIMITED';
+export const COMPANY_CIN = 'U62011MR2026PTC483889';
+/** The contact and Grievance Officer email (confirmed by Dipak, 18 Dec 2026). */
+export const CONTACT_EMAIL = 'sportclanapp@gmail.com';
+
+/** The "Who runs SportClan" lines: name, CIN, email — never the address. */
 export const COMPANY_LINES: string[] = [
-  '[PLACEHOLDER — company not registered yet] SportClan ____________ Private Limited',
-  '[PLACEHOLDER] CIN: ____________',
-  '[PLACEHOLDER] Registered office: ____________, India',
-  '[PLACEHOLDER] Contact email: ____________ (until then, use Settings → Send feedback in the app)',
+  `SportClan is owned and operated by ${COMPANY_NAME}.`,
+  `CIN: ${COMPANY_CIN}`,
+  `Contact email: ${CONTACT_EMAIL}`,
 ];
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');

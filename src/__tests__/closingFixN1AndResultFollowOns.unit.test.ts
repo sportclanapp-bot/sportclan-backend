@@ -119,6 +119,15 @@ describe('N1 · the key of the warning shown', () => {
     expect([!!tm().voided_at, tm().replaced_by]).toEqual([true, null]);
     expect(Qrow().closed_at).toBeNull();
   });
+  // Closing re-check RN1-f (checker's probe closingRecheckN1Replay, adopted unchanged): the Replay's VOID step takes the key too.
+  test('a question’s Replay with a key from before round 3 was paired → asked again at the void: nothing voided, the question open', async () => {
+    ask();
+    const { body } = await call(getCorrectionImpact, { id: M });
+    round3();
+    const r = await call(decideQuestion, { id: M }, { decision: 'replay', later_rounds_ok: true, later_rounds_key: body.key });
+    expect([r.statusCode, r.body.code, r.body.at]).toEqual([409, 'LATER_ROUNDS_PAIRED', 'void']);
+    expect([tm().voided_at, tm().replaced_by, Qrow().closed_at]).toEqual([null, null, null]);
+  });
 });
 
 /* ---- a knockout: the result's follow-ons ---- */

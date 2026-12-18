@@ -8,6 +8,7 @@
 import { fakeDb } from './helpers/fakeSupabase';
 
 let failMembers = false;
+let failOwnEntries = false;
 let db = fakeDb();
 jest.mock('../utils/supabase', () => ({ get supabase() { return db.client; } }));
 jest.mock('../utils/notify', () => ({ notifyUsers: jest.fn(async () => undefined) }));
@@ -21,6 +22,7 @@ const teamId = (i: number) => `team-${String(i).padStart(4, '0')}`;
 // 110 entered teams × 11 players; the captain we paste (phone 9876500109) plays for the LAST team (member row 1,200+)
 const seed = () => {
   failMembers = false;
+  failOwnEntries = false;
   const members = Array.from({ length: 110 }, (_, t) => Array.from({ length: 11 }, (_, k) => ({ id: `tm${String(t * 11 + k).padStart(6, '0')}`, team_id: teamId(t), user_id: `u${t}-${k}`, role: k === 0 ? 'captain' : 'player' }))).flat();
   db = fakeDb({
     tournaments: [{ id: T, name: 'Big Cup', sport_id: 'fb', entry_code: 'CUP1', created_by: 'org' }],
@@ -31,7 +33,10 @@ const seed = () => {
     team_members: members,
     teams: [{ id: TEAM_NEW, name: 'Pasted XI', join_code: 'J1', deleted_at: null }],
     users: [{ id: 'u109-5', name: 'Late Member', phone: '+919876500109', deleted_at: null }, { id: 'free', name: 'Free Agent', phone: '+919876500200', deleted_at: null }],
-  }, { maxRows: 1000, unordered: true /* round 2 (T3): pages read with no order skip or repeat rows */, fail: (t, op, q) => (failMembers && t === 'team_members' && op === 'select' && q.ins.includes('team_id') ? { message: 'boom' } : null) });
+    // integration/next (board + p5-sec2 SEC-W-2): the organiser follows the people pasted, so the lines may name them and say why
+    // (an account the caller doesn't know reads only the neutral CANT_ADD line — p5secW2BulkLookupMasked covers that side)
+    follow_relationships: [{ follower_id: 'org', following_id: 'u109-5' }, { follower_id: 'org', following_id: 'free' }],
+  }, { maxRows: 1000, unordered: true /* round 2 (T3): pages read with no order skip or repeat rows */, fail: (t, op, q) => ((failMembers && t === 'team_members' && op === 'select' && q.ins.includes('team_id')) || (failOwnEntries && t === 'tournament_entries' && op === 'select' && q.cols === 'tournament_id') ? { message: 'boom' } : null) });
 };
 const call = async (fn: (req: any, res: any) => Promise<unknown>, params: Record<string, string>, body: Record<string, unknown>) => {
   const out: { status: number; body: any } = { status: 200, body: null };
@@ -61,7 +66,8 @@ test('paste players into a team: a player of another entered team past the first
   const out = await call(bulkPlayers, { id: TEAM_NEW }, { text: 'Late Member, 9876500109\nFree Agent, 9876500200' });
   expect(out.status).toBe(200);
   expect(out.body.lines[0]).toMatchObject({ status: 'error', error: 'Plays for Team 109 in the same tournament.' });
-  expect(out.body.lines[1].status).toBe('add');
+  // integration/next (board + p5-sec S-2): the organiser isn't the team's captain, so a free player's line is a request to the captain
+  expect(out.body.lines[1].status).toBe('request');
 });
 
 // Board audit round 2 (T3, the closing audit's OC-5): the members are read page by page in a FIXED order — read with no order
@@ -69,7 +75,7 @@ test('paste players into a team: a player of another entered team past the first
 // 110 entered teams' captains, pasted, is found — not just one that happens to land on a page.
 test('paste the 110 captains of the entered teams: every line says where they already play (no member row lost between pages)', async () => {
   seed();
-  for (let t = 0; t < 110; t++) db.t('users').push({ id: `u${t}-0`, name: `Captain ${t}`, phone: `+9198770${String(t).padStart(5, '0')}`, deleted_at: null });
+  for (let t = 0; t < 110; t++) { db.t('users').push({ id: `u${t}-0`, name: `Captain ${t}`, phone: `+9198770${String(t).padStart(5, '0')}`, deleted_at: null }); db.t('follow_relationships').push({ follower_id: 'org', following_id: `u${t}-0` }); }
   const text = Array.from({ length: 110 }, (_, t) => `New ${t}, , 98770${String(t).padStart(5, '0')}`).join('\n');
   const out = await call(bulkTeams, { id: T }, { text });
   expect(out.status).toBe(200);
@@ -82,10 +88,24 @@ test('paste the 110 captains of the entered teams: every line says where they al
 test('paste players: the 110 captains of the other entered teams are each refused by name', async () => {
   seed();
   db.t('tournament_entries').push({ id: 'e-mine', tournament_id: T, team_id: TEAM_NEW, status: 'approved', team: { name: 'Pasted XI' } });
-  for (let t = 0; t < 110; t++) db.t('users').push({ id: `u${t}-0`, name: `Captain ${t}`, phone: `+9198770${String(t).padStart(5, '0')}`, deleted_at: null });
+  for (let t = 0; t < 110; t++) { db.t('users').push({ id: `u${t}-0`, name: `Captain ${t}`, phone: `+9198770${String(t).padStart(5, '0')}`, deleted_at: null }); db.t('follow_relationships').push({ follower_id: 'org', following_id: `u${t}-0` }); }
   const text = Array.from({ length: 110 }, (_, t) => `Captain ${t}, 98770${String(t).padStart(5, '0')}`).join('\n');
   const out = await call(bulkPlayers, { id: TEAM_NEW }, { text });
   expect(out.status).toBe(200);
   const missed = (out.body.lines as Array<{ error?: string }>).map((l, t) => (l.error === `Plays for Team ${t} in the same tournament.` ? null : t)).filter((x) => x != null);
   expect(missed).toEqual([]);
+});
+
+// integration/next (board + p5-sec merged, 18 Dec 2026): bulkPlayers' read of the team's OWN entries (which tournaments an
+// organiser may add players through) is strict — a failed read is an error (500), never "in no tournament" (a 403 to the
+// organiser, or a skipped same-tournament check). The merge kept it next to p5-sec's manager flag; no test read it before.
+test('paste players: the team\u2019s own entries read fails: an error, never "in no tournament"', async () => {
+  seed();
+  db.t('tournament_entries').push({ id: 'e-mine', tournament_id: T, team_id: TEAM_NEW, status: 'approved', team: { name: 'Pasted XI' } });
+  failOwnEntries = true;
+  const out = await call(bulkPlayers, { id: TEAM_NEW }, { text: 'Free Agent, 9876500200' });
+  expect(out.status).toBe(500);
+  failOwnEntries = false;
+  const ok = await call(bulkPlayers, { id: TEAM_NEW }, { text: 'Free Agent, 9876500200' });
+  expect(ok.status).toBe(200); // control: the same paste with the read working
 });

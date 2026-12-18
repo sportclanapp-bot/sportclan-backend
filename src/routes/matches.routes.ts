@@ -60,6 +60,7 @@ import {
   reduceOvers, editMatchEvent, deleteMatchEvent, upsertInningsStats, getScoringEditLog,
 } from '../controllers/matchFeatures.controller';
 import { authenticateToken } from '../middleware/auth.middleware';
+import { refuseLimitedMinor } from '../utils/parentalConsent'; // PD-5
 import { hideOfficialReport } from '../middleware/hideOfficialReport.middleware';
 
 const router = Router();
@@ -142,10 +143,10 @@ router.put('/:id/report', authenticateToken, setOfficialReport);
 router.post('/:id/call', authenticateToken, callToCourt);
 router.post('/:id/uncall', authenticateToken, uncallMatch);
 router.post('/:id/complete', authenticateToken, completeMatch);
-router.post('/:id/join', authenticateToken, joinOpenMatch);
+router.post('/:id/join', authenticateToken, refuseLimitedMinor, joinOpenMatch);
 router.post('/:id/leave', authenticateToken, leaveMatch);
 // SC-279: match join request/approve (approval-policy matches). Creator approves.
-router.post('/:id/join-requests', authenticateToken, requestToJoinMatch);
+router.post('/:id/join-requests', authenticateToken, refuseLimitedMinor, requestToJoinMatch);
 router.get('/:id/join-requests', authenticateToken, listMatchJoinRequests);
 router.delete('/:id/join-requests/me', authenticateToken, withdrawMatchJoinRequest);
 router.patch('/:id/join-requests/:userId', authenticateToken, decideMatchJoinRequest);

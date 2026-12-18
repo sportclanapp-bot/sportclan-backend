@@ -10,6 +10,7 @@ import { limitReply } from './utils/limitReply';
 // initialised further down would miss.
 import { canonicalisePhone } from './utils/phone';
 import { initSentry, installProcessHandlers } from './utils/sentry';
+import { countServerErrors, jobFailed } from './utils/alerts';
 initSentry();
 installProcessHandlers();
 
@@ -42,6 +43,7 @@ import availabilityRoutes from './routes/availability.routes';
 import giftsRoutes from './routes/gifts.routes';
 import transactionsRoutes from './routes/transactions.routes';
 import accountRoutes from './routes/account.routes';
+import parentalRoutes from './routes/parental.routes';
 import badgesRoutes from './routes/badges.routes';
 import challengesRoutes from './routes/challenges.routes';
 import seasonsRoutes from './routes/seasons.routes';
@@ -104,6 +106,8 @@ app.use(express.static(path.join(__dirname, '..', 'public')));
 // 10MB)". 14mb covers base64 of a full 10MB image (13.34MB) so the controller is
 // what actually enforces the limit, with the message the user should see.
 // Per-request db timing on Server-Timing — first, so the whole request is inside it.
+// Phase 5 monitoring: every 5xx answer is counted for the burst alert (a no-op without ALERT_WEBHOOK_URL).
+app.use(countServerErrors);
 app.use(dbTimingMiddleware);
 // Audit #18 (11 Oct 2026): 14mb was the limit on EVERY route, sign-in included,
 // so anyone could make the server parse 14mb bodies for nothing. Now: 14mb only
@@ -306,6 +310,7 @@ app.use('/availability', availabilityRoutes);
 app.use('/gifts', cacheFor(3600), giftsRoutes);         // 1h
 app.use('/transactions', transactionsRoutes);
 app.use('/account', accountRoutes);
+app.use('/parental', parentalRoutes); // PD-5 parent approval
 app.use('/badges', badgesRoutes);
 app.use('/challenges', challengesRoutes);
 app.use('/seasons', seasonsRoutes);
@@ -362,7 +367,7 @@ app.listen(PORT, () => {
       const { published } = await runPublishScheduledPosts();
       if (published > 0) console.log(`[publish-scheduled-posts] published ${published}`); // eslint-disable-line no-console
     } catch (e) {
-      console.warn('[publish-scheduled-posts] failed', e instanceof Error ? e.message : e); // eslint-disable-line no-console
+      jobFailed('publish-scheduled-posts', e); // Phase 5: logs and alerts
     }
   };
   void runPublish();
@@ -378,7 +383,7 @@ app.listen(PORT, () => {
       const { sent } = await runMatchReminderSweep();
       if (sent > 0) console.log(`[match-reminder] sent ${sent}`); // eslint-disable-line no-console
     } catch (e) {
-      console.warn('[match-reminder] failed', e instanceof Error ? e.message : e); // eslint-disable-line no-console
+      jobFailed('match-reminder', e); // Phase 5: logs and alerts
     }
   };
   void runReminders();
@@ -397,13 +402,13 @@ app.listen(PORT, () => {
       const { abandoned, completed } = await sweepStaleLiveMatches();
       if (abandoned || completed) console.log(`[sweep-stale-live] abandoned ${abandoned}, ended with their result ${completed}`); // eslint-disable-line no-console
     } catch (e) {
-      console.warn('[sweep-stale-live] failed', e instanceof Error ? e.message : e); // eslint-disable-line no-console
+      jobFailed('sweep-stale-live', e); // Phase 5: logs and alerts
     }
     try {
       const { abandoned } = await sweepUnplayedScheduledMatches();
       if (abandoned) console.log(`[sweep-unplayed] abandoned ${abandoned}`); // eslint-disable-line no-console
     } catch (e) {
-      console.warn('[sweep-unplayed] failed', e instanceof Error ? e.message : e); // eslint-disable-line no-console
+      jobFailed('sweep-unplayed', e); // Phase 5: logs and alerts
     }
     // F-52: generating the draw no longer flips a tournament to LIVE a week
     // before it starts, so something has to start it on the day. This is it.
@@ -411,7 +416,7 @@ app.listen(PORT, () => {
       const { started } = await sweepTournamentsDue();
       if (started) console.log(`[sweep-tournaments] started ${started}`); // eslint-disable-line no-console
     } catch (e) {
-      console.warn('[sweep-tournaments] failed', e instanceof Error ? e.message : e); // eslint-disable-line no-console
+      jobFailed('sweep-tournaments', e); // Phase 5: logs and alerts
     }
     // Board audit round 2: a draw whose claim was put back after its games failed to save is drawn again here.
     try {
@@ -442,7 +447,7 @@ app.listen(PORT, () => {
       const { purged } = await purgeExpiredAccountsCore();
       if (purged) console.log(`[purge-accounts] scrubbed ${purged}`); // eslint-disable-line no-console
     } catch (e) {
-      console.warn('[purge-accounts] failed', e instanceof Error ? e.message : e); // eslint-disable-line no-console
+      jobFailed('purge-accounts', e); // Phase 5: logs and alerts
     }
   };
   void runAccountPurge();
@@ -454,7 +459,7 @@ app.listen(PORT, () => {
       const { switchedOff } = await sweepAvailabilityAutoOff();
       if (switchedOff) console.log(`[availability] switched off ${switchedOff} away 30 days`); // eslint-disable-line no-console
     } catch (e) {
-      console.warn('[availability] failed', e instanceof Error ? e.message : e); // eslint-disable-line no-console
+      jobFailed('availability', e); // Phase 5: logs and alerts
     }
   };
   void runAvailability();
@@ -471,7 +476,7 @@ app.listen(PORT, () => {
       const { checked, removed } = await checkPushReceipts();
       if (checked) console.log(`[push-receipts] checked ${checked}, removed ${removed}`); // eslint-disable-line no-console
     } catch (e) {
-      console.warn('[push-receipts] failed', e instanceof Error ? e.message : e); // eslint-disable-line no-console
+      jobFailed('push-receipts', e); // Phase 5: logs and alerts
     }
   };
   setInterval(runPushReceipts, 60 * 60 * 1000).unref();
@@ -500,12 +505,12 @@ app.listen(PORT, () => {
     if (lastDailyRun === istDate) return;    // already ran today in this process
     lastDailyRun = istDate;
     try { const { sent } = await runSmartMatchNotifications(); if (sent) console.log(`[smart-match] sent ${sent}`); } // eslint-disable-line no-console
-    catch (e) { console.warn('[smart-match] failed', e instanceof Error ? e.message : e); } // eslint-disable-line no-console
+    catch (e) { jobFailed('smart-match', e); } // Phase 5: logs and alerts
     try { const { sent } = await runReEngagement(); if (sent) console.log(`[reengagement] sent ${sent}`); } // eslint-disable-line no-console
-    catch (e) { console.warn('[reengagement] failed', e instanceof Error ? e.message : e); } // eslint-disable-line no-console
+    catch (e) { jobFailed('reengagement', e); } // Phase 5: logs and alerts
     if (weekday === 'Mon') {
       try { const { sent } = await runWeeklyDigest(); if (sent) console.log(`[weekly-digest] sent ${sent}`); } // eslint-disable-line no-console
-      catch (e) { console.warn('[weekly-digest] failed', e instanceof Error ? e.message : e); } // eslint-disable-line no-console
+      catch (e) { jobFailed('weekly-digest', e); } // Phase 5: logs and alerts
     }
   };
   void runDailyWeekly();

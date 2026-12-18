@@ -4,6 +4,8 @@
  * adds users.local_area (≤ 80); sign-up stores it, PATCH /users/me edits it,
  * and both profiles (your own and someone else's) return it with the city.
  */
+// W-3 (12 Dec 2026): sign-up now requires a date of birth by default; this suite tests other sign-up rules.
+process.env.SIGNUP_REQUIRE_DOB = 'off';
 import { spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';

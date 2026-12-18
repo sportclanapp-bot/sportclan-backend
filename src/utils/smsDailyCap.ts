@@ -12,6 +12,7 @@
  * Alerts (a console.error line Render keeps, and a Sentry event when Sentry is on)
  * fire once when 80% of the day's cap is used and once when the cap is reached.
  */
+import { sendAlert } from './alerts';
 import { bumpCounter, readCounter } from './otpStore';
 import { istDay } from './appTime';
 import { captureError } from './sentry';
@@ -32,6 +33,7 @@ function alert(level: 'warn' | 'cap', used: number, cap: number): void {
   // eslint-disable-next-line no-console
   console.error(msg);
   captureError(new Error(msg), { kind: 'sms_daily_cap', used, cap });
+  void sendAlert(`sms-cap-${level}`, msg); // Phase 5: and the alert channel
 }
 
 /** True when today's cap is already used up (checked before a send). */

@@ -4,6 +4,7 @@ import bcrypt from 'bcryptjs';
 import { findSessionByToken, hashRefreshToken, rememberOrphan } from '../utils/refreshTokenStore';
 import { notifyUser } from '../utils/notify';
 import { reauthRefusal } from '../utils/reauth';
+import { signupDobRefusal } from '../utils/parentalConsent';
 import { signOutOtherDevices } from './account.controller';
 import crypto from 'crypto';
 import { clientIpKey } from '../middleware/rateLimitKey';
@@ -486,6 +487,8 @@ export async function register(req: Request, res: Response) {
   // is used up. Sign-up checked none of them.
   const rule = signupProfileProblem({ name, username, email, dob, bio, link, profile_picture_url, local_area });
   if (rule) return res.status(rule.status).json({ error: rule.error, ...(rule.code ? { code: rule.code } : {}) });
+  const dobNeeded = signupDobRefusal(dob); // PD-5 (W-3): only when SIGNUP_REQUIRE_DOB=on
+  if (dobNeeded) return res.status(400).json(dobNeeded);
   const cleanEmail = typeof email === 'string' && email.trim() ? email.trim().toLowerCase() : null;
   // A password is OPTIONAL on signup, and it is the only way one is ever set at
   // signup now: the phone-less email+password path (registerEmail) is gone.

@@ -26,6 +26,7 @@
  * `sentry.properties` sets the region URL explicitly.
  */
 import * as Sentry from '@sentry/node';
+import { alertsEnabled, sendAlert } from './alerts';
 
 let enabled = false;
 
@@ -86,12 +87,19 @@ export function captureError(err: unknown, context?: Record<string, unknown>): v
  * loses the event on a slow network.
  */
 export function installProcessHandlers(): void {
-  if (!enabled) return;
+  // Phase 5 monitoring: also with only the alert channel set (ALERT_WEBHOOK_URL), so a crash reaches someone.
+  if (!enabled && !alertsEnabled()) return;
   const bail = (kind: string) => (err: unknown) => {
     // eslint-disable-next-line no-console
     console.error(`[sentry] ${kind}`, err);
-    Sentry.captureException(err, { tags: { kind } });
-    void Sentry.flush(2000).then(() => process.exit(1));
+    if (enabled) Sentry.captureException(err, { tags: { kind } });
+    const msg = err instanceof Error ? err.message : String(err);
+    const out = Promise.all([
+      sendAlert(`process:${kind}`, `the server process is stopping (${kind}): ${msg.slice(0, 300)}`).catch(() => false),
+      enabled ? Sentry.flush(2000) : Promise.resolve(true),
+    ]);
+    // Exit as Node would have, after at most ~5 s for both to get out.
+    void Promise.race([out, new Promise((r) => setTimeout(r, 5500))]).then(() => process.exit(1));
   };
   process.on('uncaughtException', bail('uncaughtException'));
   // A rejected promise nobody awaited does not kill the process on its own in

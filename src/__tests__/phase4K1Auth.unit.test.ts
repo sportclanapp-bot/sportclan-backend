@@ -4,6 +4,8 @@
  * `from()` starts its own query and resolves to `mockNext(q)`, where `q` lists
  * that query's builder calls. No network, no SMS.
  */
+// W-3 (12 Dec 2026): sign-up now requires a date of birth by default; this suite tests other sign-up rules.
+process.env.SIGNUP_REQUIRE_DOB = 'off';
 import fs from 'fs';
 import path from 'path';
 

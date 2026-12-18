@@ -5,6 +5,8 @@ import { disbandedTeamIds } from '../utils/teamVisibility';
 import { NUMBER_HOLD_MS } from '../utils/deletedNumber';
 import { findSessionByToken, hashRefreshToken } from '../utils/refreshTokenStore';
 import { reauthRefusal } from '../utils/reauth';
+import { deleteUserMedia } from '../utils/r2';
+import { noTable as noConsentTable } from '../utils/parentalConsent';
 import { Request, Response } from 'express';
 import { supabase } from '../utils/supabase';
 import { selectAll, selectAllIn, pagedRead } from '../utils/selectAll';
@@ -101,10 +103,25 @@ export async function deleteAccount(req: Request, res: Response) {
   if (re && re.body.code === 'REAUTH_REQUIRED' && isOlderApp(req)) { const u = updateRequired('delete your account'); return res.status(u.status).json(u.body); }
   if (re) return res.status(re.status).json(re.body);
 
+  const done = await deleteAccountCore(userId);
+  if (!done.ok) return res.status(500).json({ error: 'Could not deactivate account' });
+  return res.json({
+    success: true,
+    message: 'Your account has been permanently deleted and your personal data scrubbed. This cannot be undone. Any remaining records are purged after 30 days.',
+  });
+}
+
+/**
+ * The one deletion pipeline (Delete account, and since W-4 a parent's withdrawal of an under-18 account): personal
+ * fields scrubbed now, signed out everywhere, push tokens gone, captaincy / groups / tournaments handed on; the hourly
+ * purge tombstones the row 30 days after `deleted_at`. Returns when it ran (`deleted_at` set) and the purge date.
+ */
+export async function deleteAccountCore(userId: string): Promise<{ ok: true; deletedAt: string; purgeOn: string } | { ok: false }> {
+  const deletedAt = new Date().toISOString();
   // Scrub identifiable fields immediately.
   const shortId = userId.slice(0, 8);
   const { error } = await supabase.from('users').update({
-    deleted_at: new Date().toISOString(),
+    deleted_at: deletedAt,
     name: 'Deleted User',
     username: `deleted_${shortId}`,
     email: null,
@@ -113,12 +130,13 @@ export async function deleteAccount(req: Request, res: Response) {
     gender: null,
     dob: null,
     link: null,
+    local_area: null, // W-6 (12 Dec 2026): the typed local area is personal too (it was never cleared)
     // Sign-in is already refused for a deleted account; neither is needed.
     password_hash: null,
     google_id: null,
   }).eq('id', userId);
 
-  if (error) return res.status(500).json({ error: 'Could not deactivate account' });
+  if (error) return { ok: false };
 
   // Revoke all sessions so the user can't keep using the app on other devices
   // during the 30-day grace.
@@ -161,10 +179,7 @@ export async function deleteAccount(req: Request, res: Response) {
   // none, into the admin queue for the app admin to decide.
   try { await handTournamentsOnDelete(userId); } catch { /* best-effort */ }
 
-  return res.json({
-    success: true,
-    message: 'Your account has been permanently deleted and your personal data scrubbed. This cannot be undone. Any remaining records are purged after 30 days.',
-  });
+  return { ok: true, deletedAt, purgeOn: new Date(Date.parse(deletedAt) + NUMBER_HOLD_MS).toISOString() };
 }
 
 // POST /account/purge-expired — cron-callable endpoint (must include
@@ -226,6 +241,7 @@ export function tombstoneFields(userId: string, nowIso: string) {
     dob: null,
     city_id: null,
     state: null,
+    local_area: null, // W-6
     referral_code: null,
     referred_by: null,
     coin_balance: 0,
@@ -282,6 +298,12 @@ export async function purgeExpiredAccountsCore(): Promise<{ purged: number; ids:
       continue;
     }
     done.push(id);
+    // Phase 5 store rules: the account's uploaded photos / voice notes too — only when switched on (WAITING FOR DIPAK).
+    if (process.env.PURGE_MEDIA_ON_ACCOUNT_PURGE === 'on') {
+      try { await deleteUserMedia(id); } catch (e) {
+        console.warn('[purge-accounts] could not delete media', id, e instanceof Error ? e.message : e); // eslint-disable-line no-console
+      }
+    }
   }
   return { purged: done.length, ids: done };
 }
@@ -536,6 +558,10 @@ export async function exportData(req: Request, res: Response) {
     ['sessions', exportAll('refresh_tokens', 'id, device_name, device_os, app_version, created_at, last_used_at, revoked', (q) => q.eq('user_id', userId))],
     ['comments', exportAll('post_comments', 'id, post_id, parent_id, content, created_at, deleted_at', (q) => q.eq('author_id', userId))],
     ['profile_post_comments', exportAll('profile_post_comments', 'id, post_id, content, created_at, deleted_at', (q) => q.eq('author_id', userId))],
+    // PD-5: an under-18 account's parent-approval record (requests, approvals, withdrawals). Before migration 186 the
+    // table is missing: an empty section, not a failed one.
+    ['parent_approval', exportAll('parental_consent_events', 'action, method, consent_version, adult_confirmed, guardian_confirmed, created_at', (q) => q.eq('child_id', userId))
+      .then((r) => (noConsentTable(r.error as { code?: string } | null) ? { rows: [], error: null } : r))],
   ];
 
   // Tournament entries are keyed by TEAM, so they have to be resolved through

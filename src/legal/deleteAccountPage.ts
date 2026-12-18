@@ -24,14 +24,14 @@ export const DELETE_ACCOUNT_PAGE: { title: string; sections: { label: string; pa
     {
       label: 'What happens',
       paragraphs: [
-        'Your account is deleted straight away. Your name, photo, bio, email, gender and date of birth are erased, your profile disappears from search and lists, and you are signed out everywhere.',
+        'Your account is deleted straight away. Your name, photo, bio, link, email, gender, date of birth and local area are erased, your profile disappears from search and lists, and you are signed out everywhere.',
         'Your phone number is held for 30 days so nobody can sign back in to the account. After that it is erased, and the number can be used for a brand-new account with no link to this one. A one-way hash of the number (it cannot be turned back into the number) is kept only to stop the same number claiming invite coins twice.',
       ],
     },
     {
       label: 'What stays',
       paragraphs: [
-        'Posts and messages you wrote stay, shown as “Deleted User”, so other people’s chats don’t change.',
+        'Posts, comments and messages you wrote stay, shown as “Deleted User”, so other people’s chats don’t change.',
         'Scores of matches you played stay, so other players’ results don’t change.',
         'Reviews you wrote about other players stay, shown as “Deleted User”.',
         'If you captain a team, the captaincy passes to another member.',

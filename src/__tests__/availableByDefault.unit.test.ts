@@ -4,6 +4,8 @@
  * shows it straight after sign-up), and migration 113 moves the column default
  * to true without touching existing rows (run on PGlite, in-process Postgres).
  */
+// W-3 (12 Dec 2026): sign-up now requires a date of birth by default; this suite tests other sign-up rules.
+process.env.SIGNUP_REQUIRE_DOB = 'off';
 import { spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';

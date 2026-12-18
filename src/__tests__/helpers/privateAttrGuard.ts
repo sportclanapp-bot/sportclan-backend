@@ -133,6 +133,8 @@ export const HASH_ALLOW: Record<string, string> = {
   'controllers/messages.controller.ts': 'A content hash of a message for idempotent sends.',
   'controllers/referrals.controller.ts': 'A referral code derived from a phone number.',
   'controllers/matches.controller.ts': 'A version tag (events + lines) for a match\'s scoring view.',
+  // integration/next (board + p5-sec3 together): the board's Swiss draft tag met sec3's guard for the first time
+  'controllers/swiss.controller.ts': 'A Swiss draft round\'s version tag (round, pairings, bye) so Publish refuses a re-paired or changed round (board audit A3, DRAFT_CHANGED) — pairing numbers only, no person data.',
 };
 /** F: files that query a table (or a guarded table's column) chosen at run time, each reviewed. */
 export const DYNAMIC_FROM: Record<string, string> = {

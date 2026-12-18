@@ -10,12 +10,20 @@
  * the screen said a deleted account is kept for 30 days (deletion is immediate),
  * and the web page promised an emailed export within 72 hours (the export is an
  * instant file in Settings) and named services the app doesn't use.
+ *
+ * 18 Dec 2026 (Dipak): who runs SportClan and the Grievance Officer (DPDP Rules 2025, Rule 9;
+ * replies within 90 days). The registered office address is written here and in the terms
+ * ONLY (not in companyDetails.ts, footers or the app's screens). Pending lawyer review.
  */
+import { COMPANY_CIN, COMPANY_NAME, CONTACT_EMAIL } from './companyDetails';
+
 export type PolicySection = { label: string; paragraphs: string[] };
+
+const REGISTERED_OFFICE = 'P N 36, Durdarshan Colony, Shahada, Nandurbar 425409, Maharashtra, India';
 
 export const PRIVACY_POLICY: { title: string; effectiveDate: string; sections: PolicySection[] } = {
   title: 'Privacy policy',
-  effectiveDate: '7 December 2026',
+  effectiveDate: '18 December 2026',
   sections: [
     {
       label: 'What we collect',
@@ -58,9 +66,13 @@ export const PRIVACY_POLICY: { title: string; effectiveDate: string; sections: P
       ],
     },
     {
-      label: 'Contact',
+      label: 'Who we are, and the Grievance Officer for your data',
       paragraphs: [
-        'Questions about your data: Settings → Send feedback in the app.',
+        `SportClan is owned and operated by ${COMPANY_NAME} (CIN ${COMPANY_CIN}). Registered office: ${REGISTERED_OFFICE}. The company decides how your data is used (under India’s Digital Personal Data Protection Act, 2023, it is the “Data Fiduciary”).`,
+        `Grievance Officer: Vijay Chavan, Director. Email: ${CONTACT_EMAIL}. Post: the registered office above.`,
+        'To ask about your data, or to see, correct or erase it, name someone to act for you, or complain about how we handled it: email the Grievance Officer, or use Settings → Send feedback in the app. Say what you want and give the phone number of your SportClan account so we can find it. We may ask you to confirm the request is yours.',
+        'We reply as soon as we can, and within 90 days of getting your request.',
+        'If you are not happy with our reply, you can complain to the Data Protection Board of India.',
       ],
     },
   ],

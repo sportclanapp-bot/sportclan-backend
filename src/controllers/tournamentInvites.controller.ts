@@ -4,6 +4,7 @@
  *
  *   GET    /tournaments/invites/mine                    my waiting invitations (and entry ones for teams I captain)
  *   POST   /tournaments/invites/:inviteId/accept        replays the add it stands for, as the inviter, then 'accepted'
+ *                                                        (QUEUE 00d: { short_name } — a new team's other short name)
  *   POST   /tournaments/invites/:inviteId/decline       'declined'; the inviter is told
  *   DELETE /tournaments/invites/:inviteId               the inviter (or an organiser) takes it back: 'cancelled'
  *   GET    /tournaments/:id/invites                     the tournament's waiting ones (organisers: all; a captain: their team's squad ones)
@@ -23,6 +24,9 @@ import { lateEntry } from './lateEntry.controller';
 import { cleanTeamName, generateJoinCode } from './teams.controller';
 import { CODE_BUSY, insertWithFreshCode } from '../utils/uniqueCode';
 import { selectAllIn, pagedRead } from '../utils/selectAll';
+import { normalizeShortName } from '../utils/validation';
+import { detectProfanity } from '../utils/profanity';
+import { shortNamesTaken, shortNameTakenBody } from '../utils/shortNames'; // QUEUE 00d: short names unique per tournament
 import { captainsTeamNamed } from './bulkAdd.controller'; // QUEUE 00c: the captain's own team, every captain row read
 import { acceptSquadInvite } from './squads.controller';
 import { addPlayersEntry } from './pairEntries.controller';
@@ -78,8 +82,9 @@ export async function listMyInvites(req: Request, res: Response) {
 }
 
 /** The captain accepting a bulk-teams invitation for a team that doesn't exist yet: their own team of that name in the
- *  sport, else one made now — in their name, because they said yes. */
-async function teamForNewEntry(inv: Invite, userId: string): Promise<{ teamId: string } | { status: number; body: Record<string, unknown> }> {
+ *  sport, else one made now — in their name, because they said yes. `shortName` (QUEUE 00d): the short name the captain
+ *  picked instead of the invitation's (undefined = the invitation's; null = none). */
+async function teamForNewEntry(inv: Invite, userId: string, shortName?: string | null): Promise<{ teamId: string } | { status: number; body: Record<string, unknown> }> {
   const { data: t } = await supabase.from('tournaments').select('sport_id').eq('id', inv.tournament_id).maybeSingle();
   const sportId = (t as { sport_id?: string | null } | null)?.sport_id ?? null;
   const name = cleanTeamName(inv.team_name ?? '');
@@ -88,9 +93,15 @@ async function teamForNewEntry(inv: Invite, userId: string): Promise<{ teamId: s
   // stopped at 1000: a captain of more than 1000 teams wasn't found and got a SECOND team of that name (only them in
   // it), which was entered. A failed read is an error (500, nothing made), never "no team of that name".
   const mine = await captainsTeamNamed(userId, sportId, name.value.toLowerCase());
-  if (mine) return { teamId: mine.team_id };
+  if (mine) return { teamId: mine.team_id }; // F-R1-15: their own team keeps its own short name (not checked)
+  // QUEUE 00d (AD-SHORTNAME-SCOPE, Dipak 19 Dec 2026): a team made now may not take a short name already used in this
+  // tournament (it and all its events) — any other tournament, sport or team elsewhere may have it. The paste didn't
+  // check it for a captain the organiser doesn't know (nothing of theirs is shown), so it is checked here: refused,
+  // nothing made, the invitation stays waiting, and the captain accepts again with another short name (body.short_name).
+  const short = shortName !== undefined ? shortName : inv.short_name;
+  if (short && (await shortNamesTaken(inv.tournament_id)).has(short.toLowerCase())) return { status: 409, body: shortNameTakenBody(short) };
   // Audit N2 (P4 scale 0a): a clash on the join code's key tries a fresh code; out of tries a clean 503, nothing made.
-  const { data: team, error, busy } = await insertWithFreshCode<{ id: string }>('join_code', () => supabase.from('teams').insert({ sport_id: sportId, name: name.value, created_by: userId, join_code: generateJoinCode(), ...(inv.short_name ? { short_name: inv.short_name } : {}) }).select('id').single());
+  const { data: team, error, busy } = await insertWithFreshCode<{ id: string }>('join_code', () => supabase.from('teams').insert({ sport_id: sportId, name: name.value, created_by: userId, join_code: generateJoinCode(), ...(short ? { short_name: short } : {}) }).select('id').single());
   if (busy) return { status: 503, body: { ...CODE_BUSY } };
   if (error || !team) return { status: 500, body: { error: 'The team couldn’t be made. Try again.' } };
   const teamId = (team as { id: string }).id;
@@ -99,7 +110,7 @@ async function teamForNewEntry(inv: Invite, userId: string): Promise<{ teamId: s
 }
 
 /** Replay what the invitation stands for, as the organiser who sent it (every rule of that add applies again). */
-async function replay(inv: Invite, userId: string): Promise<{ status: number; body: unknown }> {
+async function replay(inv: Invite, userId: string, shortName?: string | null): Promise<{ status: number; body: unknown }> {
   const by = inv.invited_by;
   if (!by) return { status: 409, body: { error: 'Whoever sent this can’t add it any more.', code: 'INVITE_CLOSED' } };
   // SEC-W-3b (audit B1): the one accepting is the one acting — only their private birth date is read in the replay
@@ -108,7 +119,7 @@ async function replay(inv: Invite, userId: string): Promise<{ status: number; bo
   switch (inv.kind) {
     case 'entry': {
       let teamId = inv.team_id;
-      if (!teamId) { const made = await teamForNewEntry(inv, userId); if ('status' in made) return made; teamId = made.teamId; }
+      if (!teamId) { const made = await teamForNewEntry(inv, userId, shortName); if ('status' in made) return made; teamId = made.teamId; }
       if (opts.replace) return invokeController(replaceWithdrawnTeam, { userId: by, params: { id: inv.tournament_id, entryId: opts.replace }, body: { team_id: teamId }, internal });
       if (opts.late) return invokeController(lateEntry, { userId: by, params: { id: inv.tournament_id }, body: { team_id: teamId, mode: opts.mode ?? 'fit' }, internal });
       return invokeController(directAddTeam, { userId: by, params: { id: inv.tournament_id }, body: { team_id: teamId }, internal });
@@ -230,7 +241,17 @@ export async function answerInvite(req: Request, res: Response) {
     if (seen ? seen !== inviteSeen(inv) : inviteChanged(inv)) return res.status(409).json({ error: 'This request changed — look at it again.', code: 'INVITE_CHANGED' });
     // never across a block — one that landed after the invitation was sent
     if (inv.invited_by && (await isBlockedBetween(inv.invited_by, userId))) return res.status(403).json({ error: 'This invitation can’t be accepted.', code: 'BLOCKED' });
-    const r = await replay(inv, userId);
+    // QUEUE 00d: a new team's short name taken in this tournament → the captain accepts again with another one
+    // ({ short_name }; blank = none). Checked as Create team checks it. Only an invitation for a team made on accept uses it.
+    let shortName: string | null | undefined;
+    if (inv.kind === 'entry' && !inv.team_id && req.body && 'short_name' in req.body) {
+      const sn = normalizeShortName(req.body.short_name);
+      if (sn.error) return res.status(400).json({ error: sn.error, code: 'INVALID_SHORT_NAME' });
+      const bad = sn.value ? detectProfanity(sn.value) : [];
+      if (bad.length > 0) return res.status(400).json({ error: 'PROFANITY_DETECTED', detected_words: bad });
+      shortName = sn.value ?? null;
+    }
+    const r = await replay(inv, userId, shortName);
     if (r.status !== 200) return res.status(r.status).json(r.body);
     if (!(await close('accepted')) && (await stillWaiting())) {
       // F-1c: rewritten while her accept ran — what she was shown is done; the newer request stays for her to look at,

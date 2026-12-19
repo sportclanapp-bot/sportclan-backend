@@ -195,11 +195,12 @@ export async function playersRefusal(
 
 /** F-2c: of these pasted (unknown) accounts, the ones that have NOT answered this add's own ask — the organiser's
  *  confirm-you-fit invitation replaying an add of exactly these players. Never "answered" on a failed read. */
-async function unanswered(tournamentId: string, askFit: string[], organiser: string | undefined, userIds: string[]): Promise<string[]> {
+export async function unanswered(tournamentId: string, askFit: string[], organiser: string | undefined, userIds: string[]): Promise<string[]> {
   if (askFit.length === 0) return [];
   if (!organiser) return askFit;
-  const { data, error } = await supabase.from('tournament_invites').select('user_id, options').eq('kind', 'eligibility').eq('tournament_id', tournamentId)
-    .eq('status', 'accepted').eq('invited_by', organiser).in('user_id', [...new Set(askFit)]);
+  // QUEUE 00c sweep (19 Dec 2026): every accepted ask, 1000 a page (a re-asked player's past row 1000 read as unanswered)
+  const { data, error } = await pagedRead(() => supabase.from('tournament_invites').select('user_id, options').eq('kind', 'eligibility').eq('tournament_id', tournamentId)
+    .eq('status', 'accepted').eq('invited_by', organiser).in('user_id', [...new Set(askFit)]));
   if (error) return askFit;
   const key = [...userIds].sort().join('+');
   const done = new Set(((data ?? []) as Array<{ user_id: string; options?: { replay?: unknown; user_ids?: unknown } | null }>)
@@ -589,8 +590,9 @@ export async function getPairs(req: Request, res: Response) {
       .order('created_at', { ascending: false }).order('id', { ascending: false }).range(f, to));
     const invites = (rows ?? []) as Invite[];
     const ids = [...new Set(invites.flatMap((i) => [i.inviter_id, i.invitee_id]).filter((x): x is string => !!x))];
+    // QUEUE 00c sweep: every invite's people, the ids in chunks and 1000 a page (the invites themselves have no cap)
     const { data: users } = ids.length
-      ? await supabase.from('users').select('id, name, username, profile_picture_url, gender').in('id', ids).is('deleted_at', null)
+      ? await pagedReadIn(ids, (c) => supabase.from('users').select('id, name, username, profile_picture_url, gender').in('id', c).is('deleted_at', null))
       : { data: [] };
     const u = new Map(((users ?? []) as Array<{ id: string; name: string | null; username: string | null; profile_picture_url: string | null; gender: string | null }>).map((x) => [x.id, x]));
     const card = (id: string | null) => {
@@ -638,7 +640,7 @@ export async function relatedEntries(req: Request, res: Response) {
         const rows = (ents ?? []) as Array<{ id: string; tournament_id: string; team_id: string; status: string }>;
         const mem2 = rows.length ? await mustRead(pagedReadIn(rows.map((r) => r.team_id), (c) => supabase.from('team_members').select('team_id, user_id').in('team_id', c).in('user_id', players)), 'the other events\u2019 players') : [];
         const hit = new Set(((mem2 ?? []) as Array<{ team_id: string }>).map((m) => m.team_id));
-        const { data: names } = hit.size ? await supabase.from('teams').select('id, name').in('id', [...hit]) : { data: [] };
+        const { data: names } = hit.size ? await pagedReadIn([...hit], (c) => supabase.from('teams').select('id, name').in('id', c)) : { data: [] }; // 00c sweep
         const nameOf = new Map(((names ?? []) as Array<{ id: string; name: string }>).map((x) => [x.id, x.name]));
         const labelOf = new Map(sib.map((x) => [x.id, x.event_label]));
         others = rows.filter((r) => hit.has(r.team_id)).map((r) => ({ tournament_id: r.tournament_id, event_label: labelOf.get(r.tournament_id) ?? null, entry_id: r.id, team_name: nameOf.get(r.team_id) ?? null, status: r.status }));

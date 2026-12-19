@@ -22,7 +22,8 @@ import { addTournamentOfficial } from './features.controller';
 import { lateEntry } from './lateEntry.controller';
 import { cleanTeamName, generateJoinCode } from './teams.controller';
 import { CODE_BUSY, insertWithFreshCode } from '../utils/uniqueCode';
-import { selectAllIn } from '../utils/selectAll';
+import { selectAllIn, pagedRead } from '../utils/selectAll';
+import { captainsTeamNamed } from './bulkAdd.controller'; // QUEUE 00c: the captain's own team, every captain row read
 import { acceptSquadInvite } from './squads.controller';
 import { addPlayersEntry } from './pairEntries.controller';
 import { lockEligibility, fitConfirmed, recordFit } from '../utils/eligibilityLock';
@@ -40,8 +41,10 @@ async function mayAnswer(inv: Invite, userId: string): Promise<boolean> {
 export async function listMyInvites(req: Request, res: Response) {
   const userId = req.userId!;
   try {
-    const { data: mine } = await supabase.from('tournament_invites').select(INVITE_COLS).eq('user_id', userId).eq('status', 'pending').order('created_at', { ascending: false });
-    const { data: managed } = await supabase.from('team_members').select('team_id').eq('user_id', userId).in('role', ['captain', 'vice_captain']);
+    // QUEUE 00c sweep (19 Dec 2026): every waiting invitation and every captain / co-captain row, 1000 a page (a captain
+    // of more than 1000 teams didn't see the entry invitations of the teams past row 1000)
+    const { data: mine } = await pagedRead(() => supabase.from('tournament_invites').select(INVITE_COLS).eq('user_id', userId).eq('status', 'pending').order('created_at', { ascending: false }));
+    const { data: managed } = await pagedRead(() => supabase.from('team_members').select('team_id').eq('user_id', userId).in('role', ['captain', 'vice_captain']));
     const teamIds = [...new Set(((managed ?? []) as Array<{ team_id: string }>).map((m) => m.team_id))];
     const forTeams = teamIds.length ? await selectAllIn<Invite>(teamIds, (c, f, to) => supabase.from('tournament_invites').select(INVITE_COLS).eq('kind', 'entry').eq('status', 'pending').in('team_id', c).order('id').range(f, to)) : [];
     const all = new Map<string, Invite>();
@@ -81,9 +84,10 @@ async function teamForNewEntry(inv: Invite, userId: string): Promise<{ teamId: s
   const sportId = (t as { sport_id?: string | null } | null)?.sport_id ?? null;
   const name = cleanTeamName(inv.team_name ?? '');
   if (name.error || !name.value) return { status: 400, body: { error: name.error ?? 'The team needs a name.', code: 'BAD_TEAM_NAME' } };
-  const { data: own } = await supabase.from('team_members').select('team_id, team:teams!team_id(id, name, sport_id, deleted_at)').eq('user_id', userId).in('role', ['captain', 'vice_captain']);
-  const mine = ((own ?? []) as Array<{ team_id: string; team: { name?: string; sport_id?: string; deleted_at?: string | null } | null }>)
-    .find((r) => r.team && !r.team.deleted_at && r.team.sport_id === sportId && String(r.team.name ?? '').toLowerCase() === name.value!.toLowerCase());
+  // QUEUE 00c (19 Dec 2026): every captain / co-captain row is read, 1000 a page (captainsTeamNamed). One unranged read
+  // stopped at 1000: a captain of more than 1000 teams wasn't found and got a SECOND team of that name (only them in
+  // it), which was entered. A failed read is an error (500, nothing made), never "no team of that name".
+  const mine = await captainsTeamNamed(userId, sportId, name.value.toLowerCase());
   if (mine) return { teamId: mine.team_id };
   // Audit N2 (P4 scale 0a): a clash on the join code's key tries a fresh code; out of tries a clean 503, nothing made.
   const { data: team, error, busy } = await insertWithFreshCode<{ id: string }>('join_code', () => supabase.from('teams').insert({ sport_id: sportId, name: name.value, created_by: userId, join_code: generateJoinCode(), ...(inv.short_name ? { short_name: inv.short_name } : {}) }).select('id').single());
@@ -273,10 +277,14 @@ export async function listTournamentInvites(req: Request, res: Response) {
     const organiser = await isTournamentOrganiser(id, userId);
     const teamId = typeof req.query?.team_id === 'string' && isUuid(req.query.team_id) ? req.query.team_id : null;
     if (!organiser && !(teamId && (await isTeamManager(teamId, userId)))) return res.status(403).json({ error: 'Only an organiser or the team’s captain can see these.' });
-    let q = supabase.from('tournament_invites').select(INVITE_COLS).eq('tournament_id', id).eq('status', 'pending');
-    if (!organiser) q = q.eq('kind', 'squad').eq('team_id', teamId as string);
-    else if (teamId) q = q.eq('team_id', teamId);
-    const { data } = await q.order('created_at', { ascending: false });
+    // QUEUE 00c sweep: every waiting invitation of the tournament, 1000 a page (a fresh query per page)
+    const build = () => {
+      let q = supabase.from('tournament_invites').select(INVITE_COLS).eq('tournament_id', id).eq('status', 'pending');
+      if (!organiser) q = q.eq('kind', 'squad').eq('team_id', teamId as string);
+      else if (teamId) q = q.eq('team_id', teamId);
+      return q.order('created_at', { ascending: false });
+    };
+    const { data } = await pagedRead(build);
     const list = (data ?? []) as Invite[];
     const ids = [...new Set(list.map((i) => i.user_id))];
     const people = ids.length ? await selectAllIn<{ id: string; name: string | null; username: string | null }>(ids, (c, f, to) => supabase.from('users').select('id, name, username').in('id', c).order('id').range(f, to)) : [];

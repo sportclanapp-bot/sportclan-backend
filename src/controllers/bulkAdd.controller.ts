@@ -22,7 +22,7 @@ import { directAddTeam } from './tournaments.controller';
 import { cleanTeamName, generateJoinCode } from './teams.controller';
 import { insertWithFreshCode } from '../utils/uniqueCode';
 import { normalizeShortName } from '../utils/validation';
-import { selectAll, selectAllIn } from '../utils/selectAll';
+import { selectAll, selectAllIn, pagedRead } from '../utils/selectAll';
 import { isUuid } from '../utils/uuid';
 import { isBlockedBetween, blockedUserIds } from '../utils/blocks';
 import { IN_CHUNK } from '../utils/inChunks';
@@ -82,7 +82,9 @@ async function usersByPhone(phones: string[], callerId: string): Promise<{ found
   const [iFollow, blocked, myTeams] = ids.length ? await Promise.all([
     selectAllIn<{ following_id: string }>(ids, (c, f, to) => supabase.from('follow_relationships').select('following_id').eq('follower_id', callerId).in('following_id', c).order('following_id').range(f, to)).then((r) => new Set(r.map((x) => x.following_id))),
     blockedUserIds(callerId),
-    supabase.from('team_members').select('team_id').eq('user_id', callerId).then(({ data }) => [...new Set(((data ?? []) as Array<{ team_id: string }>).map((m) => m.team_id))]),
+    // QUEUE 00c sweep (19 Dec 2026): every team of the caller, 1000 a page — one unranged read stopped at 1000, so a
+    // teammate from a team past row 1000 was "not known" (wrongly masked). A failed read: nobody known (masked), as before.
+    pagedRead<{ team_id: string }>(() => supabase.from('team_members').select('team_id').eq('user_id', callerId)).then(({ data }) => [...new Set((data ?? []).map((m) => m.team_id))]),
   ]) : [new Set<string>(), new Set<string>(), [] as string[]];
   const mates = new Set<string>();
   for (let i = 0; i < myTeams.length && ids.length; i += IN_CHUNK) {
@@ -312,7 +314,7 @@ export async function bulkPlayers(req: Request, res: Response) {
     }
     if (asked.length) {
       try {
-        const { data: mgrs } = await supabase.from('team_members').select('user_id').eq('team_id', teamId).in('role', ['captain', 'vice_captain']);
+        const { data: mgrs } = await pagedRead(() => supabase.from('team_members').select('user_id').eq('team_id', teamId).in('role', ['captain', 'vice_captain'])); // 00c sweep: every manager
         const mgrIds = ((mgrs ?? []) as Array<{ user_id: string }>).map((m) => m.user_id).filter((x) => x !== userId);
         const { data: me } = await supabase.from('users').select('name').eq('id', userId).maybeSingle();
         const by = (me as { name?: string } | null)?.name ?? 'An organiser';

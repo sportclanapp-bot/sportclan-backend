@@ -16,6 +16,7 @@
  */
 import { createHash } from 'crypto';
 import { supabase } from './supabase';
+import { pagedRead } from './selectAll';
 import { isBlockedBetween } from './blocks';
 import { notifyUsers } from './notify';
 
@@ -40,7 +41,7 @@ export type InviteResult = { status: number; body: Record<string, unknown> };
 
 /** The team's captain (or, with none, a co-captain) — who an entry invite is addressed to — and all its managers. */
 export async function teamManagers(teamId: string): Promise<{ captain: string | null; all: string[] }> {
-  const { data } = await supabase.from('team_members').select('user_id, role').eq('team_id', teamId).in('role', ['captain', 'vice_captain']);
+  const { data } = await pagedRead(() => supabase.from('team_members').select('user_id, role').eq('team_id', teamId).in('role', ['captain', 'vice_captain'])); // 00c sweep: every manager
   const rows = (data ?? []) as Array<{ user_id: string; role: string }>;
   const cap = rows.find((r) => r.role === 'captain') ?? rows[0];
   return { captain: cap?.user_id ?? null, all: rows.map((r) => r.user_id) };

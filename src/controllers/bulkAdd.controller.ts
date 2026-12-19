@@ -31,6 +31,7 @@ import { addPlayersEntry, loadTournament, playersRefusal, entryTeamName, entered
 import { ENTER_AN_EVENT } from '../utils/tournamentEvents';
 import { entryCategory, hasAgeRule, settingsOf } from '../utils/tournamentSettings';
 import { createInvite } from '../utils/tournamentInvites';
+import { shortNamesTaken } from '../utils/shortNames';
 
 /** "98765 43210", "+91 98765-43210", "919876543210" → "+919876543210"; anything else null. */
 type OwnTeamRow = { team_id: string; team: { name?: string; sport_id?: string; deleted_at?: string | null; short_name?: string | null } | null };
@@ -137,8 +138,9 @@ export async function bulkTeams(req: Request, res: Response) {
       .select('team_id, team:teams!team_id(name, short_name)').eq('tournament_id', id).in('status', ['pending', 'approved', 'waitlisted']).order('id').range(from, to) as never);
     const enteredNames = new Set(enteredRows.map((e) => String(e.team?.name ?? '').toLowerCase()));
     // R1 run (RL-006, AD-15): a short name already used in this tournament (or earlier in the list), and a captain who
-    // already plays for an entered team, are line errors in the preview — not found out only when applying
-    const shortsTaken = new Map(enteredRows.filter((e) => e.team?.short_name).map((e) => [String(e.team!.short_name).toLowerCase(), String(e.team!.name ?? '')]));
+    // already plays for an entered team, are line errors in the preview — not found out only when applying.
+    // QUEUE 00d (AD-SHORTNAME-SCOPE): "this tournament" = it and all its events (shortNamesTaken); never wider.
+    const shortsTaken = await shortNamesTaken(id);
     const enteredIds = enteredRows.map((e) => e.team_id);
     const enteredMembers = enteredIds.length ? await selectAllIn<{ user_id: string; team_id: string }>(enteredIds, (c, from, to) => supabase.from('team_members').select('user_id, team_id').in('team_id', c).order('id').range(from, to) as never) : [];
     const nameOfEntered = new Map(enteredRows.map((e) => [e.team_id, String(e.team?.name ?? 'another team')]));
@@ -166,7 +168,13 @@ export async function bulkTeams(req: Request, res: Response) {
       // a team called X" and gave its id); their invitation carries the typed name and their accept decides "my team X
       // or a new one" (teamForNewEntry). Board audit: the read is paged and strict (captainsTeamNamed).
       const mine = cap.known ? await captainsTeamNamed(cap.id, t.sport_id, key) : null;
-      if (mine) {
+      if (!cap.known) {
+        // QUEUE 00d (AD-SHORTNAME-SCOPE, Dipak 19 Dec 2026): a captain the organiser doesn't know is asked (an invitation),
+        // and the paste looks at nothing of theirs (SEC-W-2c) — so no short-name check here either (it refused their own
+        // existing team's short name as a new team's, and the masked line read only "Can’t be added"). Their accept
+        // checks it: their own team keeps its short name; a team made then may not take one used in this tournament
+        // (SHORT_NAME_TAKEN, and they can accept again with another). Nor does the line hold its short name for later lines.
+      } else if (mine) {
         // R1 phone run F-R1-15: an existing team keeps its own short name (the line's isn't applied), so a short name it
         // shares with another team is no error — as when adding one at a time (E64-017 shows full names then)
         const own = String(mine.team?.short_name ?? '').toLowerCase();
